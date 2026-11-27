@@ -122,6 +122,14 @@ defmodule AshHooks.Verifiers.InjectedAttributes do
   defp accepted_constraints?(:outbox, %{name: :metadata} = actual, _expected),
     do: actual.type == Ash.Type.Map and not Keyword.has_key?(actual.constraints, :fields)
 
+  defp accepted_constraints?(:inbound_delivery, %{name: :replay_identity} = actual, expected) do
+    {:ok, expected_constraints} = Ash.Type.init(expected.type, expected.constraints)
+    {:ok, actual_constraints} = Ash.Type.init(actual.type, actual.constraints)
+
+    actual.type == Ash.Type.Atom and actual_constraints == expected_constraints and
+      is_nil(actual.default) and not actual.primary_key?
+  end
+
   # Scope identity, provider aliases and replay context carry fixed fields.
   defp accepted_constraints?(section, actual, expected)
        when (section == :inbound_source and not expected.allow_nil?) or
