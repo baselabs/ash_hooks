@@ -291,6 +291,13 @@ defmodule AshHooks.InboundSourceExtensionTest do
     assert Enum.any?(errors, &(Exception.message(&1) =~ "requires secret"))
   end
 
+  test "per-connection providers need no declaration secret" do
+    declaration =
+      quote(do: inbound(:checked, provider: AshHooks.TestPerConnectionProvider))
+
+    assert Dsl.errors(fn -> compile_inbound(declaration) end) == []
+  end
+
   test "protected source declarations require compatible providers and enrolled keys" do
     for {options, expected} <- [
           {quote(do: provider(AshHooks.CountingProvider)), "must be in the source allowlist"},

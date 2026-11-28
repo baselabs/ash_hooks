@@ -35,8 +35,7 @@ defmodule AshHooks.Verifiers.ProviderRequired do
           path: [:webhooks, :inbound, inbound.name],
           message: "source_record requires inbound_delivery record_provider_alias :on"
 
-      is_nil(inbound.source_record) and is_nil(inbound.secret) and
-        inbound.replay_protection != :retired and inbound.verification_keys == :local ->
+      secret_required?(inbound) and is_nil(inbound.secret) ->
         raise Spark.Error.DslError,
           module: resource,
           path: [:webhooks, :inbound, inbound.name],
@@ -45,6 +44,22 @@ defmodule AshHooks.Verifiers.ProviderRequired do
       true ->
         :ok
     end
+  end
+
+  # The declaration secret is the key source only for a local, non-retired route
+  # without a source record whose provider resolves an app-level key.
+  defp secret_required?(inbound) do
+    is_nil(inbound.source_record) and inbound.replay_protection != :retired and
+      inbound.verification_keys == :local and not per_connection?(inbound.provider)
+  end
+
+  # A per-connection provider resolves its key from the request's connection
+  # through webhook_signing_secret; ingress never reads the declaration secret.
+  defp per_connection?(nil), do: false
+
+  defp per_connection?(provider) do
+    _ = Code.ensure_compiled(provider)
+    AshHooks.Provider.secret_scope(provider) == :per_connection
   end
 
   defp verify_key_material(inbound, resource) do
