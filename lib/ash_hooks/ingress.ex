@@ -70,6 +70,10 @@ defmodule AshHooks.Ingress do
   return their existing receipt. Payload retention uses
   `compact_replay_receipts/2` and the replay identity remains reserved after
   compaction.
+
+  Signed-timestamp routes authenticate the send time and apply the same
+  freshness policy to initial deliveries and retries. Prune preserves their
+  receipt identity through the route's declared retention interval.
   """
 
   require Ash.Query
@@ -86,7 +90,7 @@ defmodule AshHooks.Ingress do
   alias AshHooks.Errors.Unknown.{ReplayStoreUnavailable, UnknownError}
   alias AshHooks.Inbound.ResolvedSource
   alias AshHooks.KeyRegistry.Storage
-  alias AshHooks.Provider.{DeliveryContext, VerifiedFacts}
+  alias AshHooks.Provider.{DeliveryContext, SignedTimestamp, VerifiedFacts}
   alias Spark.Dsl.Extension
 
   @typedoc """
@@ -479,7 +483,7 @@ defmodule AshHooks.Ingress do
   (the default when omitted), or `{:error, :malformed_payload}` to record a
   terminal malformed row via `:record_malformed`. Both actions preserve the
   surviving row on conflict and share duplicate classification and telemetry.
-  Durable and retired declarations require the verified ingress entry point.
+  Signed-timestamp, durable and retired declarations require the verified ingress entry point.
   """
   @spec ingest_delivery(module(), map()) :: {:ok, boolean(), struct()} | {:error, term()}
   def ingest_delivery(resource, env) do
@@ -506,6 +510,14 @@ defmodule AshHooks.Ingress do
     end
   end
 
+  defp persist_verified(resource, %{replay_protection: {:signed_timestamp, _, _, _}} = env) do
+    with :ok <- signed_timestamp_fresh(env.signed_at_ms, env.replay_protection) do
+      ingest_delivery!(resource, env, env.tenant)
+    else
+      {:error, reason} -> {:error, Errors.from_reason(reason, provider: env.name)}
+    end
+  end
+
   defp persist_verified(resource, env), do: ingest_delivery(resource, env)
 
   defp protected_declaration?(resource, name) do
@@ -513,7 +525,7 @@ defmodule AshHooks.Ingress do
     |> Info.webhooks()
     |> Enum.any?(fn
       %AshHooks.Inbound{name: declared, replay_protection: mode}
-      when mode in [:durable_identity, :retired] and not is_nil(name) ->
+      when mode != :legacy and not is_nil(name) ->
         declared == name or (is_binary(name) and Atom.to_string(declared) == name)
 
       _ ->
@@ -771,6 +783,8 @@ defmodule AshHooks.Ingress do
   outbound side, a re-emission of the same event re-dispatches and
   double-sends. Set the TTL beyond any replay/re-emission horizon.
   Protected receipts are excluded from every prune cutoff.
+  Signed-timestamp receipts must also be strictly older than their declaration's
+  retention interval measured from the package clock, regardless of `older_than`.
   `:batch_size` defaults to 100 and is capped at 1,000. Only primary-key
   columns are selected before deletion. Returns `{:ok, deleted_count}` for
   this batch; call again until it returns a count below the requested size.
@@ -796,6 +810,7 @@ defmodule AshHooks.Ingress do
                 inserted_at < ^older_than
             )
             |> legacy_prune_filter(resource)
+            |> signed_timestamp_prune_filter(resource)
             |> Ash.Query.sort(primary_key)
             |> Ash.Query.limit(batch_size)
             |> Ash.Query.select(primary_key),
@@ -821,6 +836,20 @@ defmodule AshHooks.Ingress do
     if retain_replay_identities?(resource),
       do: Ash.Query.filter(query, is_nil(replay_identity)),
       else: query
+  end
+
+  defp signed_timestamp_prune_filter(query, resource) do
+    now = DateTime.from_unix!(System.system_time(:millisecond) * 1_000, :microsecond)
+
+    Enum.reduce(Info.webhooks(resource), query, fn
+      %AshHooks.Inbound{name: name, replay_protection: {:signed_timestamp, _, _, retention}},
+      query ->
+        cutoff = now |> DateTime.add(-retention) |> normalize_cutoff()
+        Ash.Query.filter(query, provider != ^name or inserted_at < ^cutoff)
+
+      _declaration, query ->
+        query
+    end)
   end
 
   @doc """
@@ -1464,8 +1493,9 @@ defmodule AshHooks.Ingress do
          :ok <- resolved_pause(resolved),
          :ok <- check_replay_window(inbound, resolved.provider, name),
          :ok <- check_raw_body(raw_body, name),
-         {:ok, resolved, facts} <- verify_resolved(resolved, raw_body, ctx, inbound) do
+         {:ok, resolved, verification} <- verify_resolved(resolved, raw_body, ctx, inbound) do
       digest = content_digest(raw_body)
+      {facts, signed_at_ms} = verification_projection(verification)
 
       context = %DeliveryContext{
         tenant: ctx[:tenant],
@@ -1478,6 +1508,7 @@ defmodule AshHooks.Ingress do
         name: name,
         provider: resolved.provider,
         provider_alias: resolved.provider_alias,
+        signed_at_ms: signed_at_ms,
         verified_facts: facts,
         inbound: inbound,
         raw_body: raw_body,
@@ -1493,6 +1524,11 @@ defmodule AshHooks.Ingress do
       prepare_identity(env)
     end
   end
+
+  defp verification_projection(%SignedTimestamp{facts: facts, unix_ms: sent_at}),
+    do: {facts, sent_at}
+
+  defp verification_projection(facts), do: {facts, nil}
 
   defp prepare_identity(%{replay_protection: :durable_identity} = env),
     do: {:ok, Map.put(env, :external_event_id, "body-sha256:v1:" <> env.digest)}
@@ -1539,8 +1575,8 @@ defmodule AshHooks.Ingress do
   source lookup. A source row is read in a tenant phase; an absent row returns
   `UnknownSource`. Declarations without `source_record` perform no source read.
   Options: `:tenant`, `:scope`. Legacy callers can pass the returned struct as
-  `:resolved_source` to ingest for the same request. Durable routes resolve
-  their source within ingress and ignore any caller-supplied snapshot.
+  `:resolved_source` to ingest for the same request. Durable and signed-timestamp
+  routes resolve their source within ingress and ignore caller-supplied snapshots.
   """
   @spec resolve_source(module(), atom(), keyword()) ::
           {:ok, AshHooks.Inbound.ResolvedSource.t()} | {:error, term()}
@@ -1652,6 +1688,13 @@ defmodule AshHooks.Ingress do
       do: :ok,
       else: {:error, UnknownSource.exception([])}
   end
+
+  defp check_enrolled_provider(
+         %{replay_protection: {:signed_timestamp, _, _, _}, provider: pinned},
+         provider
+       )
+       when not is_nil(pinned) and pinned != provider,
+       do: {:error, UnknownSource.exception([])}
 
   defp check_enrolled_provider(_inbound, _provider), do: :ok
 
@@ -1963,9 +2006,9 @@ defmodule AshHooks.Ingress do
             host_context: ctx[:host_context],
             json_decoder: ctx.json_decoder
           }
-          |> maybe_put_replay_window(inbound)
+          |> put_replay_context(inbound)
 
-        case provider_verdict(provider, raw_body, verify_ctx, secret, name) do
+        case provider_verdict(provider, raw_body, verify_ctx, secret, name, inbound) do
           {:ok, facts} ->
             {:ok, facts}
 
@@ -1982,26 +2025,52 @@ defmodule AshHooks.Ingress do
   end
 
   # Provider callbacks own admission. Opaque host context is never retained in errors.
-  defp provider_verdict(provider, body, context, key, name) do
-    case provider.verify_signature(body, context, key) do
-      :ok ->
-        {:ok, nil}
-
-      {:ok, facts} ->
-        if VerifiedFacts.valid?(facts),
-          do: {:ok, facts},
-          else: {:error, Errors.from_reason(:unknown_error, provider: name)}
-
-      {:error, reason} ->
-        {:error, reason}
-
-      _ ->
-        {:error, Errors.from_reason(:unknown_error, provider: name)}
-    end
+  defp provider_verdict(provider, body, context, key, name, inbound) do
+    provider.verify_signature(body, context, key)
+    |> verification_result(inbound.replay_protection, name)
   rescue
     _ -> {:error, Errors.from_reason(:unknown_error, provider: name)}
   catch
     _, _ -> {:error, Errors.from_reason(:unknown_error, provider: name)}
+  end
+
+  defp verification_result({:error, _reason} = error, _policy, _name), do: error
+
+  defp verification_result(result, {:signed_timestamp, _, _, _} = policy, name),
+    do: signed_timestamp_result(result, policy, name)
+
+  defp verification_result(:ok, _policy, _name), do: {:ok, nil}
+  defp verification_result({:ok, facts}, _policy, name), do: checked_facts(facts, name)
+
+  defp verification_result(_result, _policy, name),
+    do: {:error, Errors.from_reason(:unknown_error, provider: name)}
+
+  defp signed_timestamp_result({:ok, %SignedTimestamp{} = projection}, policy, name) do
+    with true <- SignedTimestamp.valid_time?(projection.unix_ms),
+         :ok <- signed_timestamp_fresh(projection.unix_ms, policy),
+         {:ok, _facts} <- checked_projection_facts(projection.facts, name) do
+      {:ok, projection}
+    else
+      false -> {:error, :invalid_signature}
+      error -> error
+    end
+  end
+
+  defp signed_timestamp_result(_result, _policy, _name), do: {:error, :invalid_signature}
+
+  defp signed_timestamp_fresh(unix_ms, policy) do
+    if SignedTimestamp.fresh?(unix_ms, System.system_time(:millisecond), policy),
+      do: :ok,
+      else: {:error, :stale_timestamp}
+  end
+
+  defp checked_projection_facts(nil, _name), do: {:ok, nil}
+  defp checked_projection_facts(facts, name), do: checked_facts(facts, name)
+
+  defp checked_facts(facts, name) do
+    if VerifiedFacts.valid?(facts),
+      do: {:ok, facts},
+      else: {:error, Errors.from_reason(:unknown_error, provider: name)}
   end
 
   # A host map passes through unchanged, as in 2.x (its own construction
@@ -2061,7 +2130,7 @@ defmodule AshHooks.Ingress do
   defp verify_with_previous(provider, raw_body, verify_ctx, inbound, reason, name) do
     case resolve_previous_secret(inbound, %{tenant: verify_ctx[:tenant]}) do
       {:ok, previous} ->
-        case provider_verdict(provider, raw_body, verify_ctx, previous, name) do
+        case provider_verdict(provider, raw_body, verify_ctx, previous, name, inbound) do
           {:ok, facts} -> {:ok, facts}
           {:error, %UnknownError{}} = error -> error
           previous_result -> {:error, overlap_failure(reason, previous_result, name)}
@@ -2115,9 +2184,12 @@ defmodule AshHooks.Ingress do
   defp env_walk([key | rest], acc) when is_list(acc), do: env_walk(rest, Keyword.get(acc, key))
   defp env_walk(_keys, _not_a_keyword), do: nil
 
-  defp maybe_put_replay_window(verify_ctx, %{replay_window_seconds: nil}), do: verify_ctx
+  defp put_replay_context(verify_ctx, %{replay_protection: {:signed_timestamp, _, _, _}}),
+    do: Map.put(verify_ctx, :signed_timestamp?, true)
 
-  defp maybe_put_replay_window(verify_ctx, %{replay_window_seconds: window}),
+  defp put_replay_context(verify_ctx, %{replay_window_seconds: nil}), do: verify_ctx
+
+  defp put_replay_context(verify_ctx, %{replay_window_seconds: window}),
     do: Map.put(verify_ctx, :replay_window_seconds, window)
 
   # Scope carries values for the DECLARED slots and nothing else: keys are

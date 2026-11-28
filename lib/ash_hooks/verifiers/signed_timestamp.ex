@@ -1,0 +1,90 @@
+defmodule AshHooks.Verifiers.SignedTimestamp do
+  @moduledoc false
+  use Spark.Dsl.Verifier
+
+  alias AshHooks.{Inbound, Provider}
+  alias AshHooks.Provider.SignedTimestamp
+  alias Spark.Dsl.{Extension, Verifier}
+  alias Spark.Error.DslError
+
+  def verify(state) do
+    for %Inbound{replay_protection: {:signed_timestamp, _, _, _}} = inbound <-
+          Verifier.get_entities(state, [:webhooks]),
+        message = refusal(state, inbound) do
+      raise DslError,
+        module: Verifier.get_persisted(state, :module),
+        path: [:webhooks, :inbound, inbound.name],
+        message: message
+    end
+
+    :ok
+  end
+
+  defp refusal(state, inbound) do
+    cond do
+      not SignedTimestamp.valid_policy?(inbound.replay_protection) ->
+        "signed timestamp age, future skew or retention exceeds the package bounds"
+
+      inbound.replay_window_seconds != nil ->
+        "signed timestamp replay protection cannot use replay_window_seconds"
+
+      not insertion_time?(state) ->
+        "signed timestamp replay protection requires inserted_at with non-null UTC microseconds"
+
+      true ->
+        check_providers(providers(inbound), inbound.replay_protection)
+    end
+  end
+
+  defp insertion_time?(state) do
+    Enum.any?(Verifier.get_entities(state, [:attributes]), fn attribute ->
+      match?(%{name: :inserted_at, type: Ash.Type.UtcDatetimeUsec, allow_nil?: false}, attribute)
+    end)
+  end
+
+  defp check_providers([], _policy),
+    do: "signed timestamp provider must be in the source allowlist"
+
+  defp check_providers(providers, policy),
+    do: Enum.find_value(providers, &provider_refusal(&1, policy))
+
+  defp providers(%{source_record: nil, provider: provider}), do: [provider]
+
+  defp providers(%{source_record: source, provider: pinned}) do
+    Code.ensure_compiled!(source)
+
+    source
+    |> Extension.get_opt([:inbound_source], :providers, [])
+    |> Keyword.values()
+    |> Enum.filter(&(is_nil(pinned) or &1 == pinned))
+  end
+
+  defp provider_refusal(provider, policy) do
+    with {:module, ^provider} <- Code.ensure_compiled(provider),
+         true <- function_exported?(provider, :verify_signature, 3),
+         coverage = Provider.signed_timestamp_coverage(provider),
+         true <- SignedTimestamp.valid_protocol?(coverage) do
+      below_protocol_limits(provider, policy, coverage)
+    else
+      _ -> "#{inspect(provider)} must declare covered signed timestamp origin and protocol limits"
+    end
+  end
+
+  defp below_protocol_limits(provider, {:signed_timestamp, age, skew, retention}, coverage) do
+    {_, :unix_epoch, max_age, max_skew, allowance} = coverage
+
+    cond do
+      function_exported?(provider, :handshake, 1) ->
+        "signed timestamp replay protection cannot use a provider that implements handshake/1"
+
+      age > max_age or skew > max_skew ->
+        "signed timestamp age or future skew exceeds #{inspect(provider)}'s protocol limits"
+
+      retention < age + skew + allowance ->
+        "signed timestamp retention must cover age plus future skew plus the clock allowance (#{allowance}s)"
+
+      true ->
+        nil
+    end
+  end
+end

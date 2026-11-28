@@ -33,7 +33,8 @@ defmodule AshHooks.Inbound do
           previous_secret: term(),
           paused: term(),
           event_id: (map() | list() -> term()) | nil,
-          replay_protection: :legacy | :durable_identity | :retired,
+          replay_protection:
+            :legacy | :durable_identity | :retired | AshHooks.Provider.SignedTimestamp.policy(),
           source_binding: :authenticated | nil,
           replay_window_seconds: non_neg_integer() | nil,
           entities: list(),

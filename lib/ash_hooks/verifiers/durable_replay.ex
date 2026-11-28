@@ -29,6 +29,8 @@ defmodule AshHooks.Verifiers.DurableReplay do
        when mode != :durable_identity,
        do: "source_binding :authenticated requires replay_protection :durable_identity"
 
+  defp refusal(_state, %{replay_protection: {:signed_timestamp, _, _, _}}), do: nil
+
   defp refusal(state, inbound) do
     if Verifier.get_option(state, [:inbound_delivery], :retain_replay_identities, :off) == :on do
       enabled_refusal(state, inbound)

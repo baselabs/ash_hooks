@@ -123,10 +123,28 @@ defmodule AshHooks do
         """
       ],
       replay_protection: [
-        type: {:in, [:legacy, :durable_identity, :retired]},
+        type:
+          {:or,
+           [
+             {:in, [:legacy, :durable_identity, :retired]},
+             {:tuple,
+              [{:literal, :signed_timestamp}, :pos_integer, :non_neg_integer, :pos_integer]}
+           ]},
         default: :legacy,
-        doc:
-          "With :durable_identity, retain a versioned digest of the exact verified body for this authenticated enrollment. Requires retain_replay_identities :on, source_binding :authenticated, and a provider without handshake/1. :retired closes admission and leaves receipts available for cleanup."
+        doc: """
+        With `{:signed_timestamp, max_age_seconds, future_skew_seconds, retention_seconds}`,
+        check a verified Unix timestamp from a covered body or header. Requires
+        non-null UTC microsecond `inserted_at` and a provider that declares signed
+        timestamp coverage and protocol limits. Age is 1 second to 7 days, future
+        skew is 0 to 300 seconds, and retention is at most 30 days and at least age
+        plus skew plus the provider's clock allowance. Ingress prune enforces
+        retention from insertion. Cannot be combined with `replay_window_seconds`
+        or a provider `handshake/1`.
+        With :durable_identity, retain a versioned digest of the exact verified
+        body for this authenticated enrollment. Requires retain_replay_identities :on,
+        source_binding :authenticated, and a provider without handshake/1.
+        :retired closes admission and leaves receipts available for cleanup.
+        """
       ],
       source_binding: [
         type: {:in, [:authenticated]},
@@ -266,6 +284,7 @@ defmodule AshHooks do
       AshHooks.Verifiers.ProviderRequired,
       AshHooks.Verifiers.SourceLedger,
       AshHooks.Verifiers.ReplayWindowRequiresTimestamp,
+      AshHooks.Verifiers.SignedTimestamp,
       AshHooks.Verifiers.DurableReplay,
       AshHooks.Verifiers.OutboundReferences
     ]

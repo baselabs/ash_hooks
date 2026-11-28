@@ -5,8 +5,8 @@ if Code.ensure_loaded?(Plug.Conn) do
 
     Captures exact raw request bytes and drives the request through ingress.
     Legacy routes resolve the source and consult the provider's optional
-    handshake before checking the method. Durable routes check the method
-    before ingress resolves the source. Every answer is sent and the
+    handshake before checking the method. Durable and signed-timestamp routes
+    check the method before ingress resolves the source. Every answer is sent and the
     connection halted. Plug must be installed by the host; this module is
     absent when Plug is unavailable.
 
@@ -72,10 +72,10 @@ if Code.ensure_loaded?(Plug.Conn) do
 
     On legacy declarations, `AshHooks.Provider.handshake/2` dispatches a
     provider's optional `handshake/1` before method and signature checks.
-    A handshake response writes nothing. Durable routes reject providers
-    with a handshake callback at compile time. Response precedence is
+    A handshake response writes nothing. Durable and signed-timestamp routes
+    reject providers with a handshake callback at compile time. Response precedence is
     provider `response/1`, then `:respond`, then `default_response/2`;
-    `:default` falls through each policy. Durable source lookup errors use
+    `:default` falls through each policy. Protected source lookup errors use
     the pinned provider when configured, followed by the host and default
     policies. Plug refusals and retired routes use their fixed response paths.
     Custom provider or host 503s own their headers. Protected replay storage
@@ -213,8 +213,8 @@ if Code.ensure_loaded?(Plug.Conn) do
         %{replay_protection: :retired} ->
           answer(conn, default_response({:error, UnknownSource.exception([])}, options))
 
-        %{replay_protection: :durable_identity, provider: provider} ->
-          deliver_request(conn, raw, context, provider, options, :durable_identity)
+        %{replay_protection: mode, provider: provider} when mode != :legacy ->
+          deliver_request(conn, raw, context, provider, options, :protected)
 
         _ ->
           deliver_legacy(conn, raw, context, inbound, options)
@@ -280,7 +280,7 @@ if Code.ensure_loaded?(Plug.Conn) do
       |> request_uri(conn, options[:request_uri])
     end
 
-    defp ingest(resource, name, raw, ctx, pinned_provider, :durable_identity) do
+    defp ingest(resource, name, raw, ctx, pinned_provider, :protected) do
       {provider, outcome} = Ingress.ingest_with_source(resource, name, raw, ctx)
       {provider || pinned_provider, outcome}
     end

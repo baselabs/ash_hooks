@@ -49,3 +49,11 @@ An active authority's replay identities have no TTL. After admission is
 irreversibly closed, outstanding work is drained, and the namespace is
 retired from reuse, a host may release identities through an audited
 maintenance role. Package prune provides no retirement override.
+
+## Signed timestamp retention
+
+`Ingress.prune/2` applies the declared signed-timestamp retention interval
+per inbound declaration. A terminal row must precede both the caller's
+cutoff and the package clock minus the retention interval. Equality at either
+cutoff keeps the row. Retention covers the maximum age, future skew, and
+the provider's clock allowance. All cleanup paths must enforce the floor.

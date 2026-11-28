@@ -64,3 +64,11 @@ pre-parser reader or supply complete bytes, establish trusted resolution and
 public URI policy, and choose any protocol-specific responses. Custom pipelines
 retain direct ingress composition. The HTTP adapter supplies no separate queue
 or async processing runtime.
+
+## Signed timestamp admission
+
+The HTTP adapter checks the method before resolving a signed-timestamp
+declaration's source. It uses the same signature and age verification path
+as direct ingress. The receiver returns a freshness verdict only after the
+signature has authenticated the timestamp. Spark refuses a provider with a
+pre-verification handshake on these declarations.

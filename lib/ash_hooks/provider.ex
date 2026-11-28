@@ -45,7 +45,7 @@ defmodule AshHooks.Provider do
   side effect and the ledger update one transaction.
   """
 
-  alias AshHooks.Provider.{Event, Scheme}
+  alias AshHooks.Provider.{Event, Scheme, SignedTimestamp}
 
   @type raw_body :: binary()
   @type signature_header_value :: binary()
@@ -74,8 +74,8 @@ defmodule AshHooks.Provider do
   @doc """
   Optional HTTP handshake on legacy routes, called by `AshHooks.Plug` after
   resolving the source and capturing raw bytes, before method refusal or
-  signature verification. Durable routes reject providers with this callback
-  at compile time.
+  signature verification. Durable and signed-timestamp routes reject providers
+  with this callback at compile time.
 
   Receives the method, query params decoded with `Plug.Conn.Query.decode/1`,
   ordered request headers, and exact raw body. Return
@@ -123,6 +123,8 @@ defmodule AshHooks.Provider do
       secrets keyed by organization) reads it here.
     * `:replay_window_seconds`: the declaration override when configured;
       absent when the provider should use its own default.
+    * `:signed_timestamp?`: `true` when ingress requires a protected timestamp
+      projection from this verifier. Ingress enforces the declared age and skew.
     * `:json_decoder`: an optional one-argument function for JSON bytes.
       Ingress supplies the ledger's decoder on every request. Use it for
       protected JWS headers and claims, defaulting to `Jason.decode/1` for
@@ -137,6 +139,7 @@ defmodule AshHooks.Provider do
   """
   @type verify_context :: %{
           optional(:replay_window_seconds) => pos_integer(),
+          optional(:signed_timestamp?) => true,
           optional(:json_decoder) => json_decoder(),
           optional(:host_context) => term(),
           signature: signature_header_value() | nil,
@@ -159,7 +162,10 @@ defmodule AshHooks.Provider do
   @doc """
   Authenticates the exact body and request context.
 
-  Return `:ok` or `{:ok, facts}`. Facts are a string-keyed JSON map with depth
+  Return `:ok` or `{:ok, facts}`. When `ctx[:signed_timestamp?]` is true,
+  return `{:ok, %AshHooks.Provider.SignedTimestamp{}}` after verifying the
+  signature, using only a timestamp that the successful verification covers.
+  Facts are a string-keyed JSON map with depth
   at most eight and an encoded size at most 8 KiB. Invalid facts fail closed
   even when recording is off. With `record_verified_facts :on`, the first
   authenticated receipt retains them and the handler receives them through
@@ -167,7 +173,7 @@ defmodule AshHooks.Provider do
   Project only bounded metadata, never credentials or signature material.
   """
   @callback verify_signature(raw_body(), verify_context(), verification_keys()) ::
-              :ok | {:ok, map()} | {:error, signature_error()}
+              :ok | {:ok, map() | SignedTimestamp.t()} | {:error, signature_error()}
 
   @doc """
   Resolves the signing secret used to verify an inbound webhook.
@@ -219,6 +225,35 @@ defmodule AshHooks.Provider do
 
       true ->
         false
+    end
+  end
+
+  @doc """
+  Declares coverage for a hand-written verifier on a signed-timestamp route.
+
+  Return `{origin, :unix_epoch, max_age_seconds, future_skew_seconds,
+  clock_allowance_seconds}`. The origin is `:body` or `:protected_header`.
+  Pin the bounds from the sender protocol or the enrolled delivery policy.
+  The clock allowance accounts for receiver clock differences and must be
+  between zero and 300 seconds. Supply conformance vectors showing that a
+  change to the timestamp invalidates the signature. Ingress derives this
+  declaration directly from the scheme for a generated verifier.
+  """
+  @callback signed_timestamp_coverage() :: SignedTimestamp.coverage()
+  @optional_callbacks signed_timestamp_coverage: 0
+
+  @doc false
+  def signed_timestamp_coverage(provider) do
+    cond do
+      function_exported?(provider, :__ash_hooks_scheme__, 0) and
+          generated_callback?(provider, {:verify_signature, 3}) ->
+        Scheme.signed_timestamp_coverage(provider.__ash_hooks_scheme__())
+
+      function_exported?(provider, :signed_timestamp_coverage, 0) ->
+        provider.signed_timestamp_coverage()
+
+      true ->
+        nil
     end
   end
 

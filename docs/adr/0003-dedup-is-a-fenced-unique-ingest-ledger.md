@@ -52,3 +52,13 @@ time provides no age signal for a previously unseen body.
 Legacy identity precedence and prune behavior continue on routes that leave
 replay protection at its default. See [ADR 0026](0026-retention-action-injection.md)
 for cleanup and authority retirement.
+
+## Signed timestamp retention
+
+A route with a covered send time can use signed-timestamp replay protection.
+It keeps its existing event identity and unique-ingest fence. Verification
+projects a Unix millisecond timestamp and ingress checks the inclusive age
+and future skew window after verification and again after decoding. A fresh
+identical retry sees the first receipt. Prune keeps that fence for at least
+the age, future skew, and receiver clock allowance measured from first insertion.
+Senders that re-sign retries need retention sized to their retry horizon.

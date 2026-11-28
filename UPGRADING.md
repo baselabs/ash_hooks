@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Signed timestamp replay protection
+
+Enable `replay_protection {:signed_timestamp, max_age, future_skew, retention}`
+on routes whose provider authenticates a send timestamp. All three values are
+seconds. Use a provider scheme or callback that pins its protocol limits and
+clock allowance. The ledger needs a non-null UTC microsecond `inserted_at`
+column, as provided by Ash `timestamps()`.
+
+Deploy the updated `Ingress.prune/2` to every cleanup process before enabling
+the route. Host-owned destroy actions and storage jobs must honor the same
+floor. Enable the policy on a new or drained route. When reusing a declaration,
+confirm its previous cleanup retained every receipt whose request is still valid
+under the new policy. Purged receipts cannot be recovered by the package.
+Apply the same check before widening the accepted age or future skew. If the
+sender freshly signs retries, include its entire retry horizon in retention.
+See [the provider recipe](documentation/tutorials/verify-any-sender.md#enforce-a-signed-send-time).
+
 <a id="upgrade-3-9"></a>
 
 ## 3.8.0 → 3.9.0

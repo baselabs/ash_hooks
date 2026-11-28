@@ -3,6 +3,29 @@ defmodule AshHooks.DurableReplayVerifierTest do
 
   alias AshHooks.Test.{BodyMacHandshakeProvider, Dsl, OtherSourceProvider}
 
+  defmodule UnsignedTimestampProvider do
+    @moduledoc false
+    use AshHooks.Provider,
+      verify: [
+        algorithm: :hmac_sha256,
+        signature: {:header, "x-signature"},
+        timestamp: {:header, "x-time"}
+      ]
+  end
+
+  defmodule SignedHandshakeProvider do
+    @moduledoc false
+    use AshHooks.Provider,
+      verify: [
+        algorithm: :hmac_sha256,
+        signature: {:header, "x-signature"},
+        signed_timestamp: {{:body_field, "sent_at"}, 120, 20, 3}
+      ]
+
+    @impl true
+    def handshake(_request), do: :deliver
+  end
+
   defmodule ConnectionProvider do
     @moduledoc false
     use AshHooks.Provider, verify: [algorithm: :hmac_sha256, signature: {:header, "x-signature"}]
@@ -98,6 +121,68 @@ defmodule AshHooks.DurableReplayVerifierTest do
     )
   end
 
+  test "a signed timestamp route refuses a missing or unsigned timestamp declaration" do
+    for provider <- [OtherSourceProvider, UnsignedTimestampProvider] do
+      assert_signed_refusal("must declare covered signed timestamp origin and protocol limits",
+        provider: provider
+      )
+    end
+
+    assert_raise ArgumentError, ~r/signed_timestamp requires a covered/, fn ->
+      AshHooks.Provider.Scheme.new!(
+        algorithm: :hmac_sha256,
+        signature: {:header, "x-signature"},
+        timestamp: {:header, "x-time"},
+        signed_timestamp: {:timestamp, 120, 20, 3}
+      )
+    end
+  end
+
+  test "signed timestamp routes pin package and protocol limits including retention" do
+    for {policy, message} <- [
+          {{:signed_timestamp, 604_801, 0, 604_801}, "exceeds the package bounds"},
+          {{:signed_timestamp, 30, 301, 350}, "exceeds the package bounds"},
+          {{:signed_timestamp, 30, 15, 2_592_001}, "exceeds the package bounds"},
+          {{:signed_timestamp, 121, 20, 150}, "protocol limits"},
+          {{:signed_timestamp, 30, 21, 60}, "protocol limits"},
+          {{:signed_timestamp, 30, 15, 47}, "plus the clock allowance (3s)"}
+        ] do
+      assert_signed_refusal(message, replay_protection: policy)
+    end
+
+    assert_raise ArgumentError, ~r/signed_timestamp .*exceeds the package bounds/, fn ->
+      AshHooks.Provider.Scheme.new!(
+        algorithm: :hmac_sha256,
+        signature: {:header, "x-signature"},
+        signed_timestamp: {{:body_field, "sent_at"}, 120, 20, 301}
+      )
+    end
+  end
+
+  test "signed timestamp routes require insertion time and refuse alternate admission checks" do
+    assert_signed_refusal("requires inserted_at", timestamps?: false)
+
+    assert_signed_refusal("cannot use replay_window_seconds",
+      provider: UnsignedTimestampProvider,
+      replay_window: 60
+    )
+
+    assert_signed_refusal("cannot use a provider that implements handshake/1",
+      provider: SignedHandshakeProvider
+    )
+  end
+
+  defp assert_signed_refusal(message, opts) do
+    defaults = [
+      retain: :off,
+      binding: nil,
+      provider: AshHooks.Test.SignedBodyProvider,
+      replay_protection: {:signed_timestamp, 30, 15, 48}
+    ]
+
+    assert_refusal(message, Keyword.merge(defaults, opts))
+  end
+
   defp assert_refusal(expected, opts) do
     {ledger, errors} = declaration_errors(opts)
     assert [{^ledger, [%Spark.Error.DslError{} = error]}] = errors
@@ -130,6 +215,11 @@ defmodule AshHooks.DurableReplayVerifierTest do
 
     extractor = if opts[:event_id?], do: quote(do: event_id(fn _ -> :error end))
 
+    window =
+      if window = opts[:replay_window], do: quote(do: replay_window_seconds(unquote(window)))
+
+    replay = Macro.escape(Keyword.get(opts, :replay_protection, :durable_identity))
+
     quote do
       use Ash.Resource,
         domain: nil,
@@ -158,9 +248,10 @@ defmodule AshHooks.DurableReplayVerifierTest do
         inbound :checked do
           provider(unquote(Keyword.get(opts, :provider, OtherSourceProvider)))
           secret(unquote(key_source(opts[:keys])))
-          replay_protection(unquote(Keyword.get(opts, :replay_protection, :durable_identity)))
+          replay_protection(unquote(replay))
           unquote(binding)
           unquote(extractor)
+          unquote(window)
         end
       end
     end

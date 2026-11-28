@@ -637,6 +637,54 @@ configures `json_decoder`, and decode JSON only through the supplied function.
 Use `AshHooks.Provider.Conformance` in provider tests to enforce that contract.
 See the tested migration example in `UPGRADING.md`.
 
+### Enforce a signed send time
+
+Use signed-timestamp replay protection when the sender authenticates its send
+time and the receiver needs a receipt retention floor. For a top-level JSON
+timestamp stored as Unix milliseconds, configure the field and protocol limits
+in the provider. For example, a sender might allow 120 seconds of age, 20
+seconds of future skew, and a three-second allowance for receiver clock differences.
+
+<!-- not-run: This provider and inbound declaration depend on the sender's contract and host ledger. -->
+```elixir
+defmodule MyApp.Webhooks.SignedOrders do
+  use AshHooks.Provider,
+    verify: [
+      algorithm: :hmac_sha256,
+      signature: {:header, "x-orders-signature"},
+      signed_timestamp: {{:body_field, "sent_at"}, 120, 20, 3}
+    ]
+end
+
+# Inside the inbound ledger's webhooks block:
+inbound :orders do
+  provider MyApp.Webhooks.SignedOrders
+  secret {:app_env, [:my_app, :webhook_secret]}
+  replay_protection {:signed_timestamp, 120, 20, 143}
+end
+```
+
+For a signed header or structured signature field, use
+`signed_timestamp: {:timestamp, 120, 20, 3}` with a matching `timestamp:`
+option and `signed_input: [:timestamp, ".", :body]`. The separator must begin
+with a non-digit byte. Use `timestamp_unit: :milliseconds` when the header
+carries milliseconds. The JSON body recipe reads its covered field through
+the ledger's configured decoder after verification.
+
+For other canonicalization rules, implement `signed_timestamp_coverage/0`
+and return `{:ok, %AshHooks.Provider.SignedTimestamp{unix_ms: time}}` from
+`verify_signature/3` when `ctx[:signed_timestamp?]` is true. Authenticate
+the exact input before projecting the time. Test that changing the time
+invalidates the signature. Set the coverage origin to `:body` or
+`:protected_header` according to the actual protocol.
+
+Ingress accepts timestamps at both ends of the declared age and future skew
+window. `Ingress.prune/2` deletes terminal receipts only after the retention
+interval measured from their first insertion, and only before the caller's
+cutoff. Keep longer retention when the sender can freshly sign a retry of the
+same event. A signed-timestamp route uses verified ingress for every delivery.
+Configure a separate legacy route for a sender's unsigned handshake.
+
 ### A timestamp in another format
 
 When the timestamp is not Unix seconds or milliseconds, read it with a host

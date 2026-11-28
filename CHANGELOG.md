@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Inbound routes can use `replay_protection {:signed_timestamp, age, skew, retention}`
+  to check a timestamp covered by the verified body or signature input. Plug and
+  direct ingress enforce the same age and skew bounds.
+
+### Changed
+
+- Inbound prune enforces the configured retention floor for signed-timestamp
+  receipts even when the supplied cutoff is newer.
+
 ## [3.9.0] - 2026-11-28
 
 ### Added

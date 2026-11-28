@@ -54,3 +54,13 @@ modules, protocol configuration, and tests for their sender's actual contract.
 Preserving an old identity normalization requires an explicit host callback and
 audited adoption where needed. The package maintains generic configuration,
 signature primitives, and their classified failure contracts.
+
+## Covered send timestamps
+
+Signed-timestamp replay protection requires an explicit provider origin and
+protocol limits. A declarative scheme proves coverage from its signed input.
+A custom verifier declares body or protected-header coverage, supplies protocol
+vectors, and returns a typed Unix millisecond projection from the successful
+verification run. Ingress checks its policy against the provider's bounds and
+uses the runtime clock for freshness. The legacy header-window contract still
+delegates freshness to the provider.

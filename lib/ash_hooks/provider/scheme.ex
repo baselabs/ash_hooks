@@ -48,6 +48,14 @@ defmodule AshHooks.Provider.Scheme do
       timestamps. Milliseconds use integer division by 1000.
     * `tolerance_seconds`: positive integer, default 300; overridden by
       `ctx[:replay_window_seconds]`. The clock is `ctx[:now_ms]` or system time.
+    * `signed_timestamp`: `{source, max_age_seconds, future_skew_seconds,
+      clock_allowance_seconds}` enables a protected timestamp projection.
+      Use `{:body_field, name}` for a top-level Unix millisecond integer in
+      a JSON body signed as `:body` by a header scheme. Use `:timestamp` for
+      the configured header or signature field with signed input
+      `[:timestamp, separator, :body]`, where the separator begins with a
+      non-digit byte. The limit values pin the protocol's bounds. Ingress
+      checks the route's age and skew when it requests a projection.
 
   A configured JWS-body provider deduplicates on `payload_identity/1` unless the
   inbound declaration sets an `event_id` extractor or the provider overrides
@@ -66,6 +74,7 @@ defmodule AshHooks.Provider.Scheme do
   alias AshHooks.Custody.Key, as: CustodyKey
   alias AshHooks.Provider.Signature
   alias AshHooks.Provider.Signature.Key
+  alias AshHooks.Provider.SignedTimestamp
 
   @algorithms %{
     hmac_sha1: {:hmac, :sha1, nil},
@@ -92,7 +101,8 @@ defmodule AshHooks.Provider.Scheme do
     :signed_input,
     :timestamp,
     :timestamp_unit,
-    :tolerance_seconds
+    :tolerance_seconds,
+    :signed_timestamp
   ]
   defstruct @options
   @type t :: %__MODULE__{}
@@ -176,8 +186,10 @@ defmodule AshHooks.Provider.Scheme do
       signed_input: signed_input,
       timestamp: opts[:timestamp],
       timestamp_unit: Keyword.get(opts, :timestamp_unit, :seconds),
-      tolerance_seconds: tolerance
+      tolerance_seconds: tolerance,
+      signed_timestamp: opts[:signed_timestamp]
     )
+    |> validate_signed_timestamp!()
   end
 
   def new!(_opts), do: raise(ArgumentError, "options must be a keyword list")
@@ -187,8 +199,11 @@ defmodule AshHooks.Provider.Scheme do
 
   Keyword options are validated first: an invalid configuration raises
   `ArgumentError`, as `new!/1` does. Request data never raises; it returns an error.
+  A trusted `signed_timestamp?: true` context requests a timestamp projection
+  from a configured scheme. The caller must enforce its freshness policy.
   """
-  @spec verify(binary(), map(), term(), t() | keyword()) :: :ok | Signature.error()
+  @spec verify(binary(), map(), term(), t() | keyword()) ::
+          :ok | {:ok, SignedTimestamp.t()} | Signature.error()
   def verify(raw_body, ctx, keys, opts) when is_list(opts),
     do: verify(raw_body, ctx, keys, new!(opts))
 
@@ -223,6 +238,15 @@ defmodule AshHooks.Provider.Scheme do
       do: name
 
   def timestamp_header(%__MODULE__{}), do: nil
+
+  @doc false
+  @spec signed_timestamp_coverage(t()) :: SignedTimestamp.coverage() | nil
+  def signed_timestamp_coverage(%__MODULE__{signed_timestamp: {source, age, skew, allowance}}) do
+    origin = if source == :timestamp, do: :protected_header, else: :body
+    {origin, :unix_epoch, age, skew, allowance}
+  end
+
+  def signed_timestamp_coverage(%__MODULE__{signed_timestamp: nil}), do: nil
 
   @doc false
   def body_only_mac?(%__MODULE__{
@@ -360,6 +384,39 @@ defmodule AshHooks.Provider.Scheme do
         callback?(callback),
         "timestamp must be a header, signature_field, or two-argument callback"
       )
+
+  defp validate_signed_timestamp!(%{signed_timestamp: nil} = scheme), do: scheme
+
+  defp validate_signed_timestamp!(scheme) do
+    require_option(
+      covered_timestamp?(scheme),
+      "signed_timestamp requires a covered body field or a framed signed header timestamp"
+    )
+
+    require_option(
+      SignedTimestamp.valid_protocol?(signed_timestamp_coverage(scheme)),
+      "signed_timestamp age, future skew or clock allowance exceeds the package bounds"
+    )
+
+    scheme
+  end
+
+  defp covered_timestamp?(
+         %{
+           signed_timestamp: {:timestamp, _, _, _},
+           signed_input: [:timestamp, <<first, _::binary>>, :body]
+         } = scheme
+       ),
+       do: first not in ?0..?9 and is_binary(timestamp_header(scheme))
+
+  defp covered_timestamp?(%{
+         signed_timestamp: {{:body_field, name}, _, _, _},
+         signed_input: :body,
+         signature: signature
+       }),
+       do: signature != :jws_body and nonempty?(name)
+
+  defp covered_timestamp?(_scheme), do: false
 
   defp validate_jws(opts, algorithm) do
     require_option(algorithm != :hmac_sha1, ":jws_body does not support :hmac_sha1")
@@ -593,6 +650,23 @@ defmodule AshHooks.Provider.Scheme do
   end
 
   defp timestamp_text(_, _, _), do: nil
+
+  defp check_timestamp(
+         raw,
+         %{signed_timestamp?: true} = ctx,
+         fields,
+         %{
+           signed_timestamp: {source, _, _, _}
+         } = scheme
+       ) do
+    with {:ok, time} <- projected_time(source, raw, ctx, fields, scheme),
+         true <- SignedTimestamp.valid_time?(time) do
+      {:ok, %SignedTimestamp{unix_ms: time}}
+    else
+      _ -> invalid()
+    end
+  end
+
   defp check_timestamp(_, _, _, %__MODULE__{timestamp: nil}), do: :ok
 
   defp check_timestamp(raw, ctx, fields, scheme) do
@@ -606,6 +680,21 @@ defmodule AshHooks.Provider.Scheme do
 
       _ ->
         invalid()
+    end
+  end
+
+  defp projected_time({:body_field, name}, raw, ctx, _fields, _scheme) do
+    decoder = Map.get(ctx, :json_decoder, &Jason.decode/1)
+
+    with {:ok, %{^name => time}} <- AshHooks.Provider.decode_json(raw, decoder),
+         do: {:ok, time}
+  end
+
+  defp projected_time(:timestamp, _raw, ctx, fields, scheme) do
+    with text when is_binary(text) and byte_size(text) <= 15 <-
+           timestamp_text(ctx, fields, scheme.timestamp),
+         {:ok, value} <- parse_timestamp(text, :seconds) do
+      {:ok, if(scheme.timestamp_unit == :seconds, do: value * 1_000, else: value)}
     end
   end
 

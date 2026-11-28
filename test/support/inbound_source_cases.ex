@@ -151,6 +151,7 @@ defmodule AshHooks.Test.InboundSourceCases do
     KeyIssuingCases,
     KeyRegistryCases,
     OtherSourceProvider,
+    SignedBodyProvider,
     SourceProvider
   }
 
@@ -245,6 +246,8 @@ defmodule AshHooks.Test.InboundSourceCases do
       :protected_plug_resolution,
       :protected_plug_response_policy,
       :protected_enrollment_refusals,
+      :signed_timestamp_enrollment,
+      :signed_timestamp_allowlist,
       :overlap_failure,
       :overlap_stale_timestamp,
       :declaration_context,
@@ -791,6 +794,50 @@ defmodule AshHooks.Test.InboundSourceCases do
       assert protected_plug(ctx, body, method: :get, account_id: "absent").status == 405
       refute_received {:source_query, "SELECT " <> _}
     end
+  end
+
+  def signed_timestamp_enrollment(ctx) do
+    attributes = %{source: :signed_time, account_id: "account", provider: :signed_body}
+    assert {:ok, _, disclosure} = create(ctx, attrs: attributes)
+
+    assert {:ok, _, wrong_key} =
+             create(ctx, attrs: %{attributes | account_id: "wrong", provider: :first})
+
+    body = Jason.encode!(%{"sent_at" => System.system_time(:millisecond)})
+
+    assert {:error, %UnknownSource{}} =
+             ingest(ctx, wrong_key, source: :signed_time, account_id: "wrong", body: body)
+
+    assert {:ok, :created, %{provider_alias: :signed_body, status: :processed}} =
+             ingest(ctx, disclosure, source: :signed_time, body: body)
+
+    assert_received {:signed_body_handled, _}
+
+    assert {:ok, 0} =
+             Ingress.prune(ctx.source_ledger,
+               tenant: 17,
+               older_than: DateTime.add(DateTime.utc_now(), 3_600)
+             )
+  end
+
+  def signed_timestamp_allowlist(ctx) do
+    ledger = Module.concat(ctx.source_ledger, Unlisted)
+    source = Module.concat(ctx.source, Unlisted)
+    on_exit(fn -> purge_modules([ledger, source]) end)
+
+    invalid = %{
+      ctx
+      | source_ledger: ledger,
+        source: source
+    }
+
+    errors =
+      AshHooks.Test.Dsl.errors(fn ->
+        compile_source_graph(Map.put(invalid, :signed_provider, AshHooks.CountingProvider))
+      end)
+
+    assert [{^ledger, [%Spark.Error.DslError{message: message}]}] = errors
+    assert message =~ "signed timestamp provider must be in the source allowlist"
   end
 
   def protected_plug_response_policy(ctx) do
@@ -1755,7 +1802,13 @@ defmodule AshHooks.Test.InboundSourceCases do
         inbound_source do
           ledger(unquote(ctx.source_ledger))
           scope([{:account_id, :string, [max_length: 64]}])
-          providers(first: SourceProvider, second: OtherSourceProvider)
+
+          providers(
+            first: SourceProvider,
+            second: OtherSourceProvider,
+            signed_body: SignedBodyProvider
+          )
+
           custodian(unquote(Keyword.get(opts, :custodian, AshHooks.Test.IssuingCustodian)))
           key_registry(unquote(ctx.registry))
 
@@ -1845,6 +1898,12 @@ defmodule AshHooks.Test.InboundSourceCases do
             provider(OtherSourceProvider)
             replay_protection(:durable_identity)
             source_binding(:authenticated)
+          end
+
+          inbound :signed_time do
+            source_record(unquote(ctx.source))
+            provider(unquote(Map.get(ctx, :signed_provider, SignedBodyProvider)))
+            replay_protection({:signed_timestamp, 30, 15, 48})
           end
 
           inbound :configured do
