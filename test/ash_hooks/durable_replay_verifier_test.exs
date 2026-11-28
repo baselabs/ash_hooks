@@ -1,6 +1,7 @@
 defmodule AshHooks.DurableReplayVerifierTest do
   use ExUnit.Case, async: false
 
+  alias AshHooks.Provider.Scheme
   alias AshHooks.Test.{BodyMacHandshakeProvider, Dsl, OtherSourceProvider}
 
   defmodule UnsignedTimestampProvider do
@@ -129,7 +130,7 @@ defmodule AshHooks.DurableReplayVerifierTest do
     end
 
     assert_raise ArgumentError, ~r/signed_timestamp requires a covered/, fn ->
-      AshHooks.Provider.Scheme.new!(
+      Scheme.new!(
         algorithm: :hmac_sha256,
         signature: {:header, "x-signature"},
         timestamp: {:header, "x-time"},
@@ -151,7 +152,7 @@ defmodule AshHooks.DurableReplayVerifierTest do
     end
 
     assert_raise ArgumentError, ~r/signed_timestamp .*exceeds the package bounds/, fn ->
-      AshHooks.Provider.Scheme.new!(
+      Scheme.new!(
         algorithm: :hmac_sha256,
         signature: {:header, "x-signature"},
         signed_timestamp: {{:body_field, "sent_at"}, 120, 20, 301}

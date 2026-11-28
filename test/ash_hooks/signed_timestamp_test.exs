@@ -67,9 +67,9 @@ defmodule AshHooks.SignedTimestampTest.Cases do
       use ExUnit.Case, async: false
       unquote(tags)
 
-      alias AshHooks.Ingress
       alias AshHooks.Errors.Invalid.{InvalidSignature, StaleTimestamp}
-      alias AshHooks.Provider.SignedTimestamp
+      alias AshHooks.Ingress
+      alias AshHooks.Provider.{Scheme, SignedTimestamp}
       alias AshHooks.SignedTimestampTest.{CustomProvider, HeaderProvider}
       alias AshHooks.Test.SignedBodyProvider
       alias unquote(repo), as: Repo
@@ -165,20 +165,20 @@ defmodule AshHooks.SignedTimestampTest.Cases do
       unquote(retention_cases())
       unquote(compatibility_cases())
       unquote(helpers())
+
+      if Code.ensure_loaded?(Plug.Test), do: unquote(plug_cases())
     end
   end
 
   defp entry_point_cases do
     quote do
-      test "authenticate before returning stale, through ingest and Plug" do
+      test "authenticate before returning stale through direct ingress" do
         expired = body(now_ms() - 31_000)
         forged = body(now_ms() - 32_000)
         headers = signed_body(expired)
 
         for {bytes, error} <- [{forged, InvalidSignature}, {expired, StaleTimestamp}] do
           assert {:error, %{__struct__: ^error}} = ingest(:body, bytes, headers)
-          assert plug(:body, bytes, headers).status == 400
-          assert_received {:response, {:error, %{__struct__: ^error}}}
         end
 
         assert Ash.read!(Ledger) == []
@@ -193,8 +193,7 @@ defmodule AshHooks.SignedTimestampTest.Cases do
         refute SignedTimestamp.fresh?(now - 30_001, now, @policy)
 
         future = body(now + 10_000)
-        assert plug(:body, future, signed_body(future)).status == 200
-        assert_received {:response, {:ok, :created, _}}
+        assert {:ok, :created, _} = ingest(:body, future, signed_body(future))
         assert_received {:signed_body_handled, _}
 
         oldest = body(now_ms() - 27_000)
@@ -202,8 +201,7 @@ defmodule AshHooks.SignedTimestampTest.Cases do
         assert {:ok, :created, row} = ingest(:body, oldest, headers)
         assert_received {:signed_body_handled, _}
         assert {:ok, 0} = Ingress.prune(Ledger, older_than: future_cutoff())
-        assert plug(:body, oldest, headers).status == 200
-        assert_received {:response, {:ok, :duplicate, duplicate}}
+        assert {:ok, :duplicate, duplicate} = ingest(:body, oldest, headers)
         assert duplicate.id == row.id
         refute_received {:signed_body_handled, _}
 
@@ -273,8 +271,6 @@ defmodule AshHooks.SignedTimestampTest.Cases do
         send(replay.pid, :persist)
         assert {:error, %StaleTimestamp{}} = Task.await(replay)
         assert {:error, %StaleTimestamp{}} = ingest(:short, bytes, headers)
-        assert plug(:short, bytes, headers).status == 400
-        assert_received {:response, {:error, %StaleTimestamp{}}}
         assert Ash.read!(Ledger) == []
       end
 
@@ -327,7 +323,7 @@ defmodule AshHooks.SignedTimestampTest.Cases do
             headers: %{"x-sig" => "t=#{time},sig=#{signature(time <> ".{}")}"}
           }
 
-          assert AshHooks.Provider.Scheme.verify("{}", ctx, unquote(__MODULE__).key_bytes(), opts) ==
+          assert Scheme.verify("{}", ctx, unquote(__MODULE__).key_bytes(), opts) ==
                    result
         end
       end
@@ -350,15 +346,39 @@ defmodule AshHooks.SignedTimestampTest.Cases do
     end
   end
 
-  defp helpers do
+  defp plug_cases do
     quote do
+      test "the Plug authenticates before returning stale" do
+        expired = body(now_ms() - 31_000)
+        forged = body(now_ms() - 32_000)
+        headers = signed_body(expired)
+
+        for {bytes, error} <- [{forged, InvalidSignature}, {expired, StaleTimestamp}] do
+          assert plug(:body, bytes, headers).status == 400
+          assert_received {:response, {:error, %{__struct__: ^error}}}
+        end
+
+        assert Ash.read!(Ledger) == []
+        refute_received {:signed_body_handled, _}
+      end
+
+      test "the Plug admits future skew once and answers a valid retry as a duplicate" do
+        future = body(now_ms() + 10_000)
+        headers = signed_body(future)
+        assert plug(:body, future, headers).status == 200
+        assert_received {:response, {:ok, :created, row}}
+        assert_received {:signed_body_handled, _}
+
+        assert plug(:body, future, headers).status == 200
+        assert_received {:response, {:ok, :duplicate, duplicate}}
+        assert duplicate.id == row.id
+        refute_received {:signed_body_handled, _}
+      end
+
       def respond(outcome) do
         send(self(), {:response, outcome})
         :default
       end
-
-      defp ingest(name, bytes, headers),
-        do: Ingress.ingest(Ledger, name, bytes, %{headers: headers, now_ms: 0})
 
       defp plug(name, bytes, headers) do
         options =
@@ -370,6 +390,13 @@ defmodule AshHooks.SignedTimestampTest.Cases do
         end)
         |> AshHooks.Plug.call(options)
       end
+    end
+  end
+
+  defp helpers do
+    quote do
+      defp ingest(name, bytes, headers),
+        do: Ingress.ingest(Ledger, name, bytes, %{headers: headers, now_ms: 0})
 
       defp body(time), do: Jason.encode!(%{"sent_at" => time})
       defp now_ms, do: System.system_time(:millisecond)

@@ -7,9 +7,11 @@ defmodule AshHooks.Test.SignedBodyProvider do
       signed_timestamp: {{:body_field, "sent_at"}, 120, 20, 3}
     ]
 
+  alias AshHooks.Provider.Event
+
   @impl true
   def handle_event(type, payload) do
     send(self(), {:signed_body_handled, payload})
-    AshHooks.Provider.Event.build(type, payload)
+    Event.build(type, payload)
   end
 end

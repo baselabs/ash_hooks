@@ -511,9 +511,8 @@ defmodule AshHooks.Ingress do
   end
 
   defp persist_verified(resource, %{replay_protection: {:signed_timestamp, _, _, _}} = env) do
-    with :ok <- signed_timestamp_fresh(env.signed_at_ms, env.replay_protection) do
-      ingest_delivery!(resource, env, env.tenant)
-    else
+    case signed_timestamp_fresh(env.signed_at_ms, env.replay_protection) do
+      :ok -> ingest_delivery!(resource, env, env.tenant)
       {:error, reason} -> {:error, Errors.from_reason(reason, provider: env.name)}
     end
   end

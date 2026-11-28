@@ -148,6 +148,7 @@ defmodule AshHooks.Test.InboundSourceCases do
   alias AshHooks.Test.{
     AnswerCustodian,
     CustodySigningCases,
+    Dsl,
     KeyIssuingCases,
     KeyRegistryCases,
     OtherSourceProvider,
@@ -832,7 +833,7 @@ defmodule AshHooks.Test.InboundSourceCases do
     }
 
     errors =
-      AshHooks.Test.Dsl.errors(fn ->
+      Dsl.errors(fn ->
         compile_source_graph(Map.put(invalid, :signed_provider, AshHooks.CountingProvider))
       end)
 
