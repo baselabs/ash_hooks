@@ -57,6 +57,11 @@ defmodule AshHooks.RemoteKeyProfile do
       not valid_limits?(profile) ->
         {:error, "remote key limits exceed the package ceilings"}
 
+      # allow_loopback? skips the egress resolve-and-pin defense. Like the
+      # worker's validate_destination: false, it is the loopback test seam.
+      profile.allow_loopback? and Mix.env() != :test ->
+        {:error, "allow_loopback? is the loopback test seam; refusing it outside :test"}
+
       not match?({:ok, _}, destination(profile, profile.url)) ->
         {:error, "invalid JWKS HTTPS URL"}
 

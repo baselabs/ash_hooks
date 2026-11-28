@@ -141,3 +141,31 @@ defmodule AshHooks.RemoteKeysTest do
     }
   end
 end
+
+defmodule AshHooks.RemoteKeyLoopbackSeamTest do
+  use ExUnit.Case, async: false
+
+  alias AshHooks.RemoteKeyProfile
+
+  test "allow_loopback? is accepted in :test and refused in any other Mix environment" do
+    profile = %RemoteKeyProfile{
+      name: :publisher,
+      authority: "publisher",
+      trust_revision: 1,
+      format: :jwks,
+      url: "https://localhost:4443/keys",
+      issuer: "publisher",
+      audience: "deployment",
+      algorithms: [:ed25519],
+      allow_loopback?: true
+    }
+
+    assert {:ok, _} = RemoteKeyProfile.validate(profile)
+    Mix.env(:dev)
+
+    assert {:error, "allow_loopback? is the loopback test seam; refusing it outside :test"} =
+             RemoteKeyProfile.validate(profile)
+  after
+    Mix.env(:test)
+  end
+end

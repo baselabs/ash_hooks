@@ -345,7 +345,8 @@ defmodule AshHooks do
       allow_loopback?: [
         type: :boolean,
         default: false,
-        doc: "Allow loopback HTTPS enrollment for controlled tests."
+        doc:
+          "Test seam for loopback HTTPS receivers. It skips egress resolve-and-pin and is refused outside the :test Mix environment."
       ]
     ]
   }
