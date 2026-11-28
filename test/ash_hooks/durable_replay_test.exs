@@ -224,7 +224,7 @@ defmodule AshHooks.DurableReplayTest.Cases do
     end
   end
 
-  defp retention_cases() do
+  defp retention_cases do
     quote do
       test "atomic ledger writes work with a host primary read hook" do
         Process.put(:check_replay_storage, true)
@@ -433,7 +433,7 @@ defmodule AshHooks.DurableReplayTest.Cases do
     end
   end
 
-  defp admission_cases() do
+  defp admission_cases do
     quote do
       test "a matching legacy receipt without a replay marker fails closed" do
         body = ~s({"id":"legacy-collision"})
@@ -550,7 +550,7 @@ defmodule AshHooks.DurableReplayTest.Cases do
     end
   end
 
-  defp entry_point_cases() do
+  defp entry_point_cases do
     quote do
       test "low-level admission cannot use the protected receipt writer" do
         assert {:error, :protected_admission_required} =
@@ -649,7 +649,7 @@ defmodule AshHooks.DurableReplayTest.Cases do
     end
   end
 
-  defp ingress_helpers() do
+  defp ingress_helpers do
     quote do
       def route(_conn), do: {:ok, %{source: :protected, tenant: "a", actor: @service_actor}}
 

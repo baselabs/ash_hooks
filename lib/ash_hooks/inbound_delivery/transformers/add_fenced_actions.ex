@@ -41,7 +41,7 @@ defmodule AshHooks.InboundDelivery.Transformers.AddFencedActions do
 
     writable_id? = writable_id_pk?(dsl_state)
 
-    with {:ok, fence_read} <- Builder.build_action(:read, :ash_hooks_fence_read, public?: false),
+    with {:ok, fence_read} <- build_fence_read(),
          {:ok, ingest} <- build_ingest(scope, writable_id?, :ingest),
          {:ok, record_malformed} <-
            build_ingest(scope, writable_id?, :record_malformed),
@@ -84,6 +84,15 @@ defmodule AshHooks.InboundDelivery.Transformers.AddFencedActions do
       %{writable?: true} -> true
       _ -> false
     end
+  end
+
+  # Bulk writes stream through this read when they cannot run as one atomic
+  # query, so it carries the optional keyset pagination of Ash's default read.
+  defp build_fence_read do
+    Builder.build_action(:read, :ash_hooks_fence_read,
+      public?: false,
+      pagination: Builder.build_pagination(required?: false, keyset?: true)
+    )
   end
 
   defp build_prune(retain?) do
