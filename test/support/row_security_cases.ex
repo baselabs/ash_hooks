@@ -2588,13 +2588,15 @@ defmodule AshHooks.Test.RowSecurityCases do
     assert pending.tenant_id == tenant
     assert pending.endpoint_id == endpoint.id
 
-    assert pending.status == :pending
+    # a created replay row's refused enqueue is marked as dispatch marks it
+    assert pending.status ==
+             if(operation == :event_replay_missing, do: :enqueue_failed, else: :pending)
 
     assert pending.attempts == 0
     assert pending.enqueue_token == nil
     assert pending.enqueue_lease_expires_at == nil
 
-    if operation in [:reconcile, :public_reconcile],
+    if operation in [:reconcile, :public_reconcile, :event_replay_missing],
       do: assert(pending.last_error == "inside_transaction")
 
     if operation != :worker do
@@ -2643,10 +2645,11 @@ defmodule AshHooks.Test.RowSecurityCases do
       change_fixture(row, %{status: :dead_letter}, tenant)
     end
 
-    expected =
-      if operation == :event_replay_missing,
-        do: %{created: 1, re_sent: 0, skipped: 0, errors: []},
-        else: %{created: 0, re_sent: 1, skipped: 0, errors: []}
+    # the driver's refusal is an enqueue failure: reported, never counted
+    reason =
+      if operation == :event_replay_missing, do: "inside_transaction", else: :inside_transaction
+
+    expected = %{created: 0, re_sent: 0, skipped: 0, errors: [{:enqueue_failed, reason}]}
 
     assert {:ok, ^expected} =
              OutboundEvent.replay(ctx.event_log, endpoint,
