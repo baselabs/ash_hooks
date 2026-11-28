@@ -85,6 +85,10 @@ defmodule AshHooks.DurableReplayVerifierTest do
     assert_refusal("cannot use a provider that implements handshake/1",
       provider: BodyMacHandshakeProvider
     )
+
+    # the refusal is durable-only: legacy routes still dispatch the handshake
+    assert {:respond, 200, [], "challenge"} =
+             AshHooks.Provider.handshake(BodyMacHandshakeProvider, %{})
   end
 
   test "retired declarations refuse residual signing keys" do
