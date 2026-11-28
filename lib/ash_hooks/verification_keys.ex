@@ -1,7 +1,7 @@
 defmodule AshHooks.VerificationKeys do
   @moduledoc false
 
-  alias AshHooks.{Info, Phase, PrimaryKey, Provider, RemoteKeyProfile}
+  alias AshHooks.{Info, Phase, PrimaryKey, Provider}
   alias AshHooks.Provider.Scheme
   alias AshHooks.VerificationKeys.{Cache, Jws, StrictJson}
 

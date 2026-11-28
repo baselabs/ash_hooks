@@ -18,8 +18,7 @@ defmodule AshHooks.VerificationKeys.Source do
        [writable?: false, sensitive?: true, constraints: [max_length: 2_048, trim?: false]]},
       {:remote_key_audience, :string,
        [writable?: false, constraints: [max_length: 256, trim?: false]]},
-      {:remote_key_revision, :integer,
-       [writable?: false, allow_nil?: false, default: 0, constraints: [min: 0]]},
+      {:remote_key_revision, :integer, [writable?: false, allow_nil?: false, default: 0]},
       {:remote_key_trust_revision, :integer, [writable?: false, constraints: [min: 1]]}
     ]
   end

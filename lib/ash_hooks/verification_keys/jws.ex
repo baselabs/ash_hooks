@@ -67,7 +67,7 @@ defmodule AshHooks.VerificationKeys.Jws do
   defp signature_size?(:ecdsa_p384_sha384, size), do: size == 96
   defp signature_size?(_rsa, size), do: size in 256..512
 
-  defp segment(encoded, limit) when byte_size(encoded) in 1..limit do
+  defp segment(encoded, limit) when byte_size(encoded) in 1..limit//1 do
     case Base.url_decode64(encoded, padding: false) do
       {:ok, bytes} ->
         if Base.url_encode64(bytes, padding: false) == encoded, do: {:ok, bytes}, else: :error

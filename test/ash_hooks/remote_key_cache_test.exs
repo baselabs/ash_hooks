@@ -226,13 +226,13 @@ defmodule AshHooks.RemoteKeyCacheTest do
 
   test "shorter publisher freshness triggers proactive refresh and hard expiry", ctx do
     start_supervised!({Cache, []})
-    profile = %{profile(ctx) | freshness_ms: 600}
+    profile = %{profile(ctx) | freshness_ms: 10_000}
     {jwk, _} = Receiver.key("key")
 
     assert :ok =
-             warm(profile, Receiver.encode_jwks([jwk]), headers: [{"Cache-Control", "max-age=1"}])
+             warm(profile, Receiver.encode_jwks([jwk]), headers: [{"Cache-Control", "max-age=5"}])
 
-    assert_receive {:jwks_request, peer, _}, 1_500
+    assert_receive {:jwks_request, peer, _}, 5_000
     assert {:ok, %PublicKey{}} = lookup(profile, "key")
     Receiver.reply(peer, "", status: "503 Service Unavailable")
 

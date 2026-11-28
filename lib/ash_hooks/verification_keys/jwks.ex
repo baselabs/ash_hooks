@@ -17,6 +17,12 @@ defmodule AshHooks.VerificationKeys.Jwks do
   @algorithms Map.new(@rsa ++ @ec ++ [ed25519: "EdDSA"])
   @private_fields ~w(d p q dp dq qi oth k)
 
+  # Short Weierstrass prime-field parameters {p, b} with a = p - 3 (FIPS 186-4, D.1.2.3 and D.1.2.4).
+  @p256 {0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF,
+         0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B}
+  @p384 {0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFFFF0000000000000000FFFFFFFF,
+         0xB3312FA7E23EE7E4988E056BE3F82D19181D9C6EFE8141120314088F5013875AC656398D8A2ED19D2A85C8EDD3EC2AEF}
+
   def algorithm(kind), do: @algorithms[kind]
 
   def algorithms?(kinds) do
@@ -78,10 +84,10 @@ defmodule AshHooks.VerificationKeys.Jwks do
   end
 
   defp material(%{"kty" => "EC", "crv" => "P-256", "x" => x, "y" => y}),
-    do: ec(x, y, :secp256r1, {1, 2, 840, 10_045, 3, 1, 7}, 32, :ecdsa_p256_sha256)
+    do: ec(x, y, @p256, {1, 2, 840, 10_045, 3, 1, 7}, 32, :ecdsa_p256_sha256)
 
   defp material(%{"kty" => "EC", "crv" => "P-384", "x" => x, "y" => y}),
-    do: ec(x, y, :secp384r1, {1, 3, 132, 0, 34}, 48, :ecdsa_p384_sha384)
+    do: ec(x, y, @p384, {1, 3, 132, 0, 34}, 48, :ecdsa_p384_sha384)
 
   defp material(%{"kty" => "OKP", "crv" => "Ed25519", "x" => x}) do
     case segment(x, 43) do
@@ -107,17 +113,13 @@ defmodule AshHooks.VerificationKeys.Jwks do
     end
   end
 
-  defp on_curve?(curve, x, y) do
-    {{:prime_field, field}, {a, b, _seed}, _base, _order, _cofactor} = :crypto.ec_curve(curve)
-    p = :binary.decode_unsigned(field)
-    a = :binary.decode_unsigned(a)
-    b = :binary.decode_unsigned(b)
-    x < p and y < p and rem(y * y, p) == rem(x * x * x + a * x + b, p)
+  defp on_curve?({p, b}, x, y) do
+    x < p and y < p and rem(y * y, p) == rem(x * x * x + (p - 3) * x + b, p)
   end
 
   defp invalid, do: {:error, :invalid_key_set}
 
-  defp segment(value, limit) when is_binary(value) and byte_size(value) in 1..limit do
+  defp segment(value, limit) when is_binary(value) and byte_size(value) in 1..limit//1 do
     case Base.url_decode64(value, padding: false) do
       {:ok, bytes} ->
         if Base.url_encode64(bytes, padding: false) == value, do: {:ok, bytes}, else: :error

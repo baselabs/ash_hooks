@@ -2,7 +2,7 @@ defmodule AshHooks.Verifiers.RemoteKeys do
   @moduledoc false
   use Spark.Dsl.Verifier
 
-  alias AshHooks.{Inbound, Info, Provider}
+  alias AshHooks.{Inbound, Provider, RemoteKeyProfile}
   alias AshHooks.KeyRegistry.Storage
   alias AshHooks.VerificationKeys.Source, as: RemoteSource
   alias Spark.Dsl.{Extension, Verifier}
@@ -27,7 +27,7 @@ defmodule AshHooks.Verifiers.RemoteKeys do
   end
 
   defp refusal(state, %{verification_keys: {:remote, name}} = inbound) do
-    profile = Info.remote_key_profile(state, name)
+    profile = profile(state, name)
 
     cond do
       is_nil(profile) ->
@@ -45,6 +45,12 @@ defmodule AshHooks.Verifiers.RemoteKeys do
       true ->
         provider_or_source_refusal(state, inbound, profile)
     end
+  end
+
+  defp profile(state, name) do
+    state
+    |> Verifier.get_entities([:webhooks])
+    |> Enum.find(&(is_struct(&1, RemoteKeyProfile) and &1.name == name))
   end
 
   defp protected_replay?(:durable_identity), do: true
@@ -93,7 +99,7 @@ defmodule AshHooks.Verifiers.RemoteKeys do
     count =
       for %Inbound{verification_keys: {:remote, name}, source_record: nil} <-
             Verifier.get_entities(state, [:webhooks]),
-          other = Info.remote_key_profile(state, name),
+          other = profile(state, name),
           other.issuer == profile.issuer,
           other.audience == profile.audience,
           reduce: 0 do
