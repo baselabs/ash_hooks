@@ -3,7 +3,7 @@ defmodule AshHooks.RemoteKeysTest do
 
   alias AshHooks.Custody.PublicKey
   alias AshHooks.RemoteKeyProfile
-  alias AshHooks.VerificationKeys.{Jwks, StrictJson}
+  alias AshHooks.VerificationKeys.{Jwks, Jws, StrictJson}
 
   test "an exact HTTPS destination and bounded policy are enrolled before DNS" do
     assert {:ok, profile} = RemoteKeyProfile.validate(profile())
@@ -29,12 +29,26 @@ defmodule AshHooks.RemoteKeysTest do
              RemoteKeyProfile.validate(%{profile() | algorithms: [:ed25519, :ed25519]})
 
     assert {:error, _} = RemoteKeyProfile.validate(%{profile() | algorithms: [:hmac_sha256]})
+    assert {:error, _} = RemoteKeyProfile.validate(%{profile() | algorithms: []})
+
+    assert {:error, _} =
+             RemoteKeyProfile.validate(%{profile() | algorithms: List.duplicate(:ed25519, 10)})
 
     assert {:error, _} =
              RemoteKeyProfile.validate(%{
                profile()
                | url: "https://example.org/" <> String.duplicate("p", 2_048)
              })
+  end
+
+  test "profile inspection omits its URL and TLS trust anchors" do
+    profile = %{profile() | tls_cacerts: ["private-trust-anchor"]}
+    rendered = inspect(profile)
+
+    assert rendered =~ "authority:"
+    assert rendered =~ "sender"
+    refute rendered =~ profile.url
+    refute rendered =~ "private-trust-anchor"
   end
 
   test "strict decoding rejects escaped duplicate keys, excess depth and oversized scalars" do
@@ -67,6 +81,7 @@ defmodule AshHooks.RemoteKeysTest do
           [%{jwk | "kty" => "oct"}],
           [%{jwk | "crv" => "X25519"}],
           [%{jwk | "x" => encode(<<1>>)}],
+          [%{jwk | "x" => String.duplicate("*", 43)}],
           [Map.delete(jwk, "kid")],
           [Map.put(jwk, "d", "private")],
           [Map.put(jwk, "use", "enc")],
@@ -124,6 +139,37 @@ defmodule AshHooks.RemoteKeysTest do
         assert {:error, :invalid_key_set} = Jwks.decode(encode_jwks([bad]), [kind])
       end
     end
+  end
+
+  test "compact JWS preflight enforces the P-384 and RSA signature widths" do
+    claims = %{"iss" => "issuer", "aud" => "deployment"}
+    p384 = :ecdsa_p384_sha384
+    p384_input = jws_input(p384, claims)
+    {_public, private} = :crypto.generate_key(:ecdh, :secp384r1)
+    der = :crypto.sign(:ecdsa, :sha384, p384_input, [private, :secp384r1])
+    {:"ECDSA-Sig-Value", r, s} = :public_key.der_decode(:"ECDSA-Sig-Value", der)
+
+    rsa = :rsa_pkcs1_sha256
+    rsa_input = jws_input(rsa, claims)
+    private = :public_key.generate_key({:rsa, 2_048, 65_537})
+
+    for {kind, input, signature} <- [
+          {p384, p384_input, <<r::384, s::384>>},
+          {rsa, rsa_input, :public_key.sign(rsa_input, :sha256, private)}
+        ] do
+      assert {:ok, %Jws{kid: "current", claims: ^claims}} =
+               Jws.candidate(input <> "." <> encode(signature), &StrictJson.decode/1, kind)
+
+      for invalid <- [<<>>, binary_part(signature, 1, byte_size(signature) - 1)] do
+        assert {:error, :invalid_signature} =
+                 Jws.candidate(input <> "." <> encode(invalid), &StrictJson.decode/1, kind)
+      end
+    end
+  end
+
+  defp jws_input(kind, claims) do
+    header = %{"alg" => Jwks.algorithm(kind), "kid" => "current"}
+    Enum.map_join([header, claims], ".", &(&1 |> Jason.encode!() |> encode()))
   end
 
   defp encode_jwks(keys), do: Jason.encode!(%{"keys" => keys})

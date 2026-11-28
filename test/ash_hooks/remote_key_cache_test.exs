@@ -198,6 +198,34 @@ defmodule AshHooks.RemoteKeyCacheTest do
     refute_receive {:jwks_request, _, _}, 20
   end
 
+  test "cache startup refuses limits above the ceiling or below one" do
+    for {limit, value} <- [max_entries: 0, max_flights: 9] do
+      assert {:error, {%ArgumentError{message: message}, _}} =
+               GenServer.start(Cache, [{limit, value}])
+
+      assert message == "invalid verification key cache limit #{limit}"
+    end
+  end
+
+  test "expired lookups fail before sending and again on dequeue", ctx do
+    start_supervised!({Cache, []})
+    profile = profile(ctx)
+    selector = {"current", :ed25519}
+    deadline = System.monotonic_time(:millisecond) - 1
+
+    assert {:error, :key_unavailable} =
+             Cache.lookup(profile, profile.url, nil, selector, deadline)
+
+    # A request sent before its deadline may wait in the server mailbox past it.
+    resource = {RemoteKeyProfile.namespace(profile), profile.url, nil}
+
+    assert {:error, :key_unavailable} =
+             GenServer.call(Cache, {:lookup, resource, profile, selector, deadline})
+
+    assert %{entries: %{}, flights: %{}, starts: %{}} = :sys.get_state(Cache)
+    refute_received {:jwks_request, _, _}
+  end
+
   test "entry and byte limits evict warmed resources", ctx do
     start_supervised!({Cache, [max_entries: 1, max_bytes: 5_000]})
     {jwk, _} = Receiver.key("key")
@@ -278,6 +306,18 @@ defmodule AshHooks.RemoteKeyCacheTest do
     refute_receive {:jwks_request, _, _}, 20
   end
 
+  test "the default TLS trust store refuses the receiver's private CA", ctx do
+    start_supervised!({Cache, []})
+    profile = profile(ctx)
+
+    assert {:error, :key_unavailable} = Cache.warm(%{profile | tls_cacerts: []})
+    assert :sys.get_state(Cache).entries == %{}
+    refute_received {:jwks_request, _, _}
+
+    assert :ok = warm(profile, Receiver.encode_jwks([]))
+    assert map_size(:sys.get_state(Cache).entries) == 1
+  end
+
   test "known kid with a different pinned algorithm refuses without a fetch", ctx do
     start_supervised!({Cache, []})
     profile = %{profile(ctx) | algorithms: [:ed25519, :rsa_pkcs1_sha256]}
@@ -318,10 +358,29 @@ defmodule AshHooks.RemoteKeyCacheTest do
     for {id, headers} <- [
           {"expired", [{"expires", "Thu, 01 Jan 1970 00:00:00 GMT"}]},
           {"invalid-date", [{"expires", "invalid"}]},
+          {"short-date", [{"expires", "0"}]},
           {"ambiguous", [{"expires", "0"}, {"expires", "1"}]},
           {"aged", [{"cache-control", "max-age=2"}, {"age", "3"}]}
         ] do
       assert :ok = warm(%{profile | authority: id}, Receiver.encode_jwks([]), headers: headers)
+      assert :sys.get_state(Cache).entries == %{}
+    end
+  end
+
+  test "invalid max-age is uncacheable and other directives preserve no-store", ctx do
+    start_supervised!({Cache, []})
+    profile = profile(ctx)
+
+    for {authority, value} <- [
+          {"invalid", "max-age=5x"},
+          {"overlong", "max-age=12345678901"},
+          {"other-directive", "no-store, private"}
+        ] do
+      assert :ok =
+               warm(%{profile | authority: authority}, Receiver.encode_jwks([]),
+                 headers: [{"cache-control", value}]
+               )
+
       assert :sys.get_state(Cache).entries == %{}
     end
   end

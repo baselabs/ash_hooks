@@ -19,6 +19,39 @@ defmodule AshHooks.Test.RemoteJwsProvider do
   end
 end
 
+defmodule AshHooks.Test.RemotePolicyJwsProvider do
+  @moduledoc false
+  @behaviour AshHooks.Provider
+
+  alias AshHooks.Provider.Scheme
+  alias AshHooks.Test.RemoteJwsProvider
+
+  @impl true
+  def verification_key_selector(body, context) do
+    with {:ok, {:kid, kid}} = selected <-
+           RemoteJwsProvider.verification_key_selector(body, context) do
+      case context.host_context do
+        policy when is_function(policy, 1) -> policy.(kid)
+        _ -> selected
+      end
+    end
+  end
+
+  @impl true
+  def decode_payload(body, decoder) do
+    Scheme.decode_payload(body, RemoteJwsProvider.__ash_hooks_scheme__(), decoder)
+  end
+
+  @impl true
+  defdelegate remote_key_algorithm(), to: RemoteJwsProvider
+  @impl true
+  defdelegate verify_signature(body, context, key), to: RemoteJwsProvider
+  @impl true
+  defdelegate parse_event_type(payload), to: RemoteJwsProvider
+  @impl true
+  defdelegate handle_event(type, payload), to: RemoteJwsProvider
+end
+
 defmodule AshHooks.Test.RemoteKeyDomain do
   @moduledoc false
   use Ash.Domain, otp_app: nil, validate_config_inclusion?: false
@@ -31,7 +64,19 @@ end
 defmodule AshHooks.Test.RemoteKeyResources do
   @moduledoc false
 
-  alias AshHooks.Test.{RemoteJwsProvider, RemoteKeyDomain, RemoteKeyReceiver}
+  alias AshHooks.Test.{
+    RemoteJwsProvider,
+    RemoteKeyDomain,
+    RemoteKeyReceiver,
+    RemotePolicyJwsProvider
+  }
+
+  def compile_pair(ledger, source, repo, layer, table, origin) do
+    compile_ledger(ledger, repo, layer, table <> "_ledger", source, nil)
+    compile_source(source, ledger, repo, layer, table <> "_source")
+    drop(ledger)
+    compile_ledger(ledger, repo, layer, table <> "_ledger", source, origin)
+  end
 
   def compile_ledger(ledger, repo, layer, table, source, origin, declarations \\ :default) do
     extensions =
@@ -71,7 +116,10 @@ defmodule AshHooks.Test.RemoteKeyResources do
     )
   end
 
-  def compile_source(source, ledger, repo, layer, table, options \\ nil) do
+  def compile_source(source, ledger, repo, layer, table, opts \\ []) do
+    providers =
+      Keyword.get(opts, :providers, publisher: RemoteJwsProvider, policy: RemotePolicyJwsProvider)
+
     compile(
       source,
       quote do
@@ -86,9 +134,9 @@ defmodule AshHooks.Test.RemoteKeyResources do
 
         inbound_source do
           ledger unquote(ledger)
-          providers publisher: RemoteJwsProvider
-          remote_verification :on
-          unquote(options)
+          providers unquote(providers)
+          remote_verification unquote(Keyword.get(opts, :remote_verification, :on))
+          unquote(opts[:settings])
         end
 
         actions do
@@ -96,6 +144,28 @@ defmodule AshHooks.Test.RemoteKeyResources do
         end
       end
     )
+  end
+
+  def compile_registry(registry, repo) do
+    compile(
+      registry,
+      quote do
+        use Ash.Resource,
+          domain: RemoteKeyDomain,
+          validate_domain_inclusion?: false,
+          data_layer: AshSqlite.DataLayer,
+          extensions: [AshHooks.KeyRegistry]
+
+        unquote(storage(AshSqlite.DataLayer, "dsl_registry", repo))
+        unquote(tenancy(registry))
+      end
+    )
+  end
+
+  def postgres_repo(resource, _operation) do
+    repo = AshHooks.TestPostgres.Repo
+    repo.put_dynamic_repo(Process.get({__MODULE__, resource}, repo))
+    repo
   end
 
   def drop(module) do
@@ -117,7 +187,7 @@ defmodule AshHooks.Test.RemoteKeyResources do
          do:
            quote do
              table unquote(table)
-             repo(unquote(repo))
+             repo(unquote(Macro.escape(repo)))
            end
        ]
      ]}
@@ -151,7 +221,7 @@ defmodule AshHooks.Test.RemoteKeyResources do
           audience "deployment"
           authority "publisher"
           trust_revision 1
-          algorithms [:ed25519]
+          algorithms [:ed25519, :ecdsa_p256_sha256]
           allow_loopback? true
           tls_cacerts unquote([RemoteKeyReceiver.ca()])
         end
@@ -174,6 +244,14 @@ defmodule AshHooks.Test.RemoteKeyResources do
   defp declaration(source) do
     quote do
       inbound :publisher do
+        source_record unquote(source)
+        verification_keys {:remote, :publisher}
+        replay_protection :durable_identity
+        source_binding :authenticated
+      end
+
+      inbound :pinned do
+        provider RemoteJwsProvider
         source_record unquote(source)
         verification_keys {:remote, :publisher}
         replay_protection :durable_identity
@@ -230,19 +308,7 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
         source = Module.concat(__MODULE__, Source)
         static = Module.concat(__MODULE__, StaticLedger)
 
-        Resources.compile_ledger(ledger, Repo, @layer, @table <> "_ledger", source, nil)
-        Resources.compile_source(source, ledger, Repo, @layer, @table <> "_source")
-        Resources.drop(ledger)
-
-        Resources.compile_ledger(
-          ledger,
-          Repo,
-          @layer,
-          @table <> "_ledger",
-          source,
-          receiver.origin
-        )
-
+        Resources.compile_pair(ledger, source, Repo, @layer, @table, receiver.origin)
         Resources.compile_ledger(static, Repo, @layer, @table <> "_static", nil, receiver.origin)
         create_tables()
 
@@ -265,6 +331,7 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
       unquote(enrollment_cases())
       unquote(race_cases())
       unquote(recovery_cases())
+      unquote(if postgres?, do: postgres_cases())
       unquote(helpers())
       unquote(tables())
 
@@ -301,7 +368,8 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
           "x5c" => ["ignored"]
         }
 
-        task = Task.async(fn -> ingest(ctx.static, token(signing, payload, header)) end)
+        singleton = %{payload | "aud" => ["deployment"]}
+        task = Task.async(fn -> ingest(ctx.static, token(signing, singleton, header)) end)
         assert_receive {:jwks_request, peer, "GET /keys HTTP/1.1" <> _}, 1_000
         Receiver.reply(peer, Receiver.encode_jwks([jwk]))
         assert {:ok, :created, %{status: :processed}} = Task.await(task)
@@ -309,8 +377,32 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
         aged = %{payload | "sent_at" => System.system_time(:millisecond) - 31_000}
         assert {:error, %InvalidSignature{}} = ingest(ctx.static, token(wrong_signing, aged))
         assert {:error, %StaleTimestamp{}} = ingest(ctx.static, token(signing, aged))
-        assert {:ok, :duplicate, _} = ingest(ctx.static, token(signing, payload))
+        assert {:ok, :duplicate, _} = ingest(ctx.static, token(signing, singleton))
         refute_receive {:jwks_request, _, _}, 30
+      end
+
+      test "a known kid enrolled for another algorithm is an invalid signature", ctx do
+        {<<4, x::binary-size(32), y::binary-size(32)>>, _} =
+          :crypto.generate_key(:ecdh, :secp256r1)
+
+        jwk = %{
+          "kid" => "current",
+          "kty" => "EC",
+          "crv" => "P-256",
+          "x" => Receiver.encode(x),
+          "y" => Receiver.encode(y)
+        }
+
+        {_ed25519, signing} = Receiver.key("current")
+        bytes = token(signing, claims("deployment"))
+        task = Task.async(fn -> ingest(ctx.static, bytes) end)
+        assert_receive {:jwks_request, peer, "GET /keys HTTP/1.1" <> _}, 1_000
+        Receiver.reply(peer, Receiver.encode_jwks([jwk]))
+
+        assert {:error, %InvalidSignature{}} = Task.await(task)
+        assert {:error, %InvalidSignature{}} = ingest(ctx.static, bytes)
+        assert Ash.read!(ctx.static) == []
+        refute_received {:jwks_request, _, _}
       end
 
       test "invalid compact syntax and exhausted verification budgets do no egress", ctx do
@@ -394,6 +486,50 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
                  InboundSource.enroll_remote_keys(other, origin <> "/keys", "first", tenant: 2)
 
         refute_receive {:jwks_request, _, _}, 20
+      end
+
+      test "remote enrollment refuses a source without a matching declaration", ctx do
+        row = Ash.create!(ctx.source, %{source: :unbound, provider: :publisher}, tenant: 1)
+
+        assert {:error, :remote_enrollment_required} =
+                 InboundSource.enroll_remote_keys(row, ctx.receiver.origin <> "/keys", "unbound")
+
+        assert %{remote_key_revision: 0, remote_key_url: nil} =
+                 Ash.get!(ctx.source, row.id, tenant: 1)
+
+        refute_received {:jwks_request, _, _}
+      end
+
+      test "a pinned declaration refuses another allowlisted provider", ctx do
+        Ash.create!(ctx.source, %{source: :pinned, provider: :policy}, tenant: 1)
+        Ash.create!(ctx.source, %{source: :pinned, provider: :publisher}, tenant: 2)
+
+        assert {:error, %UnknownSource{}} =
+                 Ingress.resolve_source(ctx.ledger, :pinned, tenant: 1)
+
+        assert {:ok, %{provider: AshHooks.Test.RemoteJwsProvider}} =
+                 Ingress.resolve_source(ctx.ledger, :pinned, tenant: 2)
+
+        refute_received {:jwks_request, _, _}
+      end
+
+      test "a handwritten key selector fails closed before fetching keys", ctx do
+        enrolled_source(ctx, 1, "/first", "first", :policy)
+        {_jwk, signing} = Receiver.key("current")
+        bytes = token(signing, claims("first"))
+
+        for {policy, error} <- [
+              {fn _ -> {:error, :malformed_payload} end, MalformedPayload},
+              {fn kid -> {:ok, {:kid, kid <> "-different"}} end, InvalidSignature},
+              {fn _ -> raise "selector failure" end, InvalidSignature},
+              {fn _ -> throw(:selector_failure) end, InvalidSignature}
+            ] do
+          assert {:error, %{__struct__: ^error}} =
+                   ingest(ctx.ledger, bytes, %{tenant: 1, host_context: policy})
+        end
+
+        assert Ash.read!(ctx.ledger, tenant: 1) == []
+        refute_received {:jwks_request, _, _}
       end
 
       test "a forged first presentation and caller snapshots cannot cross tenant enrollment",
@@ -490,12 +626,115 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
     end
   end
 
+  defp postgres_cases do
+    quote do
+      test "the enrollment fence refuses different Postgres connections", ctx do
+        ledger = Module.concat(__MODULE__, SplitLedger)
+        source = Module.concat(__MODULE__, SplitSource)
+        selector = &Resources.postgres_repo/2
+        on_exit(fn -> Enum.each([ledger, source], &Resources.drop/1) end)
+        Resources.compile_pair(ledger, source, selector, @layer, @table, ctx.receiver.origin)
+
+        row = enrolled_source(%{ctx | source: source}, 1, "/keys", "first")
+        instance = start_supervised!({Repo, name: nil})
+        Process.put({Resources, ledger}, instance)
+
+        assert {:error, %KeyUnavailable{}} =
+                 AshHooks.VerificationKeys.Source.persist(ledger, row, 1, nil, fn ->
+                   flunk("admission ran across two repository connections")
+                 end)
+
+        Process.delete({Resources, ledger})
+
+        assert {:ok, :admitted} =
+                 AshHooks.VerificationKeys.Source.persist(ledger, row, 1, nil, fn ->
+                   {:ok, :admitted}
+                 end)
+      end
+    end
+  end
+
   defp plug_cases do
     quote do
       alias AshHooks.BodyReader
       alias AshHooks.Plug, as: WebhookPlug
       alias Plug.Conn
       alias Plug.Test, as: PlugTest
+
+      test "remote Plug acknowledges verified deliveries and reports a stale signed timestamp",
+           ctx do
+        {jwk, signing} = Receiver.key("current")
+        options = WebhookPlug.init(resource: ctx.static, source: :publisher)
+        payload = claims("deployment")
+        task = Task.async(fn -> post(token(signing, payload), options) end)
+        assert_receive {:jwks_request, peer, _}, 1_000
+        Receiver.reply(peer, Receiver.encode_jwks([jwk]))
+
+        accepted = Task.await(task)
+        assert accepted.status == 200
+        assert Conn.get_resp_header(accepted, "webhook-error-code") == []
+
+        stale = %{payload | "sent_at" => System.system_time(:millisecond) - 60_000}
+        refused = post(token(signing, stale), options)
+        assert refused.status == 400
+        assert Conn.get_resp_header(refused, "webhook-error-code") == ["stale_timestamp"]
+        assert [%{status: :processed}] = Ash.read!(ctx.static)
+        refute_received {:jwks_request, _, _}
+      end
+
+      test "remote Plug distinguishes a missing source from a malformed payload", ctx do
+        enrolled_source(ctx, 1, "/first", "first", :policy)
+        {_jwk, signing} = Receiver.key("current")
+        bytes = token(signing, claims("first"))
+
+        for {context, status, code} <- [
+              {%{source: :publisher, tenant: 2}, 404, "unknown_source"},
+              {%{
+                 source: :publisher,
+                 tenant: 1,
+                 host_context: fn _ -> {:error, :malformed_payload} end
+               }, 400, "malformed_payload"}
+            ] do
+          options =
+            WebhookPlug.init(resource: ctx.ledger, resolve: {__MODULE__, :resolve, [context]})
+
+          result = post(bytes, options)
+          assert result.status == status
+          assert Conn.get_resp_header(result, "webhook-error-code") == [code]
+        end
+
+        assert Ash.read!(ctx.ledger, tenant: 1) == []
+        refute_received {:jwks_request, _, _}
+      end
+
+      test "remote Plug refuses to read a body after the resolver exhausts the budget", ctx do
+        profile = AshHooks.Info.remote_key_profile(ctx.static, :publisher)
+
+        options =
+          WebhookPlug.init(
+            resource: ctx.static,
+            resolve: {__MODULE__, :resolve_late, [profile.timeout_ms + 100]},
+            length: 1,
+            retry_after: 3
+          )
+
+        result = post("over the body limit", options)
+
+        assert result.status == 503
+        assert Conn.get_resp_header(result, "retry-after") == ["3"]
+        assert Ash.read!(ctx.static) == []
+        refute_received {:jwks_request, _, _}
+      end
+
+      def resolve(_conn, context), do: {:ok, context}
+
+      def resolve_late(_conn, delay) do
+        Process.sleep(delay)
+        {:ok, %{source: :publisher}}
+      end
+
+      defp post(body, options),
+        do: PlugTest.conn("POST", "/webhook", body) |> WebhookPlug.call(options)
 
       test "remote Plug bypasses handshakes and preserves protocol refusal codes", ctx do
         {_jwk, signing} = Receiver.key("key")
@@ -542,14 +781,14 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
 
   defp helpers do
     quote do
-      defp new_source(ctx, tenant) do
-        Ash.create!(ctx.source, %{source: :publisher, provider: :publisher}, tenant: tenant)
+      defp new_source(ctx, tenant, provider \\ :publisher) do
+        Ash.create!(ctx.source, %{source: :publisher, provider: provider}, tenant: tenant)
       end
 
-      defp enrolled_source(ctx, tenant, path, audience) do
+      defp enrolled_source(ctx, tenant, path, audience, provider \\ :publisher) do
         {:ok, updated} =
           InboundSource.enroll_remote_keys(
-            new_source(ctx, tenant),
+            new_source(ctx, tenant, provider),
             ctx.receiver.origin <> path,
             audience,
             tenant: tenant
@@ -649,10 +888,40 @@ end
 defmodule AshHooks.RemoteKeyDslTest do
   use ExUnit.Case, async: false
 
-  alias AshHooks.Test.{Dsl, RemoteJwsProvider}
+  alias AshHooks.{Info, RemoteKeyProfile}
+  alias AshHooks.Test.{Custodian, Dsl, RemoteJwsProvider, RemotePolicyJwsProvider}
   alias AshHooks.Test.RemoteKeyResources, as: Resources
   alias AshHooks.Test.Repo
   alias Spark.Error.DslError
+
+  test "remote key profiles accept keyword declarations" do
+    ledger = Module.concat(__MODULE__, KeywordLedger)
+    on_exit(fn -> Resources.drop(ledger) end)
+
+    extra_profile =
+      quote do
+        remote_key_profile :keyword,
+          url: "https://example.org/keys",
+          issuer: "issuer",
+          audience: "deployment",
+          authority: "keyword",
+          trust_revision: 2,
+          algorithms: [:ed25519]
+      end
+
+    Resources.compile_ledger(
+      ledger,
+      Repo,
+      AshSqlite.DataLayer,
+      "dsl_ledger",
+      nil,
+      "https://example.org",
+      extra_profile
+    )
+
+    assert %RemoteKeyProfile{authority: "keyword", trust_revision: 2, algorithms: [:ed25519]} =
+             Info.remote_key_profile(ledger, :keyword)
+  end
 
   test "remote declarations require a real profile, protected replay and exclusive keys" do
     for {settings, expected} <- [
@@ -678,6 +947,23 @@ defmodule AshHooks.RemoteKeyDslTest do
 
       assert_refusal(declaration, expected)
     end
+  end
+
+  test "an attribute-multitenant ledger cannot use declaration-only remote keys" do
+    declaration =
+      quote do
+        inbound :publisher do
+          provider RemoteJwsProvider
+          verification_keys {:remote, :publisher}
+          replay_protection {:signed_timestamp, 30, 10, 40}
+        end
+      end
+
+    assert_refusal(
+      declaration,
+      "tenant and scope routes require a keyless source_record",
+      :tenant
+    )
   end
 
   test "one declaration-only issuer and audience cannot serve multiple enrollments" do
@@ -709,7 +995,7 @@ defmodule AshHooks.RemoteKeyDslTest do
           Repo,
           AshSqlite.DataLayer,
           "dsl_source",
-          quote(do: default_overlap_seconds(0))
+          settings: quote(do: default_overlap_seconds(0))
         )
       end)
 
@@ -721,10 +1007,90 @@ defmodule AshHooks.RemoteKeyDslTest do
            )
   end
 
-  defp assert_refusal(declaration, expected) do
+  test "local source keys require both a custodian and a registry" do
+    source = Module.concat(__MODULE__, UnconfiguredSource)
+    ledger = Module.concat(__MODULE__, UnconfiguredLedger)
+    on_exit(fn -> Enum.each([ledger, source], &Resources.drop/1) end)
+    Resources.compile_ledger(ledger, Repo, AshSqlite.DataLayer, "dsl_ledger", source, nil)
+
+    errors =
+      Dsl.errors(fn ->
+        Resources.compile_source(source, ledger, Repo, AshSqlite.DataLayer, "dsl_source",
+          remote_verification: :off
+        )
+      end)
+
+    assert_dsl_error(errors, source, "local source keys require custodian and key_registry")
+  end
+
+  test "remote declarations reject source resources with local keys" do
+    source = Module.concat(__MODULE__, LocalSource)
+    ledger = Module.concat(__MODULE__, LocalLedger)
+    registry = Module.concat(__MODULE__, LocalRegistry)
+    on_exit(fn -> Enum.each([ledger, source, registry], &Resources.drop/1) end)
+    Resources.compile_ledger(ledger, Repo, AshSqlite.DataLayer, "dsl_ledger", source, nil)
+    Resources.compile_registry(registry, Repo)
+
+    settings =
+      quote do
+        custodian Custodian
+        key_registry unquote(registry)
+      end
+
+    Resources.compile_source(source, ledger, Repo, AshSqlite.DataLayer, "dsl_source",
+      remote_verification: :off,
+      settings: settings
+    )
+
+    assert_source_refusal(
+      ledger,
+      source,
+      :default,
+      "requires source_record remote_verification :on"
+    )
+  end
+
+  test "remote declarations reject a pinned provider outside the source allowlist" do
+    source = Module.concat(__MODULE__, AllowlistedSource)
+    ledger = Module.concat(__MODULE__, AllowlistedLedger)
+    on_exit(fn -> Enum.each([ledger, source], &Resources.drop/1) end)
+    Resources.compile_ledger(ledger, Repo, AshSqlite.DataLayer, "dsl_ledger", source, nil)
+
+    Resources.compile_source(source, ledger, Repo, AshSqlite.DataLayer, "dsl_source",
+      providers: [publisher: RemoteJwsProvider]
+    )
+
+    declaration =
+      quote do
+        inbound :publisher do
+          provider RemotePolicyJwsProvider
+          source_record unquote(source)
+          verification_keys {:remote, :publisher}
+          replay_protection :durable_identity
+          source_binding :authenticated
+        end
+      end
+
+    assert_source_refusal(
+      ledger,
+      source,
+      declaration,
+      "remote provider must be in the source allowlist"
+    )
+  end
+
+  defp assert_source_refusal(ledger, source, declaration, expected) do
+    Resources.drop(ledger)
+    assert_ledger_refusal(ledger, source, declaration, expected)
+  end
+
+  defp assert_refusal(declaration, expected, source \\ nil) do
     module = Module.concat(__MODULE__, "Ledger#{System.unique_integer([:positive])}")
     on_exit(fn -> Resources.drop(module) end)
+    assert_ledger_refusal(module, source, declaration, expected)
+  end
 
+  defp assert_ledger_refusal(module, source, declaration, expected) do
     errors =
       Dsl.errors(fn ->
         Resources.compile_ledger(
@@ -732,12 +1098,16 @@ defmodule AshHooks.RemoteKeyDslTest do
           Repo,
           AshSqlite.DataLayer,
           "dsl_ledger",
-          nil,
+          source,
           "https://example.org",
           declaration
         )
       end)
 
+    assert_dsl_error(errors, module, expected)
+  end
+
+  defp assert_dsl_error(errors, module, expected) do
     assert [{^module, errors}] = errors
     assert Enum.any?(errors, fn %DslError{message: message} -> message =~ expected end)
   end
