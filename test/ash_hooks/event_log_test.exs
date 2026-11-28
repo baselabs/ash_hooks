@@ -811,6 +811,75 @@ defmodule AshHooks.EventLogTest do
       assert row.last_resend_by == "ops-replay"
     end
 
+    test "replay reports a failed enqueue instead of counting it" do
+      replay_to = fn endpoint, uuid, enqueue ->
+        AshHooks.OutboundEvent.replay(EventLog, endpoint,
+          event_uuid: uuid,
+          deliveries: Delivery,
+          declaration: {Emitter, :order_paid},
+          endpoints: Endpoint,
+          requested_by: "ops",
+          enqueue: enqueue
+        )
+      end
+
+      row_for = fn endpoint ->
+        Delivery
+        |> Ash.read!(authorize?: false)
+        |> Enum.find(&(&1.endpoint_id == endpoint.id))
+      end
+
+      # a created row whose enqueue returns an error is marked like dispatch marks it
+      dispatch!("msg_el_enqueue_error")
+      rejected = endpoint!()
+      subscribe!(rejected)
+
+      assert {:ok, %{created: 0, re_sent: 0, skipped: 0, errors: [{:enqueue_failed, _}]}} =
+               replay_to.(rejected, "msg_el_enqueue_error", fn _row, _event ->
+                 {:error, :queue_rejected}
+               end)
+
+      assert row_for.(rejected).status == :enqueue_failed
+
+      # a raising enqueuer is contained to its row; the replay still returns
+      dispatch!("msg_el_enqueue_raise")
+      raising = endpoint!()
+      subscribe!(raising)
+
+      assert {:ok, %{created: 0, re_sent: 0, skipped: 0, errors: [{:enqueue_failed, _}]}} =
+               replay_to.(raising, "msg_el_enqueue_raise", fn _row, _event ->
+                 raise "queue down"
+               end)
+
+      assert row_for.(raising).status == :enqueue_failed
+
+      # an invalid enqueue result is a failure, not a created row
+      dispatch!("msg_el_enqueue_invalid")
+      invalid = endpoint!()
+      subscribe!(invalid)
+
+      assert {:ok, %{created: 0, re_sent: 0, skipped: 0, errors: [{:enqueue_failed, _}]}} =
+               replay_to.(invalid, "msg_el_enqueue_invalid", fn _row, _event -> :queued end)
+
+      assert row_for.(invalid).status == :enqueue_failed
+
+      # a re-armed terminal row whose enqueue fails stays re-armed and is reported
+      terminal = endpoint!()
+      subscribe!(terminal)
+      dispatch!("msg_el_resend_enqueue_error")
+
+      Repo.query!("UPDATE #{@deliveries} SET status = 'dead_letter' WHERE endpoint_id = ?", [
+        terminal.id
+      ])
+
+      assert {:ok, %{created: 0, re_sent: 0, skipped: 0, errors: [{:enqueue_failed, _}]}} =
+               replay_to.(terminal, "msg_el_resend_enqueue_error", fn _row, _event ->
+                 {:error, :queue_rejected}
+               end)
+
+      assert row_for.(terminal).status == :pending
+    end
+
     test "replaying a filter of events to one endpoint" do
       ep = endpoint!()
 

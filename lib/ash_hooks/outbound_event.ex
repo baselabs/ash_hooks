@@ -231,7 +231,12 @@ defmodule AshHooks.OutboundEvent do
   Normal replay returns `{:ok, %{created: n, re_sent: n, skipped: n, errors: list}}`.
   Skipped counts live, nonterminal deliveries and missing deliveries
   with no eligible endpoint or subscription. Failures append their
-  error terms to `errors` in processing order. A delivery read error never
+  error terms to `errors` in processing order. An enqueue failure is a
+  failure, not a count: a created row's failed, raising or invalid
+  enqueue marks it `:enqueue_failed` (as dispatch does) and appends
+  `{:enqueue_failed, reason}`, or `{:mark_failed, reason}` when that mark
+  fails; a re-armed terminal row whose enqueue fails stays re-armed and
+  appends `{:enqueue_failed, reason}`. `reconcile_pending/3` recovers both. A delivery read error never
   causes an attempt to create a replay row. Batches are spaced one second
   apart according to `:per_second`. Repeated calls can select skipped or
   failed rows again. This API returns no pagination cursor.
@@ -347,8 +352,16 @@ defmodule AshHooks.OutboundEvent do
         %{endpoint_id: row.endpoint_id, event_uuid: event.id, requested_by: requested_by}
       )
 
-      _ = opts[:enqueue] && enqueue_replay(opts[:enqueue], row, event)
-      :created
+      replay_enqueue(deliveries, row, event, opts[:enqueue], tenant)
+    end
+  end
+
+  defp replay_enqueue(_deliveries, _row, _event, nil, _tenant), do: :created
+
+  defp replay_enqueue(deliveries, row, event, enqueue, tenant) do
+    case Dispatcher.enqueue_persisted(deliveries, row, event, enqueue, tenant) do
+      %{status: :created} -> :created
+      %{status: status, error: reason} -> {:error, {status, reason}}
     end
   end
 
@@ -406,6 +419,7 @@ defmodule AshHooks.OutboundEvent do
            enqueue: opts[:enqueue],
            tenant: tenant
          ) do
+      {:ok, %{enqueue: {:error, reason}}} -> {:error, {:enqueue_failed, reason}}
       {:ok, _} -> :re_sent
       {:error, reason} -> {:error, reason}
     end
@@ -434,13 +448,6 @@ defmodule AshHooks.OutboundEvent do
 
   defp replay_declaration(_resource, _endpoint_module, _deliveries, _endpoints, _opts),
     do: {:error, :declaration_mismatch}
-
-  defp enqueue_replay(enqueue, row, event) do
-    case enqueue do
-      {m, f} -> apply(m, f, [row, event])
-      fun when is_function(fun, 2) -> fun.(row, event)
-    end
-  end
 
   defp fetch_delivery(deliveries, endpoint, logged, tenant) do
     require Ash.Expr

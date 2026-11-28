@@ -444,6 +444,12 @@ defmodule AshHooks.Dispatcher do
     end
   end
 
+  # Replay creates its row outside dispatch; this applies the same
+  # contained enqueue and :enqueue_failed marking to that persisted row.
+  @doc false
+  def enqueue_persisted(deliv_mod, row, event, enqueue, tenant),
+    do: enqueue_dispatch(deliv_mod, row, event, [enqueue: enqueue], tenant)
+
   defp enqueue_dispatch(deliv_mod, row, event, opts, tenant) do
     case enqueue_result(opts[:enqueue], row, event) do
       :ok ->
