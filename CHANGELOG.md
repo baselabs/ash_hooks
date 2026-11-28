@@ -6,15 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Durable replay protection for timestamp-free signatures
+## [3.9.0] - 2026-11-28
 
-- Routes can opt in to retaining exact-body replay identities in the inbound
-  ledger. Compact terminal payloads and handler metadata while keeping the
-  receipt and its identity across duplicate deliveries and key rotation.
+### Added
+
+- Durable replay protection for timestamp-free signatures: routes can opt in
+  to retaining exact-body replay identities in the inbound ledger. Compact
+  terminal payloads and handler metadata while keeping the receipt and its
+  identity across duplicate deliveries and key rotation.
   See the [migration and cutover instructions](UPGRADING.md#durable-replay-identities).
 - Durable Plug routes reuse a single tenant-scoped source lookup for delivery
   verification. Lookup failures follow the provider and host response policy.
   The DSL rejects providers with pre-verification handshakes on these routes.
+
+### Fixed
+
+- Event-log replay no longer counts a failed, raising or invalid enqueue as
+  `created` or `re_sent`. It appends `{:enqueue_failed, reason}` to `errors`,
+  marks a created row `:enqueue_failed` as dispatch does, and keeps a re-armed
+  terminal row re-armed for `reconcile_pending/3`. See
+  [UPGRADING.md](UPGRADING.md#replay-enqueue-failures).
 
 ## [3.8.0] - 2026-11-28
 
@@ -1702,6 +1713,7 @@ see migration notes in [UPGRADING.md](UPGRADING.md).
   either ledger at all, no response-body persistence by default,
   classified-only error strings.
 
+[3.9.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.8.0...baselabs_ash_hooks-v3.9.0
 [3.8.0]: https://github.com/baselabs/ash_hooks/compare/v3.7.0...baselabs_ash_hooks-v3.8.0
 [3.7.0]: https://github.com/baselabs/ash_hooks/compare/v3.6.0...v3.7.0
 [3.6.0]: https://github.com/baselabs/ash_hooks/compare/v3.5.0...v3.6.0

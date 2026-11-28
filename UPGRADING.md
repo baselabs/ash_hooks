@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+<a id="upgrade-3-9"></a>
+
+## 3.8.0 → 3.9.0
+
 ### Durable replay identities
 
 Hosts opting into durable replay protection add a nullable `replay_identity`
@@ -32,6 +36,15 @@ original bytes. Purged history without an authoritative record is lost.
 
 Keep the marker and protection on rollback once a protected receipt exists.
 An older cleanup process can delete the very receipt that fences replay.
+
+### Replay enqueue failures
+
+`AshHooks.OutboundEvent.replay/3` now reports an enqueue that fails, raises or
+returns anything other than `:ok` as `{:enqueue_failed, reason}` in `errors`
+instead of counting it in `created` or `re_sent`. A created row is marked
+`:enqueue_failed`; a re-armed terminal row stays re-armed. Callers that act on
+`created` or `re_sent` counts should also read `errors`, and schedule
+`reconcile_pending/3` with a keyed enqueue route to recover those rows.
 
 <a id="upgrade-3-8"></a>
 
