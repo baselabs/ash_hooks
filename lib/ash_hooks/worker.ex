@@ -620,12 +620,13 @@ defmodule AshHooks.Worker do
   defmacro __using__(opts) do
     # resolved at macro time: `use Oban.Worker` needs literal options,
     # and the config is baked into the host module as a compile-time term.
-    # Module-valued options arrive as alias AST; expand them against the
-    # CALLER so the baked config holds modules, not quoted aliases.
+    # Module-valued options arrive as alias or `__MODULE__` AST; expand them
+    # against the CALLER so the baked config holds modules, not quoted AST.
     caller = __CALLER__
 
     expand = fn
       {:__aliases__, _, _} = ast -> Macro.expand(ast, caller)
+      {:__MODULE__, _, context} = ast when is_atom(context) -> Macro.expand(ast, caller)
       other -> other
     end
 

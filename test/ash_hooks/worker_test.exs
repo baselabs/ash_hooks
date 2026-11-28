@@ -1334,6 +1334,31 @@ if Code.ensure_loaded?(Oban) do
         _ = :code.delete(RuntimeWorker)
       end
 
+      test "__MODULE__ in module-valued options expands to the worker" do
+        source = """
+        defmodule RuntimeWorker do
+          use AshHooks.Worker,
+            deliveries: AshHooks.WorkerTest.Delivery,
+            endpoints: AshHooks.WorkerTest.Endpoint,
+            secret_resolver: {AshHooks.WorkerTest.Secrets, :webhook_secret},
+            transport: {__MODULE__, :transport_for},
+            delivery_headers: {__MODULE__, :headers},
+            certificate_pin: {__MODULE__, :pin}
+
+          def config, do: @ash_hooks_delivery_config
+        end
+        """
+
+        assert [{RuntimeWorker, _beam}] = Code.compile_string(source)
+        config = RuntimeWorker.config()
+        assert config[:transport] == {RuntimeWorker, :transport_for}
+        assert config[:delivery_headers] == {RuntimeWorker, :headers}
+        assert config[:certificate_pin] == {RuntimeWorker, :pin}
+      after
+        _ = :code.purge(RuntimeWorker)
+        _ = :code.delete(RuntimeWorker)
+      end
+
       test "function literals for resolver options are refused at compilation" do
         for {option, value, message} <- [
               {:transport, "fn endpoint, tenant -> nil end", ~r/:transport must be/},
