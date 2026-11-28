@@ -5,8 +5,8 @@ defmodule AshHooks.VerificationKeys.Source do
 
   alias Ash.Resource.Builder
   alias Ash.Resource.Change.Builtins
-  alias AshHooks.{Info, Phase, PrimaryKey, RemoteKeyProfile, Tenancy, VerificationKeys}
   alias AshHooks.Errors.Unknown.KeyUnavailable
+  alias AshHooks.{Info, Phase, PrimaryKey, RemoteKeyProfile, Tenancy, VerificationKeys}
   alias AshHooks.KeyRegistry.Storage
   alias AshHooks.VerificationKeys.Cache
 
@@ -142,14 +142,16 @@ defmodule AshHooks.VerificationKeys.Source do
     end
   end
 
-  def persist(ledger, row, tenant, actor, operation) do
-    if Storage.same_repo?(ledger, row.__struct__) do
-      Phase.run([ledger, row.__struct__], tenant, fn ->
-        with :ok <- guard(row, tenant, actor), do: operation.()
-      end)
+  def persist(ledger, %source{} = row, tenant, actor, operation) do
+    if Storage.same_repo?(ledger, source) do
+      Phase.run([ledger, source], tenant, fn -> guarded(row, tenant, actor, operation) end)
     else
       unavailable()
     end
+  end
+
+  defp guarded(row, tenant, actor, operation) do
+    with :ok <- guard(row, tenant, actor), do: operation.()
   end
 
   defp guard(row, tenant, actor) do

@@ -309,18 +309,17 @@ defmodule AshHooks.VerificationKeys.Cache do
 
     flights =
       Map.reject(state.flights, fn {resource, flight} ->
-        if match?.(resource) do
-          Process.demonitor(flight.monitor, [:flush])
-          Process.exit(flight.pid, :kill)
-
-          Enum.each(flight.waiters, fn {from, _, _} -> GenServer.reply(from, unavailable()) end)
-          true
-        else
-          false
-        end
+        match?.(resource) and cancel(flight)
       end)
 
     %{state | entries: entries, flights: flights}
+  end
+
+  defp cancel(flight) do
+    Process.demonitor(flight.monitor, [:flush])
+    Process.exit(flight.pid, :kill)
+    Enum.each(flight.waiters, fn {from, _, _} -> GenServer.reply(from, unavailable()) end)
+    true
   end
 
   defp fetch(%{format: :jwks} = profile, url, deadline) do
