@@ -64,6 +64,8 @@ defmodule AshHooks.Verifiers.DurableReplay do
     end
   end
 
+  defp enrollment_refusal(_state, %{verification_keys: {:remote, _}}), do: nil
+
   defp enrollment_refusal(_state, %{source_record: source} = inbound) when not is_nil(source),
     do: source_record_refusal(inbound)
 

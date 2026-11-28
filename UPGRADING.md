@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Remote JWS verification
+
+Start `{AshHooks.VerificationKeys.Cache, []}` in the host's supervisor before
+opening a remote route. Declare the exact HTTPS JWKS endpoint, issuer, audience
+and algorithm, and enable a protected replay mode. Allocate each audience to
+one enrollment. Opt in on a new or drained declaration.
+
+For source records, use a keyless `InboundSource` resource on the ledger's
+write repository. Migrate its remote enrollment fields and the all-tenant
+`unique_remote_audience` index before enabling admission. Create the source
+through a host Ash action and enroll its location with
+`AshHooks.InboundSource.enroll_remote_keys/4`. Existing local sources need no
+database migration. See the
+[remote sender recipe](documentation/tutorials/verify-any-sender.md#verify-with-a-remote-jwks).
+
 ### Signed timestamp replay protection
 
 Enable `replay_protection {:signed_timestamp, max_age, future_skew, retention}`

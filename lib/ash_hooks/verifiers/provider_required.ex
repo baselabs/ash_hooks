@@ -36,7 +36,7 @@ defmodule AshHooks.Verifiers.ProviderRequired do
           message: "source_record requires inbound_delivery record_provider_alias :on"
 
       is_nil(inbound.source_record) and is_nil(inbound.secret) and
-          inbound.replay_protection != :retired ->
+        inbound.replay_protection != :retired and inbound.verification_keys == :local ->
         raise Spark.Error.DslError,
           module: resource,
           path: [:webhooks, :inbound, inbound.name],

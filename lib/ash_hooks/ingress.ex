@@ -78,7 +78,7 @@ defmodule AshHooks.Ingress do
 
   require Ash.Query
 
-  alias AshHooks.{Custody, Errors, Info, Phase, PrimaryKey, Provider, Tenancy}
+  alias AshHooks.{Custody, Errors, Info, Phase, PrimaryKey, Provider, Tenancy, VerificationKeys}
 
   alias AshHooks.Errors.Invalid.{
     InvalidSignature,
@@ -91,6 +91,7 @@ defmodule AshHooks.Ingress do
   alias AshHooks.Inbound.ResolvedSource
   alias AshHooks.KeyRegistry.Storage
   alias AshHooks.Provider.{DeliveryContext, SignedTimestamp, VerifiedFacts}
+  alias AshHooks.VerificationKeys.Source, as: RemoteSource
   alias Spark.Dsl.Extension
 
   @typedoc """
@@ -339,9 +340,7 @@ defmodule AshHooks.Ingress do
     do: ingest(resource, name, raw_body, ctx, nil, System.monotonic_time())
 
   @doc false
-  def ingest_with_source(resource, name, raw_body, ctx) do
-    started = System.monotonic_time()
-
+  def ingest_with_source(resource, name, raw_body, ctx, started \\ System.monotonic_time()) do
     case resolve_source(resource, name, Map.to_list(ctx)) do
       {:ok, source} = resolution ->
         {source.provider, ingest(resource, name, raw_body, ctx, resolution, started)}
@@ -355,7 +354,7 @@ defmodule AshHooks.Ingress do
     with {:ok, tenant} <- Tenancy.resolve([resource], ctx[:tenant]),
          ctx = Map.put(ctx, :tenant, tenant),
          {:ok, env} <- resolve_and_verify(resource, name, raw_body, ctx, resolution, started),
-         {:ok, created?, delivery} <- persist_verified(resource, env) do
+         {:ok, created?, delivery} <- admit_verified(resource, env) do
       drive(resource, env, delivery, created?)
     end
   end
@@ -363,7 +362,7 @@ defmodule AshHooks.Ingress do
   # the verify event wraps resolution + signature verification; the
   # reason is the fixed error class atom, never the raw error payload.
   defp resolve_and_verify(resource, name, raw_body, ctx, resolution, started) do
-    case resolve(resource, name, raw_body, ctx, resolution) do
+    case resolve(resource, name, raw_body, ctx, resolution, started) do
       {:ok, _env} = ok ->
         emit_verify(name, :ok, nil, started)
         ok
@@ -495,6 +494,14 @@ defmodule AshHooks.Ingress do
       end
     end
   end
+
+  defp admit_verified(resource, %{remote_record: %_{} = row} = env) do
+    RemoteSource.persist(resource, row, env.tenant, env.actor, fn ->
+      persist_verified(resource, env)
+    end)
+  end
+
+  defp admit_verified(resource, env), do: persist_verified(resource, env)
 
   defp persist_verified(resource, %{replay_protection: :durable_identity} = env) do
     case replay_storage(fn -> fetch_ingested(resource, env, env.tenant) end) do
@@ -632,6 +639,9 @@ defmodule AshHooks.Ingress do
   end
 
   defp ingest_access(%{replay_protection: :durable_identity} = env, tenant),
+    do: [authorize?: true, actor: env.actor, tenant: tenant]
+
+  defp ingest_access(%{remote_identity: id} = env, tenant) when is_binary(id),
     do: [authorize?: true, actor: env.actor, tenant: tenant]
 
   defp ingest_access(_env, tenant), do: [authorize?: false, tenant: tenant]
@@ -1476,7 +1486,7 @@ defmodule AshHooks.Ingress do
   # identity callback may reject that decoded
   # shape explicitly; ingress never substitutes the raw digest after a
   # callback error.
-  defp resolve(resource, name, raw_body, ctx, resolution) do
+  defp resolve(resource, name, raw_body, ctx, resolution, started) do
     {module, function, args} =
       Extension.get_opt(resource, [:inbound_delivery], :json_decoder, {Jason, :decode, []})
 
@@ -1484,15 +1494,16 @@ defmodule AshHooks.Ingress do
       Provider.decode_json(bytes, fn input -> apply(module, function, [input | args]) end)
     end
 
-    ctx = Map.put(ctx, :json_decoder, decoder)
-
     with {:ok, inbound} <- fetch_inbound(resource, name),
+         decoder = inbound_decoder(inbound, decoder),
+         ctx = Map.put(ctx, :json_decoder, decoder),
          :ok <- admission_open(inbound),
          {:ok, resolved} <- resolution || request_source(resource, inbound, ctx),
          :ok <- resolved_pause(resolved),
          :ok <- check_replay_window(inbound, resolved.provider, name),
          :ok <- check_raw_body(raw_body, name),
-         {:ok, resolved, verification} <- verify_resolved(resolved, raw_body, ctx, inbound) do
+         {:ok, resolved, verification} <-
+           verify_inbound(resource, resolved, raw_body, ctx, inbound, started) do
       digest = content_digest(raw_body)
       {facts, signed_at_ms} = verification_projection(verification)
 
@@ -1517,6 +1528,8 @@ defmodule AshHooks.Ingress do
         scope: resolved.scope,
         tenant: ctx[:tenant],
         actor: ctx[:actor],
+        remote_record: if(VerificationKeys.remote?(inbound), do: resolved.record),
+        remote_identity: resolved.remote_identity,
         replay_protection: inbound.replay_protection
       }
 
@@ -1524,13 +1537,20 @@ defmodule AshHooks.Ingress do
     end
   end
 
+  defp inbound_decoder(%{verification_keys: {:remote, _}}, decoder),
+    do: VerificationKeys.decoder(decoder)
+
+  defp inbound_decoder(_inbound, decoder), do: decoder
+
   defp verification_projection(%SignedTimestamp{facts: facts, unix_ms: sent_at}),
     do: {facts, sent_at}
 
   defp verification_projection(facts), do: {facts, nil}
 
-  defp prepare_identity(%{replay_protection: :durable_identity} = env),
-    do: {:ok, Map.put(env, :external_event_id, "body-sha256:v1:" <> env.digest)}
+  defp prepare_identity(%{replay_protection: :durable_identity} = env) do
+    id = env.remote_identity || "body-sha256:v1:" <> env.digest
+    {:ok, Map.put(env, :external_event_id, id)}
+  end
 
   defp prepare_identity(env) do
     env = decode_verified(env)
@@ -1588,15 +1608,37 @@ defmodule AshHooks.Ingress do
              Enum.reject([resource, inbound.source_record], &is_nil/1),
              opts[:tenant]
            ) do
-      resolve_declaration(resource, inbound, scope, tenant)
+      resolve_source_snapshot(resource, inbound, scope, tenant, opts[:actor])
     end
   end
 
-  defp resolve_declaration(resource, %{source_record: source} = inbound, scope, tenant)
-       when not is_nil(source),
-       do: source_from_row(resource, inbound, scope, tenant)
+  defp resolve_source_snapshot(
+         resource,
+         %{verification_keys: {:remote, _}} = inbound,
+         scope,
+         tenant,
+         actor
+       ) do
+    result =
+      with :ok <- VerificationKeys.outside_transaction(resource, inbound.source_record) do
+        resolve_declaration(resource, inbound, scope, tenant, authorize?: true, actor: actor)
+      end
 
-  defp resolve_declaration(_resource, inbound, scope, tenant) do
+    case result do
+      {:ok, _source} = result -> result
+      {:error, %UnknownSource{}} = error -> error
+      {:error, _reason} -> {:error, Errors.from_reason(:key_unavailable, [])}
+    end
+  end
+
+  defp resolve_source_snapshot(resource, inbound, scope, tenant, _actor),
+    do: resolve_declaration(resource, inbound, scope, tenant, authorize?: false)
+
+  defp resolve_declaration(resource, %{source_record: source} = inbound, scope, tenant, access)
+       when not is_nil(source),
+       do: source_from_row(resource, inbound, scope, tenant, access)
+
+  defp resolve_declaration(_resource, inbound, scope, tenant, _access) do
     with {:ok, provider} <- resolve_provider(inbound, inbound.name) do
       {:ok,
        %ResolvedSource{
@@ -1621,24 +1663,41 @@ defmodule AshHooks.Ingress do
   defp resolved_pause(%ResolvedSource{paused?: true}), do: {:error, :source_paused}
   defp resolved_pause(_), do: :ok
 
-  defp source_from_row(ledger, inbound, scope, tenant) do
+  defp source_from_row(ledger, inbound, scope, tenant, access) do
     source = inbound.source_record
     source_attribute = Storage.option(source, :source_attribute, :source)
 
     Phase.run([ledger, source], tenant, fn ->
       query =
         source
-        |> Storage.owner_query(tenant)
+        |> RemoteSource.query(tenant)
         |> Ash.Query.do_filter(scope)
         |> Ash.Query.do_filter(%{source_attribute => inbound.name})
 
-      with {:ok, row} <- Ash.read_one(query, authorize?: false, tenant: tenant),
+      with {:ok, row} <- Ash.read_one(query, [tenant: tenant] ++ access),
            do: resolved_row(inbound, row, scope)
     end)
   end
 
   defp resolved_row(_inbound, nil, _scope),
     do: {:error, UnknownSource.exception([])}
+
+  defp resolved_row(%{verification_keys: {:remote, _}} = inbound, row, scope) do
+    with {:ok, provider} <- source_provider(inbound.source_record, row.provider),
+         :ok <- check_remote_provider(inbound.provider, provider) do
+      {:ok,
+       %ResolvedSource{
+         name: inbound.name,
+         provider_alias: row.provider,
+         provider: provider,
+         scope: scope,
+         paused?: row.paused,
+         remote_url: row.remote_key_url,
+         remote_audience: row.remote_key_audience,
+         record: row
+       }}
+    end
+  end
 
   defp resolved_row(inbound, row, scope) do
     tenant = Tenancy.from_row(row)
@@ -1679,6 +1738,9 @@ defmodule AshHooks.Ingress do
     end
   end
 
+  defp check_remote_provider(pinned, provider) when pinned in [nil, provider], do: :ok
+  defp check_remote_provider(_pinned, _provider), do: {:error, UnknownSource.exception([])}
+
   defp check_enrolled_provider(
          %{replay_protection: :durable_identity, provider: pinned},
          provider
@@ -1714,6 +1776,56 @@ defmodule AshHooks.Ingress do
         {:error, UnknownError.exception(error: "source provider alias is outside its allowlist")}
     end
   end
+
+  defp verify_inbound(
+         ledger,
+         source,
+         body,
+         ctx,
+         %{verification_keys: {:remote, _}} = inbound,
+         started
+       ) do
+    profile = VerificationKeys.profile(ledger, inbound)
+    deadline = VerificationKeys.deadline(profile, started)
+
+    with :ok <- VerificationKeys.remaining(deadline),
+         :ok <- VerificationKeys.check_body(profile, body),
+         :ok <- check_remote_enrollment(source.record, profile),
+         {:ok, verify_ctx} <- verification_context(ctx, inbound),
+         verify_ctx = %{verify_ctx | signature: body},
+         {:ok, candidate} <- VerificationKeys.prepare(profile, source, body, verify_ctx),
+         {:ok, key} <- VerificationKeys.key(profile, source, candidate, deadline),
+         {:ok, facts} <- remote_verdict(source, body, verify_ctx, key, inbound, deadline),
+         {:ok, identity} <- VerificationKeys.authenticated(candidate, profile, deadline) do
+      {:ok, %{source | remote_identity: "jws-payload-sha256:v1:" <> identity}, facts}
+    else
+      {:error, reason} -> {:error, Errors.from_reason(reason, provider: source.name)}
+    end
+  end
+
+  defp verify_inbound(_ledger, source, body, ctx, inbound, _started),
+    do: verify_resolved(source, body, ctx, inbound)
+
+  defp remote_verdict(source, body, ctx, key, inbound, deadline) do
+    verdict = provider_verdict(source.provider, body, ctx, key, source.name, inbound)
+    with :ok <- VerificationKeys.remaining(deadline), do: verdict
+  end
+
+  defp check_remote_enrollment(nil, _profile), do: :ok
+
+  defp check_remote_enrollment(
+         %{
+           remote_key_revision: revision,
+           remote_key_trust_revision: trust,
+           remote_key_url: url,
+           remote_key_audience: audience
+         },
+         %{trust_revision: trust}
+       )
+       when revision > 0 and is_binary(url) and is_binary(audience),
+       do: :ok
+
+  defp check_remote_enrollment(_row, _profile), do: {:error, :key_unavailable}
 
   defp verify_resolved(source, body, ctx, inbound) do
     case verify_source_keys(source, body, ctx, inbound) do
@@ -1992,9 +2104,28 @@ defmodule AshHooks.Ingress do
   end
 
   defp verify_request(provider, raw_body, ctx, inbound, secret, name) do
+    case verification_context(ctx, inbound) do
+      {:ok, verify_ctx} ->
+        case provider_verdict(provider, raw_body, verify_ctx, secret, name, inbound) do
+          {:ok, facts} ->
+            {:ok, facts}
+
+          {:error, %UnknownError{}} = error ->
+            error
+
+          {:error, reason} ->
+            verify_with_previous(provider, raw_body, verify_ctx, inbound, reason, name)
+        end
+
+      {:error, :invalid_signature} ->
+        {:error, Errors.from_reason(:invalid_signature, provider: name)}
+    end
+  end
+
+  defp verification_context(ctx, inbound) do
     case request_headers(ctx[:headers]) do
       {:ok, headers, header_list} ->
-        verify_ctx =
+        context =
           %{
             signature: ctx[:signature],
             headers: headers,
@@ -2007,19 +2138,10 @@ defmodule AshHooks.Ingress do
           }
           |> put_replay_context(inbound)
 
-        case provider_verdict(provider, raw_body, verify_ctx, secret, name, inbound) do
-          {:ok, facts} ->
-            {:ok, facts}
-
-          {:error, %UnknownError{}} = error ->
-            error
-
-          {:error, reason} ->
-            verify_with_previous(provider, raw_body, verify_ctx, inbound, reason, name)
-        end
+        {:ok, context}
 
       :error ->
-        {:error, Errors.from_reason(:invalid_signature, provider: name)}
+        {:error, :invalid_signature}
     end
   end
 

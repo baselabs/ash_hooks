@@ -4,6 +4,7 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceActions do
   alias Ash.Resource.Builder
   alias Ash.Resource.Change.Builtins
   alias AshHooks.KeyLifecycle.Actions
+  alias AshHooks.VerificationKeys.Source, as: RemoteSource
   alias Spark.Dsl.Transformer
   import Ash.Expr, only: [arg: 1]
 
@@ -15,6 +16,17 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceActions do
   def after?(_), do: false
 
   def transform(state) do
+    state =
+      Enum.reduce([switch(:pause, true), switch(:unpause, false)], state, fn action, acc ->
+        Transformer.add_entity(acc, [:actions], action)
+      end)
+
+    if RemoteSource.enabled?(state),
+      do: RemoteSource.add_actions(state),
+      else: local_actions(state)
+  end
+
+  defp local_actions(state) do
     fields = %{AshHooks.KeyLifecycle.fields(:standard) | retire: :expire_previous_secret}
     {:ok, read} = Builder.build_action(:read, :read_custody_owner, pagination: false)
 
@@ -45,9 +57,7 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceActions do
         Actions.build_retire_previous_secret(fields, true),
         read,
         replace,
-        register,
-        switch(:pause, true),
-        switch(:unpause, false)
+        register
       ] ++ Actions.build_first_used_actions(fields)
 
     state = Enum.reduce(actions, state, &Transformer.add_entity(&2, [:actions], &1))

@@ -1,6 +1,6 @@
 # 0013: Key custody, issuance, and durable disposal
 
-Status: Accepted November 15, 2026.
+Status: Accepted November 15, 2026. Amended November 28, 2026.
 
 ## Context
 
@@ -8,6 +8,12 @@ Keys must stay opaque while owner writes and external storage can fail separatel
 Every stored key needs a durable disposal obligation, including failed creation.
 
 ## Decision
+
+Remote verification uses validated public material in ingress. A fetched JWK
+becomes an algorithm-bound `AshHooks.Custody.PublicKey`. Keyless remote sources
+have no custody slots or rotation actions. Remote lookup and receipt redrive
+record no custody first-use or key lifecycle metadata. See
+[0032](0032-ingress-owned-remote-verification.md).
 
 [AshHooks.Custody](../../lib/ash_hooks/custody.ex) is the public behavior for
 storing decoded material, signing, verification, public-key disclosure,

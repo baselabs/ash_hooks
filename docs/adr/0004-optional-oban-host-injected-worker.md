@@ -1,6 +1,6 @@
 # 0004: Optional Oban and host-injected workers
 
-Status: Accepted August 20, 2026; amended November 15, 2026.
+Status: Accepted August 20, 2026. Amended November 28, 2026.
 
 ## Decision
 
@@ -19,3 +19,11 @@ Runnable-job admission follows
   contracts are public behaviors. See the
   [custody decision](0013-key-custody-issuance-and-durable-disposal.md) and
   [host configuration decision](0021-host-trust-boundaries-and-subscription-selection.md).
+
+## Remote verification keys
+
+Remote routes require the host to supervise one
+`AshHooks.VerificationKeys.Cache` per node. The application starts no cache on
+its own. Warmups and proactive refresh use the same node and authority budgets
+as demand lookup. Missing cache state is a retryable failure. See
+[0032](0032-ingress-owned-remote-verification.md).

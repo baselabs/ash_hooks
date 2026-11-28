@@ -795,6 +795,97 @@ signature nonce must be accepted only once. A policy with `replay: :not_required
 relies on the ledger for delivery deduplication and does not provide nonce reuse
 protection.
 
+### Verify with a remote JWKS
+
+Start the cache as a child of the host supervisor.
+
+<!-- not-run: Start this child in the host application's supervision tree. -->
+```elixir
+{AshHooks.VerificationKeys.Cache, []}
+```
+
+Configure the sender's algorithm and covered send time. This example expects
+an Ed25519 compact JWS whose payload has a Unix millisecond `sent_at` claim.
+
+<!-- not-run: Define this provider in the host application with its sender's protocol limits. -->
+```elixir
+defmodule MyApp.Webhooks.Publisher do
+  use AshHooks.Provider,
+    verify: [
+      algorithm: :ed25519,
+      signature: :jws_body,
+      signed_timestamp: {{:body_field, "sent_at"}, 120, 10, 2}
+    ]
+end
+```
+
+On an unscoped, single-tenant ledger with an `inserted_at` timestamp, enroll
+the exact issuer, deployment audience, algorithm and HTTPS key-set URL.
+
+<!-- not-run: This declaration requires a host ledger and an enrolled sender. -->
+```elixir
+webhooks do
+  remote_key_profile :publisher do
+    authority "publisher"
+    trust_revision 1
+    algorithms [:ed25519]
+    url "https://keys.example.com/webhooks/jwks.json"
+    issuer "https://publisher.example.com"
+    audience "myapp-production-webhooks"
+  end
+
+  inbound :publisher do
+    provider MyApp.Webhooks.Publisher
+    verification_keys {:remote, :publisher}
+    replay_protection {:signed_timestamp, 120, 10, 132}
+  end
+end
+```
+
+Use one audience per enrollment. Ingress requires the exact audience as a
+string or a single-element array in the signed payload. Its case-sensitive
+protected `kid` selects public material from the enrolled set. Ingress ignores
+`jku`, `x5u`, embedded keys and certificates in the JWS header. The route's
+JSON decoder must agree with the strict parse of the protected header and
+claims. A hand-written verifier declares `remote_key_algorithm/0` and
+`verification_key_selector/2` and verifies the compact JWS using the supplied
+`AshHooks.Custody.PublicKey`.
+
+For tenant or scope routes, add `source_record` to the inbound declaration,
+enable `record_provider_alias :on` on the ledger and declare
+`remote_verification :on` on the source. Use the same transactional
+SQLite or PostgreSQL write repository for both resources. Follow the
+[migration notes](../../UPGRADING.md#remote-jws-verification). Create a source
+with a host Ash action, then call
+`AshHooks.InboundSource.enroll_remote_keys(source, url, audience, tenant: tenant)`
+from the authorized enrollment path. The URL must use the profile's HTTPS
+origin. The source's audience remains fixed across URL and trust revisions.
+Pass the trusted tenant and configured scope into ingress. Authorize the
+scoped system actor to read the source, guard its revision, and admit the
+receipt. Pause and revision changes serialize with receipt admission.
+
+If the sender has no covered send time, use `replay_protection :durable_identity`,
+`source_binding :authenticated`, and a ledger with
+`retain_replay_identities :on`. The digest of the authenticated JWS payload
+survives permitted receipt compaction. An older first presentation can still
+be admitted while the sender's key is trusted.
+
+The cache can warm a declaration profile with
+`AshHooks.VerificationKeys.Cache.warm/1`. Cache freshness is capped at five
+minutes and can be shortened by the host or publisher. Give rotated keys new
+IDs and publish them before use. Known keys can verify during a publisher
+outage until their snapshot expires. A missing key is a signature refusal
+only after a completed authoritative refresh. Fetch failure, cooldown or
+saturation yields `KeyUnavailable`. Plug answers 503 with
+`Webhook-Error-Code: dependency_unavailable` and `Retry-After`.
+
+For a static trust-policy change, quiesce the routes, invalidate the old
+authority revision on each node, and serve the changed declaration with an
+advanced `trust_revision`. Re-enroll any source records before resuming their
+routes. Keep the same audience for the same enrollment and allocate a new
+audience for a new ownership assignment. Redrive uses the first receipt's
+payload and provider alias.
+
 ## Key rotation
 
 For declaration-level key sources, rotate a shared secret or public key without

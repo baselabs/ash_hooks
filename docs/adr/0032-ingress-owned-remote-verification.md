@@ -1,0 +1,38 @@
+# 0032. Ingress-owned remote verification
+
+Status: Accepted.
+
+## Context
+
+An inbound sender can rotate public signing keys at an HTTPS endpoint and
+select a key by its protected JWS key ID. An unauthenticated request supplies
+the ID. The host controls the issuer, audience, endpoint and algorithms.
+Tenant routes must check their current enrollment at receipt admission.
+
+## Decision
+
+Ingress selects a named verification profile from the compiled declaration.
+For source-record mode it reads the keyless source under the explicit tenant
+and cast scope. Ingress fetches the exact enrolled URL through pinned egress
+and gives the provider one validated, typed public key. The provider owns
+signature verification and the authenticated timestamp projection. Ingress
+checks the exact issuer and single audience and enforces the replay mode.
+
+The host-supervised node-local cache coalesces bounded demand and proactive
+refresh. A known key is usable within its freshness window. An authoritative
+refresh can refuse a missing selector. Fetch failure, cooldown, saturation
+and hard expiry are retryable. Publishers assign a new `kid` at rotation.
+
+Fetches run outside tenant transactions. Before persisting a remote
+source-record receipt, an Ash atomic conditional update serializes admission
+against source pause and enrollment changes in the same write repository.
+The receipt keeps its authenticated payload and provider alias for recovery.
+Redrive reads the receipt under its tenant.
+
+## Alternatives
+
+A provider-owned fetcher would couple the protocol parser to network and
+trust policy. Ingress owns retrieval so it can enforce destination, budget,
+algorithm and cache rules uniformly. A warm-only cache would leave a new
+publisher key unusable until the next scheduled refresh. The shared cache
+supports demand on cold start and rotation.

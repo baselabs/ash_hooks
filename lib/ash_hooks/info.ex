@@ -3,16 +3,27 @@ defmodule AshHooks.Info do
   Reads compiled webhook declarations and delivery configuration.
   """
 
+  alias AshHooks.RemoteKeyProfile
   alias Spark.Dsl.Extension
 
   @doc "All webhook entities (inbound + outbound) declared on `resource`."
   @spec webhooks(Ash.Resource.t()) :: [AshHooks.Inbound.t() | AshHooks.Outbound.t()]
-  def webhooks(resource), do: Extension.get_entities(resource, [:webhooks])
+  def webhooks(resource),
+    do:
+      Enum.reject(Extension.get_entities(resource, [:webhooks]), &is_struct(&1, RemoteKeyProfile))
 
   @doc "The inbound declaration for `provider`, if any."
   @spec inbound(Ash.Resource.t(), atom()) :: AshHooks.Inbound.t() | nil
   def inbound(resource, provider) do
     webhooks(resource) |> Enum.find(&(is_struct(&1, AshHooks.Inbound) and &1.name == provider))
+  end
+
+  @doc "The named remote verification profile declared on the resource, if any."
+  @spec remote_key_profile(Ash.Resource.t(), atom()) :: RemoteKeyProfile.t() | nil
+  def remote_key_profile(resource, name) do
+    resource
+    |> Extension.get_entities([:webhooks])
+    |> Enum.find(&(is_struct(&1, RemoteKeyProfile) and &1.name == name))
   end
 
   @doc "The outbound declaration for `event`, if any."

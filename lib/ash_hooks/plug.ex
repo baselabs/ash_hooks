@@ -91,7 +91,7 @@ if Code.ensure_loaded?(Plug.Conn) do
     @behaviour Plug
     require Logger
 
-    alias AshHooks.{BodyReader, Info, Ingress, Provider}
+    alias AshHooks.{BodyReader, Info, Ingress, Provider, VerificationKeys}
     alias AshHooks.Errors.Invalid.{InvalidSignature, MalformedPayload, StaleTimestamp}
     alias AshHooks.Errors.Invalid.{KeyKindMismatch, UnknownKey, UnknownSource}
     alias AshHooks.Errors.Unknown.ReplayStoreUnavailable
@@ -147,17 +147,37 @@ if Code.ensure_loaded?(Plug.Conn) do
 
     @impl true
     def call(conn, options) do
+      started = System.monotonic_time()
+
       case resolve(conn, options) do
         {:ok, context} ->
-          case raw_body(conn, options) do
-            {:ok, raw, conn} -> deliver(conn, raw, context, options)
-            {:error, reason, conn} -> refuse(conn, reason, options)
-          end
+          receive_body(conn, context, options, started)
 
         {:error, reason} ->
           refuse(conn, reason, options)
       end
     end
+
+    defp receive_body(conn, context, options, started) do
+      inbound = Info.inbound(options[:resource], context.source)
+      capture = capture_options(options, inbound, started)
+
+      case raw_body(conn, capture) do
+        {:ok, raw, conn} -> deliver(conn, raw, context, inbound, options, started)
+        {:error, reason, conn} -> refuse(conn, reason, options)
+      end
+    end
+
+    defp capture_options(options, %{verification_keys: {:remote, _}} = inbound, started) do
+      profile = VerificationKeys.profile(options[:resource], inbound)
+      deadline = VerificationKeys.deadline(profile, started)
+
+      options
+      |> Keyword.update!(:length, &min(&1, profile.max_body_bytes))
+      |> Keyword.put(:deadline, deadline)
+    end
+
+    defp capture_options(options, _inbound, _started), do: options
 
     @doc """
     Maps an ingest outcome to `{status, headers, body}` using validated plug
@@ -205,10 +225,20 @@ if Code.ensure_loaded?(Plug.Conn) do
       end
     end
 
-    defp deliver(conn, raw, context, options) do
-      resource = options[:resource]
-      inbound = Info.inbound(resource, context.source)
+    defp deliver(conn, raw, context, %{verification_keys: {:remote, _}}, options, started) do
+      if conn.method in options[:methods] do
+        ctx = request_context(conn, context, options)
 
+        {provider, outcome} =
+          Ingress.ingest_with_source(options[:resource], context.source, raw, ctx, started)
+
+        answer(conn, remote_response(provider, outcome, options))
+      else
+        refuse(conn, :method_not_allowed, options)
+      end
+    end
+
+    defp deliver(conn, raw, context, inbound, options, _started) do
       case inbound do
         %{replay_protection: :retired} ->
           answer(conn, default_response({:error, UnknownSource.exception([])}, options))
@@ -220,6 +250,22 @@ if Code.ensure_loaded?(Plug.Conn) do
           deliver_legacy(conn, raw, context, inbound, options)
       end
     end
+
+    defp remote_response(_provider, {:error, reason}, options) do
+      {status, code} =
+        case reason do
+          %InvalidSignature{} -> {400, "invalid_signature"}
+          %StaleTimestamp{} -> {400, "stale_timestamp"}
+          %MalformedPayload{} -> {400, "malformed_payload"}
+          %UnknownSource{} -> {404, "unknown_source"}
+          _ -> {503, "dependency_unavailable"}
+        end
+
+      headers = if status == 503, do: retry_header(options), else: []
+      {status, [{"webhook-error-code", code} | headers], ""}
+    end
+
+    defp remote_response(provider, outcome, options), do: response(provider, outcome, options)
 
     defp deliver_legacy(conn, raw, context, inbound, options) do
       case Ingress.resolve_source(options[:resource], context.source, Map.to_list(context)) do
@@ -328,15 +374,35 @@ if Code.ensure_loaded?(Plug.Conn) do
     defp raw_body(conn, options) do
       case BodyReader.raw_body(conn) do
         nil -> read_body(conn, options, [], 0)
-        raw -> {:ok, raw, conn}
+        raw -> check_cached_body(raw, conn, options)
       end
     end
 
+    defp check_cached_body(raw, conn, options) do
+      if Keyword.has_key?(options, :deadline) and byte_size(raw) > options[:length],
+        do: {:error, :too_large, conn},
+        else: {:ok, raw, conn}
+    end
+
     defp read_body(conn, options, chunks, size) do
+      case options[:deadline] do
+        nil ->
+          read_chunk(conn, options, chunks, size, options[:read_timeout])
+
+        deadline ->
+          remaining = deadline - System.monotonic_time(:millisecond)
+
+          if remaining > 0,
+            do: read_chunk(conn, options, chunks, size, min(options[:read_timeout], remaining)),
+            else: {:error, :unavailable, conn}
+      end
+    end
+
+    defp read_chunk(conn, options, chunks, size, timeout) do
       read_options = [
         length: min(options[:length], options[:read_length]),
         read_length: options[:read_length],
-        read_timeout: options[:read_timeout]
+        read_timeout: timeout
       ]
 
       case Plug.Conn.read_body(conn, read_options) do

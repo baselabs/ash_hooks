@@ -51,7 +51,7 @@ defmodule AshHooks.Provider.Scheme do
     * `signed_timestamp`: `{source, max_age_seconds, future_skew_seconds,
       clock_allowance_seconds}` enables a protected timestamp projection.
       Use `{:body_field, name}` for a top-level Unix millisecond integer in
-      a JSON body signed as `:body` by a header scheme. Use `:timestamp` for
+      a JSON body signed as `:body` by a header scheme or a JWS payload. Use `:timestamp` for
       the configured header or signature field with signed input
       `[:timestamp, separator, :body]`, where the separator begins with a
       non-digit byte. The limit values pin the protocol's bounds. Ingress
@@ -75,6 +75,7 @@ defmodule AshHooks.Provider.Scheme do
   alias AshHooks.Provider.Signature
   alias AshHooks.Provider.Signature.Key
   alias AshHooks.Provider.SignedTimestamp
+  alias AshHooks.VerificationKeys.{Jwks, Jws}
 
   @algorithms %{
     hmac_sha1: {:hmac, :sha1, nil},
@@ -260,6 +261,15 @@ defmodule AshHooks.Provider.Scheme do
 
   def body_only_mac?(_scheme), do: false
 
+  @doc false
+  def remote_key_algorithm(%__MODULE__{signature: :jws_body, algorithm: kind}) do
+    if Jwks.algorithm(kind), do: kind
+  end
+
+  @doc false
+  def verification_key_selector(body, context, %__MODULE__{} = scheme),
+    do: Jws.kid(body, context.json_decoder, remote_key_algorithm(scheme))
+
   @doc "Returns `:body` for JWS envelopes and `:request` for header-based signatures."
   @spec signature_source(t()) :: :body | :request
   def signature_source(%__MODULE__{signature: :jws_body}), do: :body
@@ -411,10 +421,9 @@ defmodule AshHooks.Provider.Scheme do
 
   defp covered_timestamp?(%{
          signed_timestamp: {{:body_field, name}, _, _, _},
-         signed_input: :body,
-         signature: signature
+         signed_input: :body
        }),
-       do: signature != :jws_body and nonempty?(name)
+       do: nonempty?(name)
 
   defp covered_timestamp?(_scheme), do: false
 
@@ -681,6 +690,12 @@ defmodule AshHooks.Provider.Scheme do
       _ ->
         invalid()
     end
+  end
+
+  defp projected_time({:body_field, name}, raw, ctx, _fields, %{signature: :jws_body} = scheme) do
+    decoder = Map.get(ctx, :json_decoder, &Jason.decode/1)
+
+    with {:ok, %{^name => time}} <- decode_payload(raw, scheme, decoder), do: {:ok, time}
   end
 
   defp projected_time({:body_field, name}, raw, ctx, _fields, _scheme) do

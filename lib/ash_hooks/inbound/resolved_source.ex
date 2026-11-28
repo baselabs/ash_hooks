@@ -12,6 +12,9 @@ defmodule AshHooks.Inbound.ResolvedSource do
     :provider_alias,
     :provider,
     :public_key,
+    :remote_url,
+    :remote_audience,
+    :remote_identity,
     :record,
     scope: %{},
     paused?: false,
@@ -26,6 +29,9 @@ defmodule AshHooks.Inbound.ResolvedSource do
           paused?: boolean(),
           keys: [AshHooks.Custody.Key.t()],
           public_key: term(),
+          remote_url: String.t() | nil,
+          remote_audience: String.t() | nil,
+          remote_identity: String.t() | nil,
           record: struct() | nil
         }
 end

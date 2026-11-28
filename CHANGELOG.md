@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Inbound routes can verify compact JWS deliveries against an enrolled HTTPS
+  JWKS endpoint. A host-supervised cache bounds fetches and refreshes rotated
+  keys. Keyless source records can enroll an exact URL and audience per tenant.
+
 - Inbound routes can use `replay_protection {:signed_timestamp, age, skew, retention}`
   to check a timestamp covered by the verified body or signature input. Plug and
   direct ingress enforce the same age and skew bounds.

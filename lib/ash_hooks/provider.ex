@@ -242,6 +242,30 @@ defmodule AshHooks.Provider do
   @callback signed_timestamp_coverage() :: SignedTimestamp.coverage()
   @optional_callbacks signed_timestamp_coverage: 0
 
+  @doc """
+  Declares the asymmetric public-key kind pinned by a hand-written remote
+  verifier. A configured JWS-body verifier derives the kind from its scheme.
+  """
+  @callback remote_key_algorithm() :: AshHooks.Custody.PublicKey.kind()
+  @optional_callbacks remote_key_algorithm: 0
+
+  @doc """
+  Selects a bounded, case-sensitive key ID from the protected JWS header.
+  This pure callback may use the supplied strict JSON decoder. Ingress checks
+  the selection against the protected header and gives `verify_signature/3`
+  the enrolled typed public key. Hand-written verifiers must verify the entire
+  compact JWS with that key and supply conformance vectors.
+  Configured JWS-body providers generate this callback.
+  """
+  @callback verification_key_selector(raw_body(), map()) ::
+              {:ok, {:kid, String.t()}} | {:error, :invalid_signature | :malformed_payload}
+  @optional_callbacks verification_key_selector: 2
+
+  @doc false
+  def remote_key_algorithm(provider) do
+    if function_exported?(provider, :remote_key_algorithm, 0), do: provider.remote_key_algorithm()
+  end
+
   @doc false
   def signed_timestamp_coverage(provider) do
     cond do
@@ -414,6 +438,13 @@ defmodule AshHooks.Provider do
 
   defp jws_callbacks(true) do
     quote do
+      @impl true
+      def remote_key_algorithm, do: Scheme.remote_key_algorithm(__ash_hooks_scheme__())
+
+      @impl true
+      def verification_key_selector(raw_body, context),
+        do: Scheme.verification_key_selector(raw_body, context, __ash_hooks_scheme__())
+
       @impl true
       def decode_payload(raw_body),
         do: Scheme.decode_payload(raw_body, __ash_hooks_scheme__())

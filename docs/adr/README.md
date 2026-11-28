@@ -23,7 +23,7 @@ Records are repository documentation and are not part of the Hex package.
 | [0010: Semantic versioning and support](0010-semver-and-support-policy.md) | Amended | Semantic versioning and the supported versions. |
 | [0011: Explicit attribute tenancy and transaction binding](0011-tenancy-floor-explicit-attribute-fail-closed.md) | Amended | Explicit attribute tenancy that fails closed. |
 | [0012: Durable delivery ownership and recovery](0012-durable-delivery-ownership-and-recovery.md) | Amended | Durable outbound delivery ownership and recovery. |
-| [0013: Key custody, issuance, and durable disposal](0013-key-custody-issuance-and-durable-disposal.md) | Accepted | Key custody, issuance and durable disposal. |
+| [0013: Key custody, issuance, and durable disposal](0013-key-custody-issuance-and-durable-disposal.md) | Amended | Key custody, issuance and durable disposal. |
 | [0014: Inbound sources and recoverable receipts](0014-inbound-sources-and-recoverable-receipts.md) | Accepted | Inbound sources and receipts that survive source changes. |
 | [0015: Tenant transactions and spawned work](0015-tenant-transactions-and-spawned-work.md) | Accepted | Tenant transactions and work spawned from them. |
 | [0016: Inbound JSON decoding policy](0016-inbound-json-decoding-policy.md) | Accepted | Inbound JSON decoding policy. |
@@ -41,4 +41,5 @@ Records are repository documentation and are not part of the Hex package.
 | [0028: Host extension seams](0028-host-extension-seams.md) | Accepted | Verified facts, host signers, exact prepared requests and signing provenance. |
 | [0029: Transactional publication and query matching](0029-transactional-publish-and-query-matching.md) | Accepted | A dedicated outbox and query-side selection with an Elixir guard. |
 | [0030: Visible worker outcomes](0030-visible-worker-outcomes.md) | Accepted | Cancel absent, failed and invalid work visibly; preserve row-owned recovery. |
-| [0031: Pinned egress for host requests](0031-pinned-egress.md) | Accepted | One pinned streaming engine for delivery and host egress, explicit outcomes, and optional Req integration. |
+| [0031: Pinned egress for host requests](0031-pinned-egress.md) | Amended | One pinned streaming engine for delivery and host egress, explicit outcomes, and optional Req integration. |
+| [0032: Ingress-owned remote verification](0032-ingress-owned-remote-verification.md) | Accepted | Enrolled remote public keys, bounded refresh and a tenant receipt guard. |

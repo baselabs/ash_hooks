@@ -18,6 +18,7 @@ defmodule AshHooks.Inbound do
     :event_id,
     :source_binding,
     :replay_window_seconds,
+    verification_keys: :local,
     replay_protection: :legacy,
     entities: [],
     __spark_metadata__: nil
@@ -37,6 +38,7 @@ defmodule AshHooks.Inbound do
             :legacy | :durable_identity | :retired | AshHooks.Provider.SignedTimestamp.policy(),
           source_binding: :authenticated | nil,
           replay_window_seconds: non_neg_integer() | nil,
+          verification_keys: :local | {:remote, atom()},
           entities: list(),
           __spark_metadata__: term()
         }

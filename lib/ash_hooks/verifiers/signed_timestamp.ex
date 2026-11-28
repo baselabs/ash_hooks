@@ -32,7 +32,7 @@ defmodule AshHooks.Verifiers.SignedTimestamp do
         "signed timestamp replay protection requires inserted_at with non-null UTC microseconds"
 
       true ->
-        check_providers(providers(inbound), inbound.replay_protection)
+        check_providers(providers(inbound), inbound)
     end
   end
 
@@ -42,11 +42,11 @@ defmodule AshHooks.Verifiers.SignedTimestamp do
     end)
   end
 
-  defp check_providers([], _policy),
+  defp check_providers([], _inbound),
     do: "signed timestamp provider must be in the source allowlist"
 
-  defp check_providers(providers, policy),
-    do: Enum.find_value(providers, &provider_refusal(&1, policy))
+  defp check_providers(providers, inbound),
+    do: Enum.find_value(providers, &provider_refusal(&1, inbound))
 
   defp providers(%{source_record: nil, provider: provider}), do: [provider]
 
@@ -59,22 +59,23 @@ defmodule AshHooks.Verifiers.SignedTimestamp do
     |> Enum.filter(&(is_nil(pinned) or &1 == pinned))
   end
 
-  defp provider_refusal(provider, policy) do
+  defp provider_refusal(provider, inbound) do
     with {:module, ^provider} <- Code.ensure_compiled(provider),
          true <- function_exported?(provider, :verify_signature, 3),
          coverage = Provider.signed_timestamp_coverage(provider),
          true <- SignedTimestamp.valid_protocol?(coverage) do
-      below_protocol_limits(provider, policy, coverage)
+      below_protocol_limits(provider, inbound, coverage)
     else
       _ -> "#{inspect(provider)} must declare covered signed timestamp origin and protocol limits"
     end
   end
 
-  defp below_protocol_limits(provider, {:signed_timestamp, age, skew, retention}, coverage) do
+  defp below_protocol_limits(provider, inbound, coverage) do
+    {:signed_timestamp, age, skew, retention} = inbound.replay_protection
     {_, :unix_epoch, max_age, max_skew, allowance} = coverage
 
     cond do
-      function_exported?(provider, :handshake, 1) ->
+      inbound.verification_keys == :local and function_exported?(provider, :handshake, 1) ->
         "signed timestamp replay protection cannot use a provider that implements handshake/1"
 
       age > max_age or skew > max_skew ->

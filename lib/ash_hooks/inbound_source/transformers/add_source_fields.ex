@@ -2,6 +2,7 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceFields do
   @moduledoc false
   use Spark.Dsl.Transformer
   alias Ash.Resource.Builder
+  alias AshHooks.VerificationKeys.Source, as: RemoteSource
   alias AshHooks.Verifiers.InjectedAttributes
   alias Spark.Dsl.{Extension, Transformer}
   alias Spark.Error.DslError
@@ -20,7 +21,7 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceFields do
          {:ok, state} <- primary_key(state),
          {:ok, state} <- inject(state, attributes_spec(state)) do
       InjectedAttributes.verify_attributes!(state, :inbound_source, attributes_spec(state))
-      Builder.add_identity(state, :unique_source, roles)
+      add_identities(state, roles)
     end
   end
 
@@ -34,11 +35,11 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceFields do
       | Enum.map(scope, fn {name, type, constraints} ->
           {name, type, [allow_nil?: false, constraints: constraints]}
         end)
-    ] ++ fixed_specs(aliases)
+    ] ++ fixed_specs(state, aliases)
   end
 
   defp check_roles(state, roles) do
-    reserved = Enum.map(fixed_specs([]), &elem(&1, 0))
+    reserved = Enum.map(fixed_specs(state, []), &elem(&1, 0))
 
     if length(Enum.uniq(roles)) == length(roles) and
          Enum.all?(roles, &(&1 not in [:id | reserved])),
@@ -68,16 +69,35 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceFields do
     end)
   end
 
-  defp fixed_specs(aliases) do
+  defp add_identities(state, roles) do
+    with {:ok, state} <- Builder.add_identity(state, :unique_source, roles) do
+      if RemoteSource.enabled?(state),
+        do:
+          Builder.add_identity(state, :unique_remote_audience, [:remote_key_audience],
+            all_tenants?: true
+          ),
+        else: {:ok, state}
+    end
+  end
+
+  defp fixed_specs(state, aliases) do
+    provider = {:provider, :atom, [allow_nil?: false, constraints: [one_of: aliases]]}
+    paused = {:paused, :boolean, [allow_nil?: false, default: false]}
+
+    if RemoteSource.enabled?(state),
+      do: [provider, paused | RemoteSource.fields()],
+      else: [provider | local_specs(paused)]
+  end
+
+  defp local_specs(paused) do
     [
-      {:provider, :atom, [allow_nil?: false, constraints: [one_of: aliases]]},
       {:secret_ref, AshHooks.Endpoint.SecretRef, []},
       {:previous_secret_ref, AshHooks.Endpoint.SecretRef, []},
       {:secret_kind, :term, []},
       {:previous_secret_kind, :term, []},
       {:public_key, :term, []},
       {:public_key_kind, :term, []},
-      {:paused, :boolean, [allow_nil?: false, default: false]}
+      paused
     ] ++
       Enum.map(
         ~w(secret_created_at secret_first_used_at previous_secret_created_at previous_secret_first_used_at previous_secret_retired_at)a,

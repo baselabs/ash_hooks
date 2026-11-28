@@ -3,16 +3,16 @@ defmodule AshHooks.InboundSource.Verifiers.Source do
   use Spark.Dsl.Verifier
   alias Ash.Resource.Info
   alias AshHooks.KeyRegistry.Storage
+  alias AshHooks.VerificationKeys.Source, as: RemoteSource
   alias Spark.Dsl.{Extension, Verifier}
   alias Spark.Error.DslError
 
   def verify(state) do
     ledger = Extension.get_opt(state, [:inbound_source], :ledger)
-    registry = Storage.registry(state)
     providers = Extension.get_opt(state, [:inbound_source], :providers)
 
     with :ok <- verify_ledger(state, ledger),
-         :ok <- verify_registry(state, registry) do
+         :ok <- verify_key_source(state) do
       verify_providers(state, providers)
     end
   end
@@ -34,11 +34,41 @@ defmodule AshHooks.InboundSource.Verifiers.Source do
           "source scope must match non-nullable ledger scope_identity attributes in name, type and constraints"
         )
 
+      true ->
+        :ok
+    end
+  end
+
+  defp verify_key_source(state) do
+    if RemoteSource.enabled?(state),
+      do: verify_remote(state),
+      else: verify_local(state)
+  end
+
+  defp verify_remote(state) do
+    options = [
+      :custodian,
+      :key_registry,
+      :custody_tenant_key,
+      :max_overlap_seconds,
+      :default_overlap_seconds
+    ]
+
+    if Enum.any?(options, &Storage.option(state, &1)),
+      do: error(state, "remote_verification refuses local key and custody lifecycle options"),
+      else: :ok
+  end
+
+  defp verify_local(state) do
+    cond do
+      is_nil(Storage.custodian(state)) or is_nil(Storage.registry(state)) ->
+        error(state, "local source keys require custodian and key_registry")
+
       not AshHooks.Custody.tenant_type_supported?(state, AshHooks.Custody.tenant_options(state)) ->
         error(state, "custodian requires custody_tenant_key for this tenant attribute type")
 
       true ->
-        :ok
+        verify_registry(state, Storage.registry(state))
     end
   end
 

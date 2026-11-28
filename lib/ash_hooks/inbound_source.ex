@@ -2,25 +2,33 @@ defmodule AshHooks.InboundSource do
   @moduledoc """
   A host-owned resource for inbound webhook keys, provider selection and pause.
 
-  Sources use opaque keys through `AshHooks.Custody`. The host owns the data
+  Local sources use opaque keys through `AshHooks.Custody`. The host owns the data
   layer, policies and migrations. Source and ledger resources must have the
   same tenancy and non-nullable scope attributes. Provider aliases select
   modules from a compile-time allowlist. Each ledger declaration's `source_record`
   must name a source whose `ledger` is that declaring resource.
+
+  Keyless sources declare `remote_verification :on`. Migrate
+  `:remote_key_url` and `:remote_key_audience` as nullable strings,
+  `:remote_key_revision` as a non-null integer defaulting to zero, and
+  `:remote_key_trust_revision` as a nullable integer. Postgres uses bigint
+  for revisions. Add the `:unique_remote_audience` index across all tenants.
+  Only the enrollment action writes these fields. Restrict access to
+  `:read_inbound_source`, `:enroll_remote_keys`, and `:guard_remote_keys`.
 
   The extension injects the following attributes for host migrations:
 
   * The declaration-name attribute (`:source` by default) is a required atom.
     Each locally declared scope attribute is required. `:provider` is a required
     atom constrained to the allowlist's aliases.
-  * `:secret_ref` and `:previous_secret_ref` are nullable opaque reference
+  * For local sources, `:secret_ref` and `:previous_secret_ref` are nullable opaque reference
     strings. `:secret_kind` and `:previous_secret_kind` are nullable terms.
-  * `:public_key` and `:public_key_kind` are nullable terms for pinned sender
+  * For local sources, `:public_key` and `:public_key_kind` are nullable terms for pinned sender
     verification material outside custody. Its kind must be one of
     `AshHooks.Custody.PublicKey`'s closed asymmetric kinds, and the material
     must decode under that kind before creation or registration. `:paused` is a required boolean
     defaulting to false.
-  * `:secret_created_at`, `:secret_first_used_at`,
+  * For local sources, `:secret_created_at`, `:secret_first_used_at`,
     `:previous_secret_created_at`, `:previous_secret_first_used_at` and
     `:previous_secret_retired_at` are nullable microsecond UTC datetimes.
 
@@ -34,7 +42,7 @@ defmodule AshHooks.InboundSource do
   actions. Generated disclosures are returned once and must be delivered to
   the sender securely. They are never stored on the source.
 
-  Injected machine actions are `:roll_secret`, `:schedule_previous_retirement`,
+  Local machine actions include `:roll_secret`, `:schedule_previous_retirement`,
   `:expire_previous_secret`, `:register_public_key`, `:pause`, `:unpause`,
   `:mark_current_secret_used`, `:mark_previous_secret_used`, `:set_custody_keys`
   and `:read_custody_owner`. Secret-bearing arguments are sensitive. Direct
@@ -45,7 +53,7 @@ defmodule AshHooks.InboundSource do
 
   alias AshHooks.Custody.PublicKey
   alias AshHooks.{KeyLifecycle, Keys, Phase, PrimaryKey, Tenancy}
-  alias AshHooks.KeyRegistry.Storage
+  alias AshHooks.VerificationKeys.Source, as: RemoteSource
 
   @doc """
   Creates a source with `material:` and `kind:`, `generate: {:standard_webhooks,
@@ -107,7 +115,8 @@ defmodule AshHooks.InboundSource do
   """
   @spec register_public_key(struct(), term(), keyword()) :: {:ok, struct()} | {:error, term()}
   def register_public_key(%resource{} = source, public_key, opts \\ []) do
-    with {:ok, _tenant} <- Tenancy.resolve([resource], opts[:tenant]),
+    with false <- RemoteSource.enabled?(resource),
+         {:ok, _tenant} <- Tenancy.resolve([resource], opts[:tenant]),
          {:ok, _pin} <- PublicKey.new(public_key, opts[:kind]) do
       update(
         source,
@@ -115,7 +124,26 @@ defmodule AshHooks.InboundSource do
         %{public_key: public_key, public_key_kind: opts[:kind]},
         opts
       )
+    else
+      true -> {:error, :remote_enrollment_required}
+      error -> error
     end
+  end
+
+  @doc """
+  Enrolls an exact JWKS URL and an immutable audience on a keyless source.
+  The URL must use the declaration profile's HTTPS origin. The audience must
+  identify this enrollment alone. Create the keyless source with the host's
+  Ash action first. Pass the source's explicit `:tenant`. Authorize callers
+  before invoking this system action. A stale row returns
+  `{:error, :stale_remote_enrollment}`.
+  """
+  @spec enroll_remote_keys(struct(), String.t(), String.t(), keyword()) ::
+          {:ok, struct()} | {:error, term()}
+  def enroll_remote_keys(%resource{} = source, url, audience, opts \\ []) do
+    if RemoteSource.enabled?(resource),
+      do: RemoteSource.enroll(source, url, audience, opts),
+      else: {:error, :remote_enrollment_required}
   end
 
   @doc "Pauses new requests; authenticated receipts remain recoverable. Option: `:tenant`."
@@ -148,7 +176,7 @@ defmodule AshHooks.InboundSource do
   defp update(%resource{} = source, action, input, opts) do
     with {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]) do
       Phase.bulk(
-        resource |> Storage.owner_query(tenant) |> Ash.Query.do_filter(PrimaryKey.filter(source)),
+        resource |> RemoteSource.query(tenant) |> Ash.Query.do_filter(PrimaryKey.filter(source)),
         tenant,
         &Ash.bulk_update(&1, action, input,
           authorize?: false,
@@ -168,7 +196,7 @@ defmodule AshHooks.InboundSource do
 
   @source %Spark.Dsl.Section{
     name: :inbound_source,
-    describe: "An inbound source with custody keys and a durable provider allowlist.",
+    describe: "An inbound source with key enrollment and a durable provider allowlist.",
     schema: [
       ledger: [
         type: :module,
@@ -191,10 +219,15 @@ defmodule AshHooks.InboundSource do
         required: true,
         doc: "Provider alias to module allowlist. Rows store aliases."
       ],
+      remote_verification: [
+        type: {:in, [:off, :on]},
+        default: :off,
+        doc:
+          "Use keyless remote verification enrollment instead of local verification and custody lifecycle actions."
+      ],
       custodian: [
         type: :module,
-        required: true,
-        doc: "The AshHooks.Custody implementation. Sources have no byte resolver path."
+        doc: "The AshHooks.Custody implementation, required for local keys."
       ],
       custody_tenant_key: [
         type: :mfa,
@@ -202,10 +235,9 @@ defmodule AshHooks.InboundSource do
       ],
       key_registry: [
         type: :module,
-        required: true,
         doc: """
         KeyRegistry resource with the same transactional data layer and repository
-        for writes, and matching attribute tenancy.
+        for writes, and matching attribute tenancy. Required for local keys.
         """
       ],
       max_overlap_seconds: [

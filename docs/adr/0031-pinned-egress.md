@@ -1,6 +1,6 @@
 # 0031. Pinned egress for host requests
 
-Status: accepted
+Status: amended November 28, 2026
 
 ## Context
 
@@ -58,6 +58,11 @@ forbids, and encodes and writes in one call.
    through their own transport can call `AshHooks.Egress.stream/8` directly.
 
 ## Consequences
+
+Remote verification fetches use the same engine under an enrolled HTTPS
+destination. The key profile restricts each fetch to one exact URL and the
+cache sets the remaining time and byte caps. See
+[0032](0032-ingress-owned-remote-verification.md).
 
 Each send opens one connection: no pooling and no HTTP/2. The result is exact
 about whether bytes may have left, and the same TLS identity tests cover

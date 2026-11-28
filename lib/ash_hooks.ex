@@ -51,7 +51,7 @@ defmodule AshHooks do
       source_record: [
         type: :module,
         doc:
-          "InboundSource resource resolving provider, pause and custody keys by tenant, declaration name and cast scope. Requires record_provider_alias :on on the ledger."
+          "InboundSource resource resolving provider, pause and key enrollment by tenant, declaration name and cast scope. Requires record_provider_alias :on on the ledger."
       ],
       provider: [
         type: :atom,
@@ -61,6 +61,12 @@ defmodule AshHooks do
         keys; omit it when `source_record` selects the provider from its allowlist.
         The source name does not select a module.
         """
+      ],
+      verification_keys: [
+        type: {:or, [{:literal, :local}, {:tuple, [{:literal, :remote}, :atom]}]},
+        default: :local,
+        doc:
+          "Use local keys or {:remote, profile_name} for enrolled JWKS verification. Remote routes require protected replay policy and exclusively use the named profile."
       ],
       body_format: [
         type: {:in, [:json, :form]},
@@ -138,11 +144,12 @@ defmodule AshHooks do
         timestamp coverage and protocol limits. Age is 1 second to 7 days, future
         skew is 0 to 300 seconds, and retention is at most 30 days and at least age
         plus skew plus the provider's clock allowance. Ingress prune enforces
-        retention from insertion. Cannot be combined with `replay_window_seconds`
-        or a provider `handshake/1`.
-        With :durable_identity, retain a versioned digest of the exact verified
-        body for this authenticated enrollment. Requires retain_replay_identities :on,
-        source_binding :authenticated, and a provider without handshake/1.
+        retention from insertion. Cannot be combined with `replay_window_seconds`.
+        Local verification cannot use a provider `handshake/1`.
+        With :durable_identity, retain a versioned digest of the verified delivery
+        for this authenticated enrollment. Requires retain_replay_identities :on
+        and source_binding :authenticated. Local verification requires a provider
+        without handshake/1. Remote verification skips that callback.
         :retired closes admission and leaves receipts available for cleanup.
         """
       ],
@@ -269,13 +276,87 @@ defmodule AshHooks do
     ]
   }
 
+  @remote_key_profile %Spark.Dsl.Entity{
+    name: :remote_key_profile,
+    args: [:name],
+    target: AshHooks.RemoteKeyProfile,
+    transform: {AshHooks.RemoteKeyProfile, :validate, []},
+    describe: """
+    Enrolls a bounded remote public-key verification authority.
+    """,
+    schema: [
+      name: [type: :atom, required: true, doc: "Name referenced by an inbound declaration."],
+      authority: [
+        type: :string,
+        required: true,
+        doc: "Stable host-allocated authority ID, at most 128 bytes."
+      ],
+      trust_revision: [
+        type: :pos_integer,
+        required: true,
+        doc: "Monotone host trust policy revision."
+      ],
+      format: [type: {:in, [:jwks]}, default: :jwks, doc: "Remote key format."],
+      url: [
+        type: :string,
+        required: true,
+        doc: "Exact HTTPS JWKS URL and allowed origin for source enrollments."
+      ],
+      issuer: [
+        type: :string,
+        required: true,
+        doc: "Exact authenticated JWS issuer, at most 256 bytes."
+      ],
+      audience: [
+        type: :string,
+        doc:
+          "Exact authenticated JWS audience, at most 256 bytes. Required for declaration-only enrollment."
+      ],
+      algorithms: [
+        type: {:list, :atom},
+        required: true,
+        doc: "Allowed asymmetric AshHooks.Custody.PublicKey kinds."
+      ],
+      freshness_ms: [
+        type: :pos_integer,
+        default: 300_000,
+        doc: "Maximum cached JWKS age in milliseconds, at most 300000."
+      ],
+      timeout_ms: [
+        type: :pos_integer,
+        default: 2_000,
+        doc: "Shared verification deadline in milliseconds, at most 2000."
+      ],
+      max_response_bytes: [
+        type: :pos_integer,
+        default: 65_536,
+        doc: "Maximum JWKS response bytes, at most 65536."
+      ],
+      max_body_bytes: [
+        type: :pos_integer,
+        default: 1_048_576,
+        doc: "Maximum inbound compact JWS bytes, at most 1048576."
+      ],
+      tls_cacerts: [
+        type: {:list, :string},
+        default: [],
+        doc: "Up to eight DER TLS trust anchors. An empty list uses the OTP trust store."
+      ],
+      allow_loopback?: [
+        type: :boolean,
+        default: false,
+        doc: "Allow loopback HTTPS enrollment for controlled tests."
+      ]
+    ]
+  }
+
   @webhooks %Spark.Dsl.Section{
     name: :webhooks,
     describe: """
     Webhook declarations: inbound sources and outbound events for this
     resource.
     """,
-    entities: [@inbound, @outbound]
+    entities: [@inbound, @outbound, @remote_key_profile]
   }
 
   use Spark.Dsl.Extension,
@@ -286,6 +367,7 @@ defmodule AshHooks do
       AshHooks.Verifiers.ReplayWindowRequiresTimestamp,
       AshHooks.Verifiers.SignedTimestamp,
       AshHooks.Verifiers.DurableReplay,
+      AshHooks.Verifiers.RemoteKeys,
       AshHooks.Verifiers.OutboundReferences
     ]
 
