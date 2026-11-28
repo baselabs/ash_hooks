@@ -316,6 +316,25 @@ defmodule AshHooks.InboundSourceExtensionTest do
     end
   end
 
+  test "signed timestamp source declarations pin a provider from the source allowlist" do
+    source = compile_source(providers: [checked: OtherSourceProvider])
+    ledger = Extension.get_opt(source, [:inbound_source], :ledger)
+
+    declaration =
+      quote do
+        inbound :checked do
+          source_record(unquote(source))
+          provider(AshHooks.CountingProvider)
+          replay_protection({:signed_timestamp, 30, 15, 48})
+        end
+      end
+
+    ledger_options = quote(do: record_provider_alias(:on))
+    errors = Dsl.errors(fn -> compile_inbound(declaration, ledger_options, ledger) end)
+    assert [{^ledger, [%Spark.Error.DslError{} = error]}] = errors
+    assert error.message =~ "signed timestamp provider must be in the source allowlist"
+  end
+
   defp assert_protected_source_refusal(
          options,
          expected,

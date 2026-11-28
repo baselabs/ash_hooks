@@ -148,7 +148,6 @@ defmodule AshHooks.Test.InboundSourceCases do
   alias AshHooks.Test.{
     AnswerCustodian,
     CustodySigningCases,
-    Dsl,
     KeyIssuingCases,
     KeyRegistryCases,
     OtherSourceProvider,
@@ -248,7 +247,6 @@ defmodule AshHooks.Test.InboundSourceCases do
       :protected_plug_response_policy,
       :protected_enrollment_refusals,
       :signed_timestamp_enrollment,
-      :signed_timestamp_allowlist,
       :overlap_failure,
       :overlap_stale_timestamp,
       :declaration_context,
@@ -819,26 +817,6 @@ defmodule AshHooks.Test.InboundSourceCases do
                tenant: 17,
                older_than: DateTime.add(DateTime.utc_now(), 3_600)
              )
-  end
-
-  def signed_timestamp_allowlist(ctx) do
-    ledger = Module.concat(ctx.source_ledger, Unlisted)
-    source = Module.concat(ctx.source, Unlisted)
-    on_exit(fn -> purge_modules([ledger, source]) end)
-
-    invalid = %{
-      ctx
-      | source_ledger: ledger,
-        source: source
-    }
-
-    errors =
-      Dsl.errors(fn ->
-        compile_source_graph(Map.put(invalid, :signed_provider, AshHooks.CountingProvider))
-      end)
-
-    assert [{^ledger, [%Spark.Error.DslError{message: message}]}] = errors
-    assert message =~ "signed timestamp provider must be in the source allowlist"
   end
 
   def protected_plug_response_policy(ctx) do
@@ -1903,7 +1881,7 @@ defmodule AshHooks.Test.InboundSourceCases do
 
           inbound :signed_time do
             source_record(unquote(ctx.source))
-            provider(unquote(Map.get(ctx, :signed_provider, SignedBodyProvider)))
+            provider(SignedBodyProvider)
             replay_protection({:signed_timestamp, 30, 15, 48})
           end
 
