@@ -920,6 +920,7 @@ defmodule AshHooks.RemoteKeyDslTest do
   alias AshHooks.Test.{Custodian, Dsl, RemoteJwsProvider, RemotePolicyJwsProvider}
   alias AshHooks.Test.RegistryRepo, as: Repo
   alias AshHooks.Test.RemoteKeyResources, as: Resources
+  alias AshHooks.Test.Repo, as: PlainRepo
   alias Spark.Error.DslError
 
   test "remote key profiles accept keyword declarations" do
@@ -949,6 +950,46 @@ defmodule AshHooks.RemoteKeyDslTest do
 
     assert %RemoteKeyProfile{authority: "keyword", trust_revision: 2, algorithms: [:ed25519]} =
              Info.remote_key_profile(ledger, :keyword)
+  end
+
+  test "a remote key profile without options is refused" do
+    ledger = Module.concat(__MODULE__, BareProfileLedger)
+    on_exit(fn -> Resources.drop(ledger) end)
+
+    assert_raise DslError, ~r/required/, fn ->
+      Resources.compile_ledger(
+        ledger,
+        Repo,
+        AshSqlite.DataLayer,
+        "dsl_ledger",
+        nil,
+        "https://example.org",
+        quote(do: remote_key_profile(:bare))
+      )
+    end
+  end
+
+  test "remote sources refuse a repository without write transactions" do
+    source = Module.concat(__MODULE__, PlainSource)
+    ledger = Module.concat(__MODULE__, PlainLedger)
+    on_exit(fn -> Enum.each([ledger, source], &Resources.drop/1) end)
+    Resources.compile_ledger(ledger, PlainRepo, AshSqlite.DataLayer, "dsl_ledger", source, nil)
+    Resources.compile_source(source, ledger, PlainRepo, AshSqlite.DataLayer, "dsl_source")
+    Resources.drop(ledger)
+
+    errors =
+      Dsl.errors(fn ->
+        Resources.compile_ledger(
+          ledger,
+          PlainRepo,
+          AshSqlite.DataLayer,
+          "dsl_ledger",
+          source,
+          "https://example.org"
+        )
+      end)
+
+    assert_dsl_error(errors, ledger, "same transactional repository")
   end
 
   test "remote declarations require a real profile, protected replay and exclusive keys" do

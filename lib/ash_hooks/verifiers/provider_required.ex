@@ -55,8 +55,6 @@ defmodule AshHooks.Verifiers.ProviderRequired do
 
   # A per-connection provider resolves its key from the request's connection
   # through webhook_signing_secret; ingress never reads the declaration secret.
-  defp per_connection?(nil), do: false
-
   defp per_connection?(provider) do
     _ = Code.ensure_compiled(provider)
     AshHooks.Provider.secret_scope(provider) == :per_connection
