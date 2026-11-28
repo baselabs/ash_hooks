@@ -71,6 +71,31 @@ defmodule AshHooks.Test.RemoteKeyResources do
     RemotePolicyJwsProvider
   }
 
+  # Remote sources and ledgers share one transaction, so the SQLite fixtures use
+  # a repository with write transactions enabled, on the suite's database.
+  def start_sqlite_repo do
+    repo = AshHooks.Test.RegistryRepo
+
+    if Process.whereis(repo) do
+      fn -> :ok end
+    else
+      previous = Application.get_env(:ash_hooks, repo)
+      config = Application.fetch_env!(:ash_hooks, AshHooks.Test.Repo)
+      Application.put_env(:ash_hooks, repo, config)
+      {:ok, pid} = repo.start_link()
+      Process.unlink(pid)
+      fn -> stop_repo(pid, repo, previous) end
+    end
+  end
+
+  defp stop_repo(pid, repo, previous) do
+    Supervisor.stop(pid)
+    restore_env(repo, previous)
+  end
+
+  defp restore_env(repo, nil), do: Application.delete_env(:ash_hooks, repo)
+  defp restore_env(repo, previous), do: Application.put_env(:ash_hooks, repo, previous)
+
   def compile_pair(ledger, source, repo, layer, table, origin) do
     compile_ledger(ledger, repo, layer, table <> "_ledger", source, nil)
     compile_source(source, ledger, repo, layer, table <> "_source")
@@ -303,6 +328,7 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
       @types unquote(Macro.escape(types))
 
       setup_all do
+        unquote(unless postgres?, do: quote(do: on_exit(Resources.start_sqlite_repo())))
         receiver = Receiver.start()
         ledger = Module.concat(__MODULE__, Ledger)
         source = Module.concat(__MODULE__, Source)
@@ -628,6 +654,8 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
 
   defp postgres_cases do
     quote do
+      alias AshHooks.VerificationKeys.Source, as: RemoteSource
+
       test "the enrollment fence refuses different Postgres connections", ctx do
         ledger = Module.concat(__MODULE__, SplitLedger)
         source = Module.concat(__MODULE__, SplitSource)
@@ -640,14 +668,14 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
         Process.put({Resources, ledger}, instance)
 
         assert {:error, %KeyUnavailable{}} =
-                 AshHooks.VerificationKeys.Source.persist(ledger, row, 1, nil, fn ->
+                 RemoteSource.persist(ledger, row, 1, nil, fn ->
                    flunk("admission ran across two repository connections")
                  end)
 
         Process.delete({Resources, ledger})
 
         assert {:ok, :admitted} =
-                 AshHooks.VerificationKeys.Source.persist(ledger, row, 1, nil, fn ->
+                 RemoteSource.persist(ledger, row, 1, nil, fn ->
                    {:ok, :admitted}
                  end)
       end
@@ -874,7 +902,7 @@ end
 defmodule AshHooks.RemoteKeyIngressTest do
   use AshHooks.RemoteKeyIngressTest.Cases,
     layer: :sqlite,
-    repo: AshHooks.Test.Repo,
+    repo: AshHooks.Test.RegistryRepo,
     table: "remote_key_ingress"
 end
 
@@ -890,8 +918,8 @@ defmodule AshHooks.RemoteKeyDslTest do
 
   alias AshHooks.{Info, RemoteKeyProfile}
   alias AshHooks.Test.{Custodian, Dsl, RemoteJwsProvider, RemotePolicyJwsProvider}
+  alias AshHooks.Test.RegistryRepo, as: Repo
   alias AshHooks.Test.RemoteKeyResources, as: Resources
-  alias AshHooks.Test.Repo
   alias Spark.Error.DslError
 
   test "remote key profiles accept keyword declarations" do
