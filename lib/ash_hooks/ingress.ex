@@ -493,24 +493,17 @@ defmodule AshHooks.Ingress do
 
   defp persist_verified(resource, env), do: ingest_delivery(resource, env)
 
-  defp protected_declaration?(resource, name) when is_binary(name) do
+  defp protected_declaration?(resource, name) do
     resource
     |> Info.webhooks()
     |> Enum.any?(fn
       %AshHooks.Inbound{name: declared, replay_protection: mode}
-      when mode in [:durable_identity, :retired] ->
-        Atom.to_string(declared) == name
+      when mode in [:durable_identity, :retired] and not is_nil(name) ->
+        declared == name or (is_binary(name) and Atom.to_string(declared) == name)
 
       _ ->
         false
     end)
-  end
-
-  defp protected_declaration?(resource, name) do
-    match?(
-      %{replay_protection: mode} when mode in [:durable_identity, :retired],
-      Info.inbound(resource, name)
-    )
   end
 
   defp replay_storage(operation) do

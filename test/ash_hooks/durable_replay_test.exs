@@ -39,6 +39,7 @@ defmodule AshHooks.DurableReplayTest.Cases do
     table = Keyword.fetch!(opts, :table)
     domain = Module.concat(__CALLER__.module, Domain)
     ledger = Module.concat(__CALLER__.module, Ledger)
+    generated_id_ledger = Module.concat(__CALLER__.module, GeneratedIdLedger)
     legacy_ledger = Module.concat(__CALLER__.module, LegacyLedger)
     retired_ledger = Module.concat(__CALLER__.module, RetiredLedger)
 
@@ -80,10 +81,18 @@ defmodule AshHooks.DurableReplayTest.Cases do
         source_binding(:authenticated)
       end
 
+    routes = [
+      Ledger: protected,
+      GeneratedIdLedger: protected,
+      LegacyLedger: legacy,
+      RetiredLedger: retired
+    ]
+
     resources =
-      for {name, route} <- [Ledger: protected, LegacyLedger: legacy, RetiredLedger: retired] do
+      for {name, route} <- routes do
         module = Module.concat(__CALLER__.module, name)
         protected_ledger? = name != :LegacyLedger
+        primary_key = if name == :GeneratedIdLedger, do: quote(do: uuid_primary_key(:id))
 
         read_probe =
           quote do
@@ -106,6 +115,7 @@ defmodule AshHooks.DurableReplayTest.Cases do
             unquote(storage_section)
 
             attributes do
+              unquote(primary_key)
               attribute(:tenant_slug, :string, allow_nil?: false)
               timestamps()
             end
@@ -157,6 +167,7 @@ defmodule AshHooks.DurableReplayTest.Cases do
       alias AshHooks.DurableReplayTest.Provider
       alias AshHooks.Ingress
       alias unquote(repo), as: Repo
+      alias unquote(generated_id_ledger), as: GeneratedIdLedger
       alias unquote(ledger), as: Ledger
       alias unquote(legacy_ledger), as: LegacyLedger
       alias unquote(retired_ledger), as: RetiredLedger
@@ -172,6 +183,7 @@ defmodule AshHooks.DurableReplayTest.Cases do
 
         resources do
           resource(unquote(ledger))
+          resource(unquote(generated_id_ledger))
           resource(unquote(legacy_ledger))
           resource(unquote(retired_ledger))
         end
@@ -552,6 +564,25 @@ defmodule AshHooks.DurableReplayTest.Cases do
 
   defp entry_point_cases do
     quote do
+      test "verified replay reuses the receipt with an Ash-generated primary key" do
+        refute AshHooks.Info.writable_id?(GeneratedIdLedger)
+        body = ~s({"type":"processed","id":"generated-key"})
+        options = [resource: GeneratedIdLedger]
+
+        assert {:ok, :created, %{id: id, status: :processed}} =
+                 ingest(:protected, body, options)
+
+        assert_receive {:handled, %{"id" => "generated-key"}}
+
+        assert {:ok, :duplicate, %{id: ^id, status: :processed}} =
+                 ingest(:protected, body, options)
+
+        refute_received {:handled, _}
+
+        assert [%{id: ^id, replay_identity: :retained}] =
+                 Ash.read!(GeneratedIdLedger, tenant: "a")
+      end
+
       test "low-level admission cannot use the protected receipt writer" do
         assert {:error, :protected_admission_required} =
                  Ingress.ingest_delivery(Ledger, %{name: :protected, tenant: "a"})

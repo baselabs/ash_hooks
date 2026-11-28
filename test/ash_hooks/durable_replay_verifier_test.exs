@@ -53,6 +53,27 @@ defmodule AshHooks.DurableReplayVerifierTest do
     end
   end
 
+  test "durable admission refuses a generated signature scheme with a timestamp" do
+    assert_refusal("requires a provider with body-only MAC coverage",
+      provider: AshHooks.TestBatchProvider
+    )
+  end
+
+  test "single-tenant durable admission accepts app-wide declaration keys" do
+    assert {_ledger, []} = declaration_errors([])
+  end
+
+  test "attribute tenancy refuses app-wide signing keys at compile time" do
+    assert_refusal(
+      "tenant-scoped durable replay routes require tenant-aware key functions or source records",
+      tenancy: :attribute
+    )
+  end
+
+  test "attribute tenancy accepts a tenant-aware declaration key function" do
+    assert {_ledger, []} = declaration_errors(tenancy: :attribute, keys: :tenant)
+  end
+
   test "context tenancy refuses app-wide signing keys at compile time" do
     assert_refusal(
       "tenant-scoped durable replay routes require tenant-aware key functions or source records",
@@ -69,6 +90,13 @@ defmodule AshHooks.DurableReplayVerifierTest do
   end
 
   defp assert_refusal(expected, opts) do
+    {ledger, errors} = declaration_errors(opts)
+    assert [{^ledger, [%Spark.Error.DslError{} = error]}] = errors
+    assert error.path == [:webhooks, :inbound, :checked]
+    assert error.message =~ expected
+  end
+
+  defp declaration_errors(opts) do
     ledger = Module.concat(__MODULE__, "Ledger#{System.unique_integer([:positive])}")
 
     on_exit(fn ->
@@ -79,9 +107,7 @@ defmodule AshHooks.DurableReplayVerifierTest do
     errors =
       Dsl.errors(fn -> Module.create(ledger, declaration(opts), Macro.Env.location(__ENV__)) end)
 
-    assert [{^ledger, [%Spark.Error.DslError{} = error]}] = errors
-    assert error.path == [:webhooks, :inbound, :checked]
-    assert error.message =~ expected
+    {ledger, errors}
   end
 
   defp declaration(opts) do
@@ -122,7 +148,7 @@ defmodule AshHooks.DurableReplayVerifierTest do
       webhooks do
         inbound :checked do
           provider(unquote(Keyword.get(opts, :provider, OtherSourceProvider)))
-          secret({:app_env, [:durable_replay_fixture_key]})
+          secret(unquote(key_source(opts[:keys])))
           replay_protection(unquote(Keyword.get(opts, :replay_protection, :durable_identity)))
           unquote(binding)
           unquote(extractor)
@@ -130,6 +156,19 @@ defmodule AshHooks.DurableReplayVerifierTest do
       end
     end
   end
+
+  defp key_source(:tenant) do
+    quote do
+      fn tenant ->
+        case Application.fetch_env(:ash_hooks, :durable_replay_fixture_keys) do
+          {:ok, %{^tenant => key}} -> {:ok, key}
+          _ -> {:error, :no_webhook_secret}
+        end
+      end
+    end
+  end
+
+  defp key_source(nil), do: quote(do: {:app_env, [:durable_replay_fixture_key]})
 
   defp storage(:sqlite) do
     {AshSqlite.DataLayer,
@@ -160,6 +199,15 @@ defmodule AshHooks.DurableReplayVerifierTest do
          end
        end
      end}
+  end
+
+  defp tenancy(:attribute) do
+    quote do
+      multitenancy do
+        strategy(:attribute)
+        attribute(:account_id)
+      end
+    end
   end
 
   defp tenancy(:context) do
