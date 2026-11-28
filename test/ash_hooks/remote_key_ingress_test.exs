@@ -117,7 +117,7 @@ defmodule AshHooks.Test.RemoteKeyResources do
          do:
            quote do
              table unquote(table)
-             repo unquote(repo)
+             repo(unquote(repo))
            end
        ]
      ]}

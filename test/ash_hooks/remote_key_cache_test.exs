@@ -238,7 +238,7 @@ defmodule AshHooks.RemoteKeyCacheTest do
 
     assert Receiver.eventually(fn -> :sys.get_state(Cache).flights == %{} end)
     entry = :sys.get_state(Cache).entries |> Map.values() |> hd()
-    assert Receiver.eventually(fn -> System.monotonic_time(:millisecond) >= entry.expires end)
+    Process.sleep(max(entry.expires - System.monotonic_time(:millisecond), 0) + 1)
     assert {:error, :key_unavailable} = lookup(profile, "key")
   end
 
