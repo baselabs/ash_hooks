@@ -14,6 +14,20 @@ defmodule AshHooks.DurableReplayVerifierTest do
       ]
   end
 
+  defmodule HandWrittenProvider do
+    @moduledoc false
+    @behaviour AshHooks.Provider
+
+    @impl true
+    def verify_signature(_body, _context, _key), do: {:error, :invalid_signature}
+
+    @impl true
+    def parse_event_type(_payload), do: {:error, :malformed_payload}
+
+    @impl true
+    def handle_event(_type, _payload), do: {:error, :unhandled}
+  end
+
   defmodule SignedHandshakeProvider do
     @moduledoc false
     use AshHooks.Provider,
@@ -123,7 +137,7 @@ defmodule AshHooks.DurableReplayVerifierTest do
   end
 
   test "a signed timestamp route refuses a missing or unsigned timestamp declaration" do
-    for provider <- [OtherSourceProvider, UnsignedTimestampProvider] do
+    for provider <- [OtherSourceProvider, UnsignedTimestampProvider, HandWrittenProvider] do
       assert_signed_refusal("must declare covered signed timestamp origin and protocol limits",
         provider: provider
       )
