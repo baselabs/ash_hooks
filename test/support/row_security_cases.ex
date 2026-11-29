@@ -340,7 +340,7 @@ defmodule AshHooks.Test.RowSecurityCases do
       ctx.event_log,
       [AshHooks.OutboundEvent],
       quote do
-        unquote(history_reader(quote(do: event_type == "selected-history")))
+        unquote(history_reader(quote(do: ^Ash.Expr.ref(:event_type) == "selected-history")))
 
         outbound_event do
           replay_context :on
@@ -353,7 +353,7 @@ defmodule AshHooks.Test.RowSecurityCases do
       ctx.inbound,
       [AshHooks, AshHooks.InboundDelivery],
       quote do
-        unquote(history_reader(quote(do: external_event_type == "selected-history")))
+        unquote(history_reader(quote(do: ^Ash.Expr.ref(:external_event_type) == "selected-history")))
 
         inbound_delivery do
           ingress_tracking(:on)
@@ -490,7 +490,7 @@ defmodule AshHooks.Test.RowSecurityCases do
     end
   end
 
-  defp history_reader(predicate \\ quote(do: test == true)) do
+  defp history_reader(predicate \\ quote(do: ^Ash.Expr.ref(:test) == true)) do
     quote do
       attributes do
         attribute(:reader_id, :string)
