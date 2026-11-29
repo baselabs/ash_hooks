@@ -1,6 +1,7 @@
 defmodule AshHooks.Test.MemberDelivery do
   @moduledoc false
-  @behaviour AshHooks.Provider
+  use AshHooks.Provider,
+    verify: [algorithm: :hmac_sha256, signature: {:header, "x-hubspot-signature-v3"}]
 
   alias AshHooks.Inbound.{EnrollmentRef, VerifiedMember, VerifiedSubject}
   alias AshHooks.Provider.{Signature, SignedTimestamp}
@@ -57,7 +58,8 @@ defmodule AshHooks.Test.MemberDelivery do
   end
 
   @impl true
-  def verified_members(payload, _facts, %{authority: "custody"}) do
+  def verified_members(payload, _facts, %{authority: authority})
+      when authority in ["custody", "publisher"] do
     payload
     |> Enum.with_index()
     |> Enum.reduce_while({:ok, []}, fn
@@ -87,7 +89,7 @@ defmodule AshHooks.Test.MemberDelivery do
        )
        when is_positive(portal) and is_positive(subscription) and is_integer(event) and
               is_integer(object) and is_integer(occurred) and is_count(attempt) and
-              topic in [@topic, "contact.creation"] do
+              topic in [@topic, "contact.creation", "contact.merge"] do
     {:ok,
      %VerifiedMember{
        index: index,
@@ -101,9 +103,16 @@ defmodule AshHooks.Test.MemberDelivery do
   defp project(_input, _index), do: {:error, :malformed_payload}
 
   @impl true
-  def parse_event_type(_payload), do: {:error, :unknown_event_type}
+  def assert_source_binding(%{topic: "contact.merge"}, _route), do: {:error, :mismatch}
+  def assert_source_binding(_evidence, _route), do: :ok
 
   @impl true
+  def parse_event_type(%{"propertyName" => "classification_failure"}, _context),
+    do: raise("fixture classification failed")
+
+  def parse_event_type(%{"propertyName" => "unsupported_event"}, _context),
+    do: {:ok, :unsupported_event}
+
   def parse_event_type(%{"subscriptionType" => @topic, "portalId" => portal}, %{
         verified_facts: %{"portal" => portal}
       }),
@@ -113,9 +122,6 @@ defmodule AshHooks.Test.MemberDelivery do
         verified_facts: %{"portal" => portal}
       }),
       do: {:ok, :creation}
-
-  @impl true
-  def handle_event(_type, _payload), do: {:error, :permanent, :missing_context}
 
   @impl true
   def handle_event(type, member, context) when type in [:property_change, :creation] do

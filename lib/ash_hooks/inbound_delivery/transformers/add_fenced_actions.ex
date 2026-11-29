@@ -71,7 +71,7 @@ defmodule AshHooks.InboundDelivery.Transformers.AddFencedActions do
       {:ok, dsl_state} = add(dsl_state, :update, adopt_legacy_identity)
 
       with {:ok, dsl_state} <- add_replay_actions(dsl_state, scope, writable_id?, retain?) do
-        add_member_action(dsl_state, scope)
+        add_member_actions(dsl_state, scope, writable_id?)
       end
     end
   end
@@ -148,7 +148,7 @@ defmodule AshHooks.InboundDelivery.Transformers.AddFencedActions do
     )
   end
 
-  defp add_member_action(state, scope) do
+  defp add_member_actions(state, scope, writable_id?) do
     actions =
       for %Inbound{delivery: {:members, _}, replay_protection: replay} <-
             Transformer.get_entities(state, [:webhooks]),
@@ -156,12 +156,13 @@ defmodule AshHooks.InboundDelivery.Transformers.AddFencedActions do
         if replay == :durable_identity, do: :ingest_protected_member, else: :ingest_member
       end
 
-    Enum.reduce_while(actions, {:ok, state}, fn name, {:ok, current} ->
-      case build_ingest(scope, false, name) do
-        {:ok, ingest} -> {:cont, add(current, :create, %{ingest | public?: false})}
-        error -> {:halt, error}
-      end
-    end)
+    state =
+      Enum.reduce(actions, state, fn name, current ->
+        {:ok, ingest} = build_ingest(scope, writable_id?, name)
+        Transformer.add_entity(current, [:actions], %{ingest | public?: false})
+      end)
+
+    {:ok, state}
   end
 
   defp maybe_accept_id(true, accept), do: [:id | accept]

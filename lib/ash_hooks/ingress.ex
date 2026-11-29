@@ -612,10 +612,10 @@ defmodule AshHooks.Ingress do
   end
 
   defp create_member_after_read(request, ref, input) do
-    case read_member(request, ref, input) do
-      {:ok, nil} -> member_created(create_member(request, ref, input))
-      {:ok, _row} -> {:ok, :duplicates}
-      {:error, _} = error -> error
+    with {:ok, found} <- read_member(request, ref, input) do
+      if is_nil(found),
+        do: member_created(create_member(request, ref, input)),
+        else: {:ok, :duplicates}
     end
   end
 

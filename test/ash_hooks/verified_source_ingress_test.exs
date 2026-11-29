@@ -70,6 +70,11 @@ defmodule AshHooks.Test.VerifiedRoutingHost do
 
   def plug_route(_conn, route), do: {:ok, Map.put(route, :signature_header, "x-signature")}
 
+  def slow_plug_route(conn, route) do
+    Process.sleep(4_600)
+    plug_route(conn, route)
+  end
+
   def accept_binding(%BindingEvidence{destination: %RouteBinding{}}, _destination) do
     outcome(:binding_assertion, fn -> :ok end)
   end
@@ -256,6 +261,47 @@ defmodule AshHooks.Test.CoveredFactMac do
   defdelegate handle_event(type, payload), to: VerifiedMac
 end
 
+defmodule AshHooks.Test.NestedMemberJws do
+  @moduledoc false
+
+  use AshHooks.Provider,
+    verify: [
+      algorithm: :ed25519,
+      signature: :jws_body,
+      signed_timestamp: {{:body_field, "sent_at"}, 120, 10, 0}
+    ]
+
+  alias AshHooks.Test.MemberDelivery
+
+  @impl true
+  def verification_coverage, do: {:members, :portal, "events"}
+
+  @impl true
+  def verified_members(%{"events" => events} = claims, facts, route) do
+    with {:ok, members} <- MemberDelivery.verified_members(events, facts, route),
+         do: project(claims["projection_case"], members)
+  end
+
+  defp project("raised", _members), do: raise("fixture projection failed")
+  defp project("thrown", _members), do: throw(:fixture_projection_failed)
+  defp project("incomplete", [_member | rest]), do: {:ok, rest}
+
+  defp project("duplicate", [member, other | rest]),
+    do: {:ok, [member, %{other | index: member.index} | rest]}
+
+  defp project("wrong_kind", [member | rest]),
+    do: {:ok, [%{member | subject: %{member.subject | kind: :subscription}} | rest]}
+
+  defp project("oversized_facts", [member | rest]),
+    do: {:ok, [%{member | facts: %{"large" => :binary.copy("x", 8_193)}} | rest]}
+
+  defp project("topicless", [member | rest]), do: {:ok, [%{member | topic: nil} | rest]}
+  defp project(nil, members), do: {:ok, members}
+
+  @impl true
+  defdelegate parse_event_type(payload, context), to: MemberDelivery
+end
+
 defmodule AshHooks.Test.VerifiedSourceResources do
   @moduledoc false
 
@@ -263,6 +309,7 @@ defmodule AshHooks.Test.VerifiedSourceResources do
     CoveredFactMac,
     IndependentMac,
     MemberDelivery,
+    NestedMemberJws,
     RemoteKeyDomain,
     RemoteKeyReceiver,
     RemoteKeyResources,
@@ -316,6 +363,13 @@ defmodule AshHooks.Test.VerifiedSourceResources do
           end
         end
 
+        validations do
+          validate(absent(:external_event_type),
+            on: [:create],
+            where: [attribute_equals(:external_event_type, "unsupported_event")]
+          )
+        end
+
         inbound_delivery do
           scope_identity [:topic]
           retain_replay_identities :on
@@ -333,10 +387,11 @@ defmodule AshHooks.Test.VerifiedSourceResources do
       Map.get(options, :providers,
         mac: VerifiedMac,
         independent: IndependentMac,
-        member: MemberDelivery,
-        retained_member: TimestampFreeMembers,
         jws: VerifiedJws,
-        facts: CoveredFactMac
+        facts: CoveredFactMac,
+        member: MemberDelivery,
+        nested_member: NestedMemberJws,
+        retained_member: TimestampFreeMembers
       )
 
     compile_module(
@@ -415,7 +470,6 @@ defmodule AshHooks.Test.VerifiedSourceResources do
   defp webhooks(source, index, options) do
     keys = {VerifiedRoutingHost, :keys, [options.custodian]}
     resolver = {VerifiedRoutingHost, :resolve, [index]}
-    member_resolver = {MemberDelivery, :resolve, [index]}
     authority = {:installation, options.custodian, {:sender_hmac, :sha256}}
 
     quote do
@@ -433,32 +487,7 @@ defmodule AshHooks.Test.VerifiedSourceResources do
 
         outbound :receipt_notice
 
-        inbound :member do
-          provider MemberDelivery
-          source_record unquote(source)
-          source_alias :member
-          source_resolution {:verified, unquote(Macro.escape(member_resolver))}
-          verification_keys {:custody, unquote(Macro.escape(keys))}
-          custody_authority unquote(Macro.escape(authority))
-          source_binding :authenticated
-          event_context :verified_facts
-          delivery {:members, 3}
-          admission_timeout_ms 4_500
-          replay_protection {:signed_timestamp, 300, 10, 86_410}
-        end
-
-        inbound :retained_member do
-          provider TimestampFreeMembers
-          source_record unquote(source)
-          source_alias :retained_member
-          source_resolution {:verified, unquote(Macro.escape(member_resolver))}
-          verification_keys {:custody, unquote(Macro.escape(keys))}
-          custody_authority unquote(Macro.escape(authority))
-          source_binding :authenticated
-          event_context :verified_facts
-          delivery {:members, 3}
-          replay_protection :durable_identity
-        end
+        unquote(member_webhooks(source, index, keys, authority))
 
         inbound :mac do
           provider VerifiedMac
@@ -508,6 +537,64 @@ defmodule AshHooks.Test.VerifiedSourceResources do
           event_context :verified_facts
           replay_protection {:signed_timestamp, 30, 10, 40}
         end
+      end
+    end
+  end
+
+  defp member_webhooks(source, index, keys, authority) do
+    resolver = {MemberDelivery, :resolve, [index]}
+
+    # credo:disable-for-next-line Credo.Check.Refactor.LongQuoteBlocks
+    quote do
+      inbound :member do
+        provider MemberDelivery
+        source_record unquote(source)
+        source_alias :member
+        source_resolution {:verified, unquote(Macro.escape(resolver))}
+        verification_keys {:custody, unquote(Macro.escape(keys))}
+        custody_authority unquote(Macro.escape(authority))
+        source_binding :authenticated
+        event_context :verified_facts
+        delivery {:members, 3}
+        admission_timeout_ms 4_500
+        replay_protection {:signed_timestamp, 300, 10, 86_410}
+      end
+
+      inbound :short_member do
+        provider MemberDelivery
+        source_record unquote(source)
+        source_alias :member
+        source_resolution {:verified, unquote(Macro.escape(resolver))}
+        verification_keys {:custody, unquote(Macro.escape(keys))}
+        custody_authority unquote(Macro.escape(authority))
+        source_binding :authenticated
+        event_context :verified_facts
+        delivery {:members, 3}
+        replay_protection {:signed_timestamp, 2, 10, 86_410}
+      end
+
+      inbound :nested_member do
+        provider NestedMemberJws
+        source_record unquote(source)
+        source_alias :nested_member
+        source_resolution {:verified, unquote(Macro.escape(resolver))}
+        verification_keys {:remote, :publisher}
+        event_context :verified_facts
+        delivery {:members, 3}
+        replay_protection {:signed_timestamp, 30, 10, 40}
+      end
+
+      inbound :retained_member do
+        provider TimestampFreeMembers
+        source_record unquote(source)
+        source_alias :retained_member
+        source_resolution {:verified, unquote(Macro.escape(resolver))}
+        verification_keys {:custody, unquote(Macro.escape(keys))}
+        custody_authority unquote(Macro.escape(authority))
+        source_binding :authenticated
+        event_context :verified_facts
+        delivery {:members, 3}
+        replay_protection :durable_identity
       end
     end
   end
@@ -673,14 +760,16 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
         source = Module.concat(__MODULE__, Source)
         index = Module.concat(__MODULE__, Index)
 
-        VerifiedSourceResources.compile(ledger, source, index, %{
+        fixture_options = %{
           layer: @layer,
           repo: unquote(selected_repo),
           table: @table,
           custodian: @custodian,
           origin: receiver.origin,
           ledger_attributes: quote(do: uuid_v7_primary_key(:id))
-        })
+        }
+
+        VerifiedSourceResources.compile(ledger, source, index, fixture_options)
 
         create_tables(@table, true)
 
@@ -706,7 +795,14 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
             @kind
           )
 
-        %{receiver: receiver, ledger: ledger, source: source, index: index, material: material}
+        %{
+          receiver: receiver,
+          ledger: ledger,
+          source: source,
+          index: index,
+          material: material,
+          fixture_options: fixture_options
+        }
       end
 
       setup ctx do
@@ -1077,6 +1173,8 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
       end
 
       unquote(member_cases())
+      unquote(member_store_cases())
+      unquote(member_projection_cases())
       unquote(member_plug_cases())
       unquote(member_helpers())
       unquote(member_request_helpers())
@@ -1163,7 +1261,7 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
       defp route(name, tenant, topic) do
         %RouteBinding{
           declaration: name,
-          authority: if(name == :jws, do: "publisher", else: "custody"),
+          authority: if(name in [:jws, :nested_member], do: "publisher", else: "custody"),
           tenant: tenant,
           scope: if(topic, do: %{topic: topic}, else: %{}),
           topic: topic
@@ -1422,6 +1520,8 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
                 Jason.encode!([input, Map.put(input, "appId", 72)]),
                 Jason.encode!([input, Map.put(input, "portalId", 10.0)]),
                 ~s([{"extra":1,"extra":2,) <> binary_part(good, 1, byte_size(good) - 1) <> "]",
+                ~s([{"extra":9223372036854775808,) <>
+                  binary_part(good, 1, byte_size(good) - 1) <> "]",
                 "[{\"extra\":9007199254740993.0," <>
                   binary_part(good, 1, byte_size(good) - 1) <> "]",
                 Jason.encode!(List.duplicate(input, 4)),
@@ -1611,6 +1711,186 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
     end
   end
 
+  defp member_store_cases do
+    # credo:disable-for-next-line Credo.Check.Refactor.LongQuoteBlocks
+    quote do
+      alias AshHooks.Ingress.BatchResult
+      alias AshHooks.Provider.Scheme
+      alias AshHooks.Test.MemberDelivery, as: Members
+
+      describe "member source and receipt store errors" do
+        setup do
+          Process.register(self(), Members)
+          :ok
+        end
+
+        test "admits and deduplicates with a writable receipt ID", ctx do
+          ctx = writable_member_fixture(ctx)
+          enroll_batch(ctx)
+
+          assert AshHooks.Info.writable_id?(ctx.ledger)
+          assert Ash.Resource.Info.primary_key(ctx.ledger) == [:id]
+          assert {:ok, %BatchResult{admitted: 1, duplicates: 0}} = batch(ctx, [member(10)])
+          assert [%{id: id, status: :received}] = receipts(ctx, 1)
+
+          retry = Map.put(member(10), "attemptNumber", 5)
+          assert {:ok, %BatchResult{admitted: 0, duplicates: 1}} = batch(ctx, [retry])
+          assert [%{id: ^id, status: :received}] = receipts(ctx, 1)
+        end
+
+        test "rolls back rejected member writes with generated and writable receipt IDs", ctx do
+          writable = writable_member_fixture(ctx)
+          enroll_batch(ctx)
+          accepted = member(10)
+          rejected = Map.put(accepted, "propertyName", "unsupported_event")
+
+          assert {:ok, first_digest} =
+                   Scheme.payload_identity(Map.delete(accepted, "attemptNumber"))
+
+          assert {:ok, last_digest} =
+                   Scheme.payload_identity(Map.delete(rejected, "attemptNumber"))
+
+          assert first_digest < last_digest
+
+          for fixture <- [ctx, writable] do
+            assert {:ok, %BatchResult{admitted: 0, retryable: 2, reason: :dependency_unavailable}} =
+                     batch(fixture, [accepted, rejected])
+
+            assert receipts(fixture, 1) == []
+          end
+        end
+
+        test "preserves a committed group when the next classifier raises", ctx do
+          enroll_batch(ctx)
+          failure = Map.put(member(20), "propertyName", "classification_failure")
+
+          assert {:ok, %BatchResult{admitted: 1, retryable: 1, reason: :dependency_unavailable}} =
+                   batch(ctx, [failure, member(10)])
+
+          assert [%{status: :received}] = receipts(ctx, 1)
+          assert receipts(ctx, 2) == []
+        end
+
+        test "refuses to start member work inside a host transaction", ctx do
+          enroll_batch(ctx)
+
+          assert {:error, %KeyUnavailable{}} =
+                   Phase.run(ctx.ledger, 1, fn _query -> batch(ctx, [member(10)]) end)
+
+          refute_received {:batch_lookup, _}
+          assert receipts(ctx, 1) == []
+        end
+
+        test "preserves a dependency failure followed by a missing enrollment", ctx do
+          enroll_batch(ctx)
+          row = enroll(ctx, :member, 3, "30", Members.topic())
+          assert {:ok, _} = InboundSource.pause(row, tenant: 3)
+
+          assert {:ok,
+                  %BatchResult{
+                    admitted: 1,
+                    refused: 1,
+                    retryable: 1,
+                    reason: :dependency_unavailable
+                  }} =
+                   batch(ctx, [member(10), member(30), member(40)])
+        end
+
+        test "refuses an index entry whose guarded source has disappeared", ctx do
+          enroll_batch(ctx)
+          @owner_repo.query!("DELETE FROM #{@table}_source")
+
+          assert {:ok, %BatchResult{refused: 1, reason: :unknown_source}} =
+                   batch(ctx, [member(10)])
+
+          assert receipts(ctx, 1) == []
+        end
+
+        test "keeps a non-unique result from the enrollment index retryable", ctx do
+          enroll_batch(ctx)
+          enroll(ctx, :member, 2, "10", "contact.creation")
+
+          assert {:ok, %BatchResult{retryable: 1, reason: :dependency_unavailable}} =
+                   batch(ctx, [member(10)])
+
+          assert receipts(ctx, 1) == []
+        end
+
+        test "keeps a receipt identity read failure retryable", ctx do
+          enroll_batch(ctx)
+          @owner_repo.query!("ALTER TABLE #{@table}_ledger RENAME TO #{@table}_ledger_offline")
+
+          try do
+            assert {:ok, %BatchResult{retryable: 1, reason: :dependency_unavailable}} =
+                     batch(ctx, [member(10)])
+          after
+            @owner_repo.query!("ALTER TABLE #{@table}_ledger_offline RENAME TO #{@table}_ledger")
+          end
+
+          assert receipts(ctx, 1) == []
+        end
+      end
+    end
+  end
+
+  defp member_projection_cases do
+    # credo:disable-for-next-line Credo.Check.Refactor.LongQuoteBlocks
+    quote do
+      alias AshHooks.Ingress.BatchResult
+      alias AshHooks.Test.MemberDelivery, as: Members
+
+      describe "signed member projection boundary" do
+        setup do
+          Process.register(self(), Members)
+          :ok
+        end
+
+        test "retains a binding refusal when a later subject is missing", ctx do
+          enroll(ctx, :member, 1, "10", "contact.merge")
+          refused = Map.put(member(10), "subscriptionType", "contact.merge")
+
+          assert {:ok, %BatchResult{refused: 2, reason: :malformed_payload}} =
+                   batch(ctx, [refused, member(40)])
+
+          assert receipts(ctx, 1) == []
+        end
+
+        test "rejects incomplete or invalid projections from a verified nested envelope", ctx do
+          enroll(ctx, :nested_member, 1, "10", Members.topic())
+          {jwk, signing} = Receiver.key("current")
+          delivery = Task.async(fn -> nested_member(ctx, signing, nil, [member(10)]) end)
+          reply_to_key_request(jwk)
+          assert {:ok, %BatchResult{admitted: 1}} = Task.await(delivery)
+          assert_received {:batch_lookup, "10"}
+
+          for scenario <- ~w(raised thrown incomplete duplicate wrong_kind oversized_facts) do
+            assert {:error, %MalformedPayload{}} =
+                     nested_member(ctx, signing, scenario, [member(10), member(20)])
+          end
+
+          refute_received {:batch_lookup, _}
+
+          assert {:ok, %BatchResult{refused: 1, reason: :unknown_source}} =
+                   nested_member(ctx, signing, "topicless", [member(10)])
+
+          assert [%{status: :received}] = receipts(ctx, 1)
+        end
+      end
+
+      defp nested_member(ctx, signing, scenario, members) do
+        signed =
+          token(
+            signing,
+            Map.merge(claims(), %{"events" => members, "projection_case" => scenario})
+          )
+
+        Ingress.ingest_batch(ctx.ledger, :nested_member, signed, %{
+          route_binding: route(:nested_member, nil, nil)
+        })
+      end
+    end
+  end
+
   defp member_plug_cases do
     # credo:disable-for-next-line Credo.Check.Refactor.LongQuoteBlocks
     quote do
@@ -1678,6 +1958,64 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
           assert post_batch(ctx, Jason.encode!(List.duplicate(member(10), 4))).status == 400
           assert post_batch(ctx, :binary.copy(" ", 1_048_577)).status == 413
         end
+
+        @tag skip: System.get_env("ASH_HOOKS_NO_OPTIONAL") == "1"
+        test "Plug reports a timestamp that expires between committed source groups", ctx do
+          enroll(ctx, :short_member, 1, "10", Members.topic(), :member)
+          enroll(ctx, :short_member, 2, "20", Members.topic(), :member)
+          raw = Jason.encode!([member(20), member(10)])
+          attach_batch_checkpoint(:wait)
+          timestamp = System.system_time(:millisecond)
+
+          http =
+            Task.async(fn -> post_batch(ctx, raw, source: :short_member, time: timestamp) end)
+
+          assert_receive {:batch_checkpoint, worker}, 4_000
+          Process.sleep(max(0, timestamp + 2_100 - System.system_time(:millisecond)))
+          send(worker, :continue_batch)
+
+          response = Task.await(http)
+          assert response.status == 400
+          assert Plug.Conn.get_resp_header(response, "webhook-error-code") == ["stale_timestamp"]
+          assert [%{status: :received}] = receipts(ctx, 1)
+          assert receipts(ctx, 2) == []
+        end
+
+        @tag skip: System.get_env("ASH_HOOKS_NO_OPTIONAL") == "1"
+        test "Plug refuses a member method outside the route allowlist", ctx do
+          response = post_batch(ctx, Jason.encode!([member(10)]), method: "GET")
+          assert response.status == 405
+          assert Plug.Conn.get_resp_header(response, "allow") == ["POST"]
+          refute_received {:batch_lookup, _}
+        end
+
+        @tag skip: System.get_env("ASH_HOOKS_NO_OPTIONAL") == "1"
+        test "Plug returns a dependency refusal when admission time expires before body read",
+             ctx do
+          response = post_batch(ctx, Jason.encode!([member(10)]), resolver: :slow_plug_route)
+          assert response.status == 503
+
+          assert Plug.Conn.get_resp_header(response, "webhook-error-code") == [
+                   "dependency_unavailable"
+                 ]
+
+          assert Plug.Conn.get_resp_header(response, "retry-after") == ["60"]
+          refute_received {:batch_lookup, _}
+        end
+
+        @tag skip: System.get_env("ASH_HOOKS_NO_OPTIONAL") == "1"
+        test "Plug applies the remote profile body bound on a nested member route", ctx do
+          enroll(ctx, :nested_member, 1, "10", Members.topic())
+          {jwk, signing} = Receiver.key("current")
+          signed = token(signing, Map.put(claims(), "events", [member(10)]))
+          opts = [source: :nested_member, headers: []]
+          http = Task.async(fn -> post_batch(ctx, signed, opts) end)
+          reply_to_key_request(jwk)
+
+          assert Task.await(http).status == 200
+          assert post_batch(ctx, :binary.copy(" ", 1_048_577), opts).status == 413
+          assert [%{status: :received}] = receipts(ctx, 1)
+        end
       end
     end
   end
@@ -1686,6 +2024,17 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
     # credo:disable-for-next-line Credo.Check.Refactor.LongQuoteBlocks
     quote do
       alias AshHooks.Test.MemberDelivery, as: Members
+
+      defp writable_member_fixture(ctx) do
+        ledger = Module.concat(__MODULE__, WritableLedger)
+        source = Module.concat(__MODULE__, WritableSource)
+        index = Module.concat(__MODULE__, WritableIndex)
+        on_exit(fn -> Enum.each([ledger, source, index], &RemoteKeyResources.drop/1) end)
+
+        options = Map.delete(ctx.fixture_options, :ledger_attributes)
+        VerifiedSourceResources.compile(ledger, source, index, options)
+        %{ctx | ledger: ledger, source: source, index: index}
+      end
 
       defp attach_batch_checkpoint(mode) do
         id = {self(), mode}
@@ -1754,24 +2103,25 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
         }
       end
 
-      defp post_batch(ctx, raw) do
-        request = batch_request(ctx, raw)
+      defp post_batch(ctx, raw, opts \\ []) do
+        source = opts[:source] || :member
+        request = batch_request(ctx, raw, opts[:time] || System.system_time(:millisecond))
+        binding = %{source: source, route_binding: route(source, nil, nil)}
 
         options =
           AshHooks.Plug.init(
             resource: ctx.ledger,
             request_uri: "https://hooks.example.test",
-            resolve:
-              {VerifiedRoutingHost, :plug_route,
-               [%{source: :member, route_binding: request.route_binding}]}
+            resolve: {VerifiedRoutingHost, opts[:resolver] || :plug_route, [binding]}
           )
 
         conn =
-          Plug.Test.conn("POST", Members.uri(), raw)
+          Plug.Test.conn(opts[:method] || "POST", Members.uri(), raw)
           |> Plug.Conn.put_resp_header("request-id", "req_batch")
 
         conn =
-          Enum.reduce(request.headers, conn, fn {name, value}, conn ->
+          Enum.reduce(Keyword.get(opts, :headers, request.headers), conn, fn {name, value},
+                                                                             conn ->
             Plug.Conn.put_req_header(conn, name, value)
           end)
 
@@ -1898,15 +2248,28 @@ defmodule AshHooks.VerifiedSourceDslTest do
   use ExUnit.Case, async: false
 
   alias AshHooks.Info
-  alias AshHooks.Test.{Custodian, Dsl, RegistryOtherRepo, RegistryRepo}
-  alias AshHooks.Test.RemoteKeyResources
-  alias AshHooks.Test.{VerifiedMac, VerifiedRoutingHost, VerifiedSourceResources}
+
+  alias AshHooks.Test.{
+    Custodian,
+    Dsl,
+    MemberDelivery,
+    RegistryOtherRepo,
+    RegistryRepo,
+    RemoteKeyResources,
+    VerifiedMac,
+    VerifiedRoutingHost,
+    VerifiedSourceResources
+  }
+
   alias Spark.Error.DslError
 
   defmodule LegacyCoverage do
     use AshHooks.Provider, verify: [algorithm: :hmac_sha256, signature: {:header, "x-signature"}]
     @impl true
     def verification_coverage, do: :body_only_mac
+
+    @impl true
+    defdelegate verified_members(payload, facts, route), to: MemberDelivery
   end
 
   defmodule MethodCoverage do
@@ -1994,6 +2357,36 @@ defmodule AshHooks.VerifiedSourceDslTest do
              []
 
     assert %{verification_keys: @remote} = Info.inbound(ledger, :verified)
+  end
+
+  test "member delivery rejects a provider with non-member coverage" do
+    {ledger, source} = compile_pair(@base, providers: [mac: LegacyCoverage])
+    options = [provider: LegacyCoverage, delivery: {:members, 3}, event_context: :verified_facts]
+
+    assert_refusal(
+      ledger,
+      @base,
+      declaration(source, options),
+      "member delivery requires covered members"
+    )
+  end
+
+  test "signed member retention covers the declared retry horizon and clock allowance" do
+    {ledger, source} = compile_pair(@base, providers: [mac: MemberDelivery])
+
+    options = [
+      provider: MemberDelivery,
+      delivery: {:members, 3},
+      event_context: :verified_facts,
+      replay: {:signed_timestamp, 300, 10, 86_409}
+    ]
+
+    assert_refusal(
+      ledger,
+      @base,
+      declaration(source, options),
+      "member receipt retention must cover the provider retry horizon plus the clock allowance"
+    )
   end
 
   test "tenant custody requires an attribute-tenant ledger at compile time" do
@@ -2099,6 +2492,8 @@ defmodule AshHooks.VerifiedSourceDslTest do
           source_resolution unquote(Macro.escape(resolution))
           verification_keys unquote(Macro.escape(keys))
           source_binding :authenticated
+          delivery unquote(Macro.escape(Keyword.get(opts, :delivery, :single)))
+          event_context unquote(Keyword.get(opts, :event_context, :legacy))
           replay_protection unquote(Macro.escape(Keyword.get(opts, :replay, :durable_identity)))
 
           unquote(

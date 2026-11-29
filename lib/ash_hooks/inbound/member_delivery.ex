@@ -48,8 +48,6 @@ defmodule AshHooks.Inbound.MemberDelivery do
 
       send(reply, {reply, :result, result})
     end
-  rescue
-    _error -> :ok
   catch
     _, _ -> :ok
   end
@@ -78,20 +76,18 @@ defmodule AshHooks.Inbound.MemberDelivery do
         last
     after
       remaining(deadline) ->
-        Process.unalias(reply)
-        Process.exit(pid, :kill)
-        Process.demonitor(monitor, [:flush])
-        flush_progress(reply, last)
+        expire(reply, pid, monitor, deadline, last)
     end
   end
 
-  defp flush_progress(reply, last) do
-    receive do
-      {^reply, :progress, result} -> flush_progress(reply, result)
-      {^reply, :result, result} -> result
-    after
-      0 -> last
-    end
+  defp expire(_reply, nil, _monitor, _deadline, last), do: last
+
+  defp expire(reply, pid, monitor, deadline, last) do
+    Process.unalias(reply)
+    Process.exit(pid, :kill)
+    Process.demonitor(monitor, [:flush])
+    # Consume replies already queued before alias invalidation.
+    await(reply, nil, monitor, deadline, last)
   end
 
   def input(inbound, decoded) do
@@ -115,10 +111,8 @@ defmodule AshHooks.Inbound.MemberDelivery do
     else
       _ -> malformed()
     end
-  rescue
-    _error -> malformed()
   catch
-    :throw, _reason -> malformed()
+    kind, _reason when kind in [:error, :throw] -> malformed()
   end
 
   defp array(input, nil) when is_list(input), do: {:ok, input}
