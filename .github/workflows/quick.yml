@@ -18,7 +18,7 @@ defaults:
 jobs:
   toolchain:
     runs-on: ubuntu-24.04
-    timeout-minutes: 1 # twice the estimated 30s for checkout and reading the pins
+    timeout-minutes: 5 # the five-minute floor for a job estimated under 2.5 minutes; measure on its first green run
     outputs:
       elixir: ${{ steps.toolchain.outputs.elixir }}
       otp: ${{ steps.toolchain.outputs.otp }}
