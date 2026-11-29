@@ -63,6 +63,10 @@ defmodule AshHooks.Provider do
   @type parse_error :: :unknown_event_type | :malformed_payload
   @type json_decoder :: (binary() -> {:ok, map() | list()} | {:error, term()})
   @type http_response :: {pos_integer(), [{String.t(), String.t()}], iodata()}
+  @type coverage ::
+          {:body | :facts, kind :: atom(), subject_field :: String.t(),
+           topic_field :: String.t() | nil}
+          | {:independent, kind :: atom()}
   @type ingest_outcome :: {:ok, :created | :duplicate, struct()} | {:error, term()}
   @type handshake_request :: %{
           method: String.t(),
