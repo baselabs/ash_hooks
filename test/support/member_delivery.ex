@@ -14,6 +14,8 @@ defmodule AshHooks.Test.MemberDelivery do
   def uri, do: @uri
   def topic, do: @topic
   def signature_header, do: @signature
+
+  @impl true
   def timestamp_header, do: @sent_at
 
   @impl true

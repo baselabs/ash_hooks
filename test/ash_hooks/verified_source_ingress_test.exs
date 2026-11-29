@@ -1730,7 +1730,9 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
           AshHooks.Plug.init(
             resource: ctx.ledger,
             request_uri: "https://hooks.example.test",
-            resolve: {VerifiedRoutingHost, :plug_route, [request.route_binding]}
+            resolve:
+              {VerifiedRoutingHost, :plug_route,
+               [%{source: :member, route_binding: request.route_binding}]}
           )
 
         conn =

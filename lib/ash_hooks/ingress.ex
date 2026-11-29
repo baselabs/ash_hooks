@@ -582,25 +582,70 @@ defmodule AshHooks.Ingress do
     end)
   end
 
+  # The no-touch unique upsert returns the surviving row on conflict, so the
+  # outcome comes from the same evidence as single deliveries: a supplied ID
+  # compared with the survivor, or an identity read under the group's held
+  # enrollment guard.
   defp insert_member(request, ref, member) do
     with :ok <- VerificationKeys.remaining(request.deadline) do
-      options = [
-        action: member_action(request.inbound.replay_protection),
-        actor: request.context[:actor],
-        authorize?: true,
-        tenant: ref.tenant,
-        context: Phase.context(request.resource),
-        return_skipped_upsert?: true,
-        touch_update_defaults?: false,
-        timeout: MemberDelivery.remaining(request.deadline)
-      ]
+      input = member_input(request.inbound, ref, member)
 
-      case Ash.create(request.resource, member_input(request.inbound, ref, member), options) do
-        {:ok, %{__metadata__: %{upsert_skipped: true}}} -> {:ok, :duplicates}
-        {:ok, _row} -> {:ok, :admitted}
-        {:error, _} = error -> error
+      if AshHooks.Info.writable_id?(request.resource) and
+           Ash.Resource.Info.primary_key(request.resource) == [:id] do
+        create_member_with_id(request, ref, input)
+      else
+        create_member_after_read(request, ref, input)
       end
     end
+  end
+
+  defp create_member_with_id(request, ref, input) do
+    id = Ash.UUID.generate()
+
+    case create_member(request, ref, Map.put(input, :id, id)) do
+      {:ok, %{id: ^id}} -> {:ok, :admitted}
+      {:ok, _survivor} -> {:ok, :duplicates}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp create_member_after_read(request, ref, input) do
+    case read_member(request, ref, input) do
+      {:ok, nil} -> member_created(create_member(request, ref, input))
+      {:ok, _row} -> {:ok, :duplicates}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp member_created({:ok, _row}), do: {:ok, :admitted}
+  defp member_created({:error, _} = error), do: error
+
+  defp read_member(request, ref, input) do
+    request.resource
+    |> Ash.Query.do_filter(
+      [provider: input.provider, external_event_id: input.external_event_id] ++
+        Map.to_list(ref.scope)
+    )
+    |> Ash.read_one(member_access(request, ref))
+  end
+
+  defp create_member(request, ref, input) do
+    options = [
+      action: member_action(request.inbound.replay_protection),
+      touch_update_defaults?: false
+    ]
+
+    Ash.create(request.resource, input, options ++ member_access(request, ref))
+  end
+
+  defp member_access(request, ref) do
+    [
+      actor: request.context[:actor],
+      authorize?: true,
+      tenant: ref.tenant,
+      context: Phase.context(request.resource),
+      timeout: MemberDelivery.remaining(request.deadline)
+    ]
   end
 
   defp member_action(:durable_identity), do: :ingest_protected_member
