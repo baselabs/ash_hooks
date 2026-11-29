@@ -43,7 +43,6 @@ jobs:
     timeout-minutes: 20
     env:
       MIX_ENV: test
-      ASH_HOOKS_HTTPBUN: "0"
       ASH_HOOKS_TEST_PG_HOST: 127.0.0.1
       ASH_HOOKS_TEST_PG_PORT: "5432"
       # Disposable fixture values, as in ci.yml's postgres job.

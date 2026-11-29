@@ -88,7 +88,7 @@ jobs:
   test:
     needs: toolchain
     runs-on: ubuntu-24.04
-    timeout-minutes: 12 # Separate build and offline test steps. Cold baseline: 334s on run 44211163274.
+    timeout-minutes: 12 # twice the slowest cold green, 334s on run 44211163274
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.toolchain.outputs.test_matrix) }}
@@ -155,7 +155,7 @@ jobs:
     name: postgres (${{ matrix.lane }})
     needs: toolchain
     runs-on: ubuntu-24.04
-    timeout-minutes: 62 # Full qualification, including local TLS and the exact Ash floor. Baseline: 1841s on run 44211072814.
+    timeout-minutes: 62 # twice the slowest green, 1841s on run 44211072814
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.toolchain.outputs.postgres_matrix) }}
@@ -308,7 +308,7 @@ jobs:
   livebook:
     needs: [toolchain, package]
     runs-on: ubuntu-24.04
-    timeout-minutes: 9 # Includes building the notebook SQLite NIF. Baseline: 259s on run 43689655434.
+    timeout-minutes: 9 # twice the slowest green, 259s on run 43689655434; the notebook now builds its SQLite NIF, measure on its first green run
     services:
       receiver:
         image: ghcr.io/tarampampam/webhook-tester:2.3.0@sha256:85818267b450d3d386cad6510c561e09b974183ed2832c373bc83b125fc1b221
