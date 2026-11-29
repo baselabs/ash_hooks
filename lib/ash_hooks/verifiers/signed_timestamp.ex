@@ -85,7 +85,21 @@ defmodule AshHooks.Verifiers.SignedTimestamp do
         "signed timestamp retention must cover age plus future skew plus the clock allowance (#{allowance}s)"
 
       true ->
-        nil
+        retry_horizon_refusal(provider, inbound, allowance, retention)
     end
   end
+
+  defp retry_horizon_refusal(provider, %{delivery: {:members, _}}, allowance, retention) do
+    if function_exported?(provider, :member_retry_horizon, 0) do
+      case provider.member_retry_horizon() do
+        seconds when is_integer(seconds) and seconds >= 0 and seconds + allowance <= retention ->
+          nil
+
+        _ ->
+          "member receipt retention must cover the provider retry horizon plus the clock allowance"
+      end
+    end
+  end
+
+  defp retry_horizon_refusal(_provider, _inbound, _allowance, _retention), do: nil
 end

@@ -43,5 +43,21 @@ A verification-first route selects its own enrolled JWKS profile or custody
 authority before verification. It resolves the authenticated subject after
 verification and freshness. The final source cannot select the signing key
 or its network location. The tenant source's guarded revision participates
-in the receipt transaction. A mixed-member envelope needs its own bounded
-admission contract.
+in the receipt transaction.
+
+## Verified member boundary
+
+A declaration opts into member delivery with a hard member count and
+admission deadline. Ingress authenticates the envelope before it validates
+the complete projection and resolves enrolled subjects. Each canonical
+source group gets a separate revision-guarded transaction. Only its member
+payloads and facts reach that tenant's ledger. The first receipt governs
+redrive, with no further key lookup or source resolution.
+
+A provider-owned delivery plan could coordinate every protocol-specific
+decision in one callback. The pure projection keeps source binding,
+deadlines, transactional admission and fenced recovery inside the package.
+A single envelope transaction would couple the availability of unrelated
+tenants and would require storing or holding tenant data together. Separate
+source transactions provide bounded partial admission and allow a sender
+retry to converge on the committed member identities.

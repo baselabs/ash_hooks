@@ -5,7 +5,11 @@ defmodule AshHooks.VerificationKeys.StrictJson do
   @number_limit 128
   @depth_limit 32
 
-  def decode(bytes) do
+  def decode(bytes), do: decode(bytes, &integer/1, &float/1)
+
+  def decode_members(bytes), do: decode(bytes, &member_integer/1, &member_float/1)
+
+  defp decode(bytes, integer, float) do
     decoders = %{
       array_start: &start(&1, []),
       array_push: fn value, {depth, values} -> {depth, [value | values]} end,
@@ -14,8 +18,8 @@ defmodule AshHooks.VerificationKeys.StrictJson do
       object_push: &put_member/3,
       object_finish: fn {_depth, values}, outer -> {values, outer} end,
       string: &bounded(&1, @scalar_limit),
-      integer: &(&1 |> bounded(@number_limit) |> :erlang.binary_to_integer()),
-      float: &(&1 |> bounded(@number_limit) |> :erlang.binary_to_float()),
+      integer: integer,
+      float: float,
       null: nil
     }
 
@@ -28,6 +32,28 @@ defmodule AshHooks.VerificationKeys.StrictJson do
     _ -> {:error, :malformed_payload}
   catch
     :malformed_payload -> {:error, :malformed_payload}
+  end
+
+  defp integer(raw), do: raw |> bounded(@number_limit) |> :erlang.binary_to_integer()
+  defp float(raw), do: raw |> bounded(@number_limit) |> :erlang.binary_to_float()
+
+  defp member_integer(raw) do
+    value = integer(raw)
+
+    if value in -9_223_372_036_854_775_808..9_223_372_036_854_775_807,
+      do: value,
+      else: throw(:malformed_payload)
+  end
+
+  defp member_float(raw) do
+    with {value, ""} <- Float.parse(bounded(raw, @number_limit)),
+         {:ok, original} <- Ash.Type.Decimal.cast_input(raw, []),
+         {:ok, rounded} <- Ash.Type.Decimal.cast_input(value, []),
+         true <- Ash.Type.Decimal.equal?(original, rounded) do
+      value
+    else
+      _ -> throw(:malformed_payload)
+    end
   end
 
   defp only_json_space?(<<byte, rest::binary>>) when byte in [9, 10, 13, 32],

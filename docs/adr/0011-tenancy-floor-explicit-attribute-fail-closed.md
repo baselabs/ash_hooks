@@ -72,3 +72,11 @@ the request and check signed freshness before calling the host's authorized
 subject index. The index contains enrollment metadata. A prebound tenant or
 scope still constrains the result. Every source read and receipt write
 requires the resolved Ash tenant.
+
+## Verified member entry
+
+An opted-in signed envelope can enter before tenant discovery. The host
+resolves each verified subject in an authorized index and supplies a
+canonical enrollment ref. The package intersects the trusted route with
+each enrolled tenant and scope, then validates explicit Ash tenancy before
+reading scoped data. A tenant-bound route permits only its tenant's members.

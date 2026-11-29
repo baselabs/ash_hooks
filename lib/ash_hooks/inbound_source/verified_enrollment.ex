@@ -8,6 +8,7 @@ defmodule AshHooks.InboundSource.VerifiedEnrollment do
   alias AshHooks.Errors.Invalid.{StaleTimestamp, UnknownSource}
   alias AshHooks.Errors.Unknown.{KeyUnavailable, ReplayStoreUnavailable}
   alias AshHooks.InboundSource.Transformers.AddSourceFields
+  alias AshHooks.Ingress.BatchResult
   alias AshHooks.KeyRegistry.Storage
   alias AshHooks.{Phase, PrimaryKey}
 
@@ -82,6 +83,22 @@ defmodule AshHooks.InboundSource.VerifiedEnrollment do
   end
 
   def read(ledger, inbound, ref, evidence, actor) do
+    read_snapshot(
+      ledger,
+      inbound,
+      ref,
+      evidence.subject,
+      %{verified_topic: evidence.topic},
+      actor,
+      []
+    )
+  end
+
+  def read_member(ledger, inbound, ref, subject, actor, timeout) do
+    read_snapshot(ledger, inbound, ref, subject, %{}, actor, timeout: timeout)
+  end
+
+  defp read_snapshot(ledger, inbound, ref, subject, extra_filter, actor, opts) do
     source = inbound.source_record
     source_attr = Storage.option(source, :source_attribute, :source)
 
@@ -91,16 +108,16 @@ defmodule AshHooks.InboundSource.VerifiedEnrollment do
         :provider => ref.provider_alias,
         :verified_enrollment_id => ref.id,
         :verified_authority => ref.authority,
-        :verified_subject_kind => evidence.subject.kind,
-        :verified_subject_id => evidence.subject.id,
-        :verified_topic => evidence.topic
+        :verified_subject_kind => subject.kind,
+        :verified_subject_id => subject.id
       })
+      |> Map.merge(extra_filter)
 
-    on_source_repo(ledger, source, ref.tenant, fn ->
+    on_source_repo(ledger, source, ref.tenant, opts, fn ->
       source
       |> query(ref.tenant, actor)
       |> Ash.Query.do_filter(filter)
-      |> Ash.read_one(access(ref.tenant, actor))
+      |> Ash.read_one(access(ref.tenant, actor) ++ opts)
     end)
     |> check_snapshot(ref.revision)
   end
@@ -113,24 +130,36 @@ defmodule AshHooks.InboundSource.VerifiedEnrollment do
   defp check_snapshot(_result, _revision), do: unavailable()
 
   def persist(ledger, %source{} = row, tenant, actor, operation) do
-    on_source_repo(ledger, source, tenant, fn -> guarded(row, tenant, actor, operation) end)
+    on_source_repo(ledger, source, tenant, [], fn ->
+      guarded(row, tenant, actor, [], operation)
+    end)
     |> admission_result()
   end
 
-  defp on_source_repo(ledger, source, tenant, operation) do
+  def persist_members(ledger, %source{} = row, tenant, actor, timeout, operation) do
+    opts = [timeout: timeout]
+
+    on_source_repo(ledger, source, tenant, opts, fn ->
+      guarded(row, tenant, actor, opts, operation)
+    end)
+    |> admission_result()
+  end
+
+  defp on_source_repo(ledger, source, tenant, opts, operation) do
     if Storage.same_repo?(ledger, source),
-      do: Phase.run([ledger, source], tenant, operation),
+      do: Phase.run([ledger, source], tenant, operation, opts),
       else: unavailable()
   rescue
     _error in [Ash.Error.Unknown, DBConnection.ConnectionError, Exqlite.Error, Postgrex.Error] ->
       unavailable()
   end
 
-  defp guarded(row, tenant, actor, operation) do
-    with :ok <- guard(row, tenant, actor), do: operation.()
+  defp guarded(row, tenant, actor, opts, operation) do
+    with :ok <- guard(row, tenant, actor, opts), do: operation.()
   end
 
   defp admission_result({:ok, _created?, _receipt} = result), do: result
+  defp admission_result({:ok, %BatchResult{}} = result), do: result
 
   # The guard refuses with KeyUnavailable itself. Any other failure comes from
   # the receipt store, including a read that rolled back the transaction.
@@ -141,7 +170,7 @@ defmodule AshHooks.InboundSource.VerifiedEnrollment do
 
   defp admission_result({:error, _reason}), do: {:error, ReplayStoreUnavailable.exception([])}
 
-  defp guard(%source{} = row, tenant, actor) do
+  defp guard(%source{} = row, tenant, actor, opts) do
     source_attr = Storage.option(source, :source_attribute, :source)
     scope = Enum.map(Storage.option(source, :scope, []), &elem(&1, 0))
 
@@ -162,7 +191,7 @@ defmodule AshHooks.InboundSource.VerifiedEnrollment do
             return_records?: true,
             return_errors?: true,
             rollback_on_error?: false
-          ]
+          ] ++ opts
       )
 
     case result do

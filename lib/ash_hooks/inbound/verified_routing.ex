@@ -24,6 +24,21 @@ defmodule AshHooks.Inbound.VerifiedRouting do
     end
   end
 
+  def member_coverage(provider) do
+    case coverage(provider) do
+      {:members, kind} ->
+        if kind?(kind) and covered_origin?(provider, :body), do: {kind, nil}
+
+      {:members, kind, field} ->
+        if kind?(kind) and RemoteKeyProfile.identifier?(field, 128) and
+             covered_origin?(provider, :body),
+           do: {kind, field}
+
+      _ ->
+        nil
+    end
+  end
+
   defp projection_fields?(subject, topic) do
     RemoteKeyProfile.identifier?(subject, 128) and
       (is_nil(topic) or (topic != subject and RemoteKeyProfile.identifier?(topic, 128)))
@@ -92,9 +107,13 @@ defmodule AshHooks.Inbound.VerifiedRouting do
   defp subject?(%VerifiedSubject{id: id}), do: RemoteKeyProfile.identifier?(id, 256)
 
   def resolve(inbound, evidence, route) do
+    resolve_subject(inbound, evidence.subject, %{route | topic: evidence.topic})
+  end
+
+  def resolve_subject(inbound, subject, route) do
     {:verified, {module, function, args}} = inbound.source_resolution
 
-    case apply(module, function, [evidence.subject, %{route | topic: evidence.topic} | args]) do
+    case apply(module, function, [subject, route | args]) do
       {:ok, %EnrollmentRef{} = ref} -> validate_ref(ref, inbound, route)
       {:error, reason} when reason in [:not_found, :invalid] -> {:error, :unknown_source}
       _ -> {:error, :key_unavailable}

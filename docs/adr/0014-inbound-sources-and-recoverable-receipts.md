@@ -72,3 +72,11 @@ unpause and renewal advance the source revision. Ingress checks the
 enrollment and commits the receipt under a revision-conditioned write.
 Claims recover the first receipt's alias, facts and payload even when the
 source is unavailable.
+
+## First member receipt
+
+The immutable enrollment identifies an authenticated member's owner. Its
+source revision is checked at group admission. Recovery uses the first
+receipt's member payload, provider alias, scope and facts after the source
+has changed or disappeared. The host schedules recovery for every enrolled
+tenant.

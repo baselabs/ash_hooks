@@ -3,6 +3,7 @@
 # `mix spark.generate` writes the list from the DSL; `mix spark.check` fails
 # when it drifts.
 spark_locals_without_parens = [
+  admission_timeout_ms: 1,
   algorithms: 1,
   allow_loopback?: 1,
   audience: 1,
@@ -15,6 +16,7 @@ spark_locals_without_parens = [
   deduplication_horizon_seconds: 1,
   default_overlap_seconds: 1,
   deliveries: 1,
+  delivery: 1,
   delivery_routes: 1,
   description: 1,
   disabled_value: 1,

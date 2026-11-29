@@ -14,7 +14,8 @@ defmodule AshHooks.Ingress do
   crash-safety contract:
 
     * the decoded payload persists before handling; `payload_digest` binds
-      it to the signed raw bytes;
+      a single delivery to the signed raw bytes and a member receipt to the
+      normalized signed event;
     * a verified body that cannot decode to a map or list is stored by
       `:record_malformed` once its event identity resolves, with placeholder
       payload `%{}`, status `:failed_permanent`, and error class
@@ -86,15 +87,26 @@ defmodule AshHooks.Ingress do
     InvalidSignature,
     MalformedPayload,
     NoWebhookSecret,
+    StaleTimestamp,
     UnknownSource
   }
 
   alias AshHooks.Errors.Unknown.{ReplayStoreUnavailable, UnknownError}
-  alias AshHooks.Inbound.{ResolvedSource, RouteBinding, VerifiedRouting}
+
+  alias AshHooks.Inbound.{
+    BindingEvidence,
+    MemberDelivery,
+    ResolvedSource,
+    RouteBinding,
+    VerifiedRouting
+  }
+
   alias AshHooks.InboundSource.VerifiedEnrollment
+  alias AshHooks.Ingress.BatchResult
   alias AshHooks.KeyRegistry.Storage
   alias AshHooks.Provider.{DeliveryContext, SignedTimestamp, VerifiedFacts}
   alias AshHooks.VerificationKeys.Source, as: RemoteSource
+  alias AshHooks.VerificationKeys.StrictJson
   alias Spark.Dsl.Extension
 
   @typedoc """
@@ -367,6 +379,254 @@ defmodule AshHooks.Ingress do
           {:ok, :created | :duplicate, struct()} | {:error, term()}
   def ingest(resource, name, raw_body, ctx),
     do: ingest(resource, name, raw_body, ctx, nil, System.monotonic_time())
+
+  @doc """
+  Verifies an opted-in member envelope and admits each canonical source group
+  independently, within the declaration's total admission budget. Captured
+  bytes, trusted route binding, and a scoped system actor enter through the
+  same context as verified single ingress. The host schedules receipt recovery
+  with `reap/2` for every enrolled tenant.
+  """
+  @spec ingest_batch(module(), atom(), binary() | nil, ctx()) :: BatchResult.outcome()
+  def ingest_batch(resource, name, raw_body, ctx),
+    do: ingest_batch(resource, name, raw_body, ctx, System.monotonic_time())
+
+  @doc false
+  def ingest_batch(resource, name, raw_body, ctx, started) do
+    with {:ok, %{delivery: {:members, _}} = inbound} <- fetch_inbound(resource, name),
+         :ok <- VerificationKeys.outside_transaction(resource, inbound.source_record),
+         deadline = MemberDelivery.deadline(inbound, started),
+         :ok <- VerificationKeys.remaining(deadline) do
+      ctx = Map.put(ctx, :json_decoder, inbound_decoder(inbound, ledger_decoder(resource)))
+
+      request = %{
+        resource: resource,
+        inbound: inbound,
+        body: raw_body,
+        context: ctx,
+        started: started
+      }
+
+      MemberDelivery.run([resource, inbound.source_record], deadline, fn progress ->
+        admit_batch(request, deadline, progress)
+      end)
+    else
+      {:ok, _single} -> {:error, UnknownSource.exception([])}
+      {:error, reason} -> {:error, Errors.from_reason(reason, provider: name)}
+    end
+  end
+
+  defp admit_batch(request, deadline, progress) do
+    %{inbound: inbound, body: body} = request
+
+    with {:ok, route} <- verified_route(request),
+         {:ok, decoded} <- decode_binding_body(request),
+         {:ok, input, kind} <- MemberDelivery.input(inbound, decoded),
+         {:ok, _source, verification} <- verify_authority(request, route),
+         {facts, signed_at_ms} = verification_projection(verification),
+         {:ok, members} <- MemberDelivery.project(inbound, decoded, {input, kind}, facts, route) do
+      emit_verify(inbound.name, :ok, nil, request.started)
+
+      request =
+        Map.merge(request, %{deadline: deadline, signed_at_ms: signed_at_ms, route: route})
+
+      admit_member_groups(request, members, :crypto.hash(:sha256, body), progress)
+    else
+      {:error, reason} ->
+        emit_verify(inbound.name, :invalid, verify_error_class(reason), request.started)
+        {:error, Errors.from_reason(reason, provider: inbound.name)}
+    end
+  end
+
+  defp admit_member_groups(request, members, body_sha256, progress) do
+    count = length(members)
+    result = %BatchResult{}
+    progress.(result, count)
+
+    {groups, result, pending} =
+      members
+      |> Enum.group_by(& &1.projection.subject)
+      |> Enum.sort_by(fn {subject, _} -> subject.id end)
+      |> Enum.reduce({%{}, result, count}, fn {subject, candidates}, acc ->
+        resolved = resolve_member_source(request, subject)
+        {groups, result, pending} = route_members(resolved, acc, request, candidates, body_sha256)
+        progress.(result, pending)
+        {groups, result, pending}
+      end)
+
+    {result, 0} =
+      groups
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.reduce({result, pending}, fn {_key, group}, {result, pending} ->
+        result = persist_member_group(request, group, result)
+        pending = pending - length(group.members)
+        progress.(result, pending)
+
+        :telemetry.execute(
+          [:ash_hooks, :ingress, :batch_group],
+          %{members: length(group.members)},
+          %{}
+        )
+
+        {result, pending}
+      end)
+
+    {:ok, result}
+  end
+
+  defp resolve_member_source(
+         %{resource: resource, inbound: inbound, route: route} = request,
+         subject
+       ) do
+    with :ok <- VerificationKeys.remaining(request.deadline),
+         {:ok, ref} <- VerifiedRouting.resolve_subject(inbound, subject, route),
+         {:ok, ref} <- constrain_enrollment(resource, inbound, route, ref),
+         {:ok, canonical_tenant} <- cast_tenant(resource, ref.tenant),
+         :ok <- VerificationKeys.remaining(request.deadline),
+         {:ok, row} <-
+           VerifiedEnrollment.read_member(
+             resource,
+             inbound,
+             ref,
+             subject,
+             request.context[:actor],
+             MemberDelivery.remaining(request.deadline)
+           ) do
+      {:ok, {canonical_tenant, PrimaryKey.map(row)}, ref, row}
+    end
+  end
+
+  defp route_members({:ok, key, ref, row}, acc, request, members, digest) do
+    Enum.reduce(members, acc, fn member, {groups, result, pending} ->
+      case member_destination(request, ref, row, member.projection, digest) do
+        :ok ->
+          group = %{ref: ref, row: row, members: [member]}
+          groups = Map.update(groups, key, group, &%{&1 | members: [member | &1.members]})
+          {groups, result, pending}
+
+        {:error, reason} ->
+          {groups, BatchResult.add(result, member_error(reason), 1), pending - 1}
+      end
+    end)
+  end
+
+  defp route_members({:error, reason}, {groups, result, pending}, _request, members, _digest) do
+    count = length(members)
+    {groups, BatchResult.add(result, member_error(reason), count), pending - count}
+  end
+
+  defp member_destination(request, ref, row, projection, digest) do
+    evidence = %BindingEvidence{
+      subject: projection.subject,
+      topic: projection.topic,
+      body_sha256: digest
+    }
+
+    with :ok <- match_topic(request.route.topic, evidence.topic),
+         true <- evidence.topic == row.verified_topic do
+      assert_enrollment(request.resource, request.inbound, request.route, ref, evidence)
+    else
+      _ -> {:error, :unknown_source}
+    end
+  end
+
+  defp persist_member_group(request, %{ref: ref, row: row, members: members}, result) do
+    outcome =
+      with :ok <- VerificationKeys.remaining(request.deadline) do
+        VerifiedEnrollment.persist_members(
+          request.resource,
+          row,
+          ref.tenant,
+          request.context[:actor],
+          MemberDelivery.remaining(request.deadline),
+          fn ->
+            with :ok <- member_freshness(request), do: insert_members(request, ref, members)
+          end
+        )
+      end
+
+    case outcome do
+      {:ok, counts} ->
+        result
+        |> BatchResult.add(:admitted, counts.admitted)
+        |> BatchResult.add(:duplicates, counts.duplicates)
+
+      {:error, reason} ->
+        BatchResult.add(result, member_error(reason), length(members))
+    end
+  end
+
+  defp member_freshness(%{inbound: %{replay_protection: :durable_identity}}), do: :ok
+
+  defp member_freshness(request) do
+    case signed_timestamp_fresh(request.signed_at_ms, request.inbound.replay_protection) do
+      :ok -> :ok
+      {:error, reason} -> {:error, Errors.from_reason(reason, provider: request.inbound.name)}
+    end
+  end
+
+  defp member_error(:unknown_source), do: :unknown_source
+  defp member_error(%UnknownSource{}), do: :unknown_source
+  defp member_error(%StaleTimestamp{}), do: :stale_timestamp
+  defp member_error(:invalid_signature), do: :malformed_payload
+  defp member_error(_reason), do: :dependency_unavailable
+
+  defp insert_members(request, ref, members) do
+    members
+    |> Enum.sort_by(& &1.digest)
+    |> Enum.reduce_while({:ok, %BatchResult{}}, fn member, {:ok, counts} ->
+      case insert_member(request, ref, member) do
+        {:ok, outcome} -> {:cont, {:ok, BatchResult.add(counts, outcome, 1)}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp insert_member(request, ref, member) do
+    with :ok <- VerificationKeys.remaining(request.deadline) do
+      options = [
+        action: member_action(request.inbound.replay_protection),
+        actor: request.context[:actor],
+        authorize?: true,
+        tenant: ref.tenant,
+        context: Phase.context(request.resource),
+        return_skipped_upsert?: true,
+        touch_update_defaults?: false,
+        timeout: MemberDelivery.remaining(request.deadline)
+      ]
+
+      case Ash.create(request.resource, member_input(request.inbound, ref, member), options) do
+        {:ok, %{__metadata__: %{upsert_skipped: true}}} -> {:ok, :duplicates}
+        {:ok, _row} -> {:ok, :admitted}
+        {:error, _} = error -> error
+      end
+    end
+  end
+
+  defp member_action(:durable_identity), do: :ingest_protected_member
+  defp member_action(_signed_timestamp), do: :ingest_member
+
+  defp member_input(inbound, ref, member) do
+    context = %DeliveryContext{
+      tenant: ref.tenant,
+      source: inbound.name,
+      scope: ref.scope,
+      provider_alias: ref.provider_alias,
+      verified_facts: member.projection.facts
+    }
+
+    type = Provider.parse_event_type(inbound.provider, member.payload, context)
+
+    Map.merge(ref.scope, %{
+      provider: inbound.name,
+      provider_alias: ref.provider_alias,
+      external_event_id: MemberDelivery.identity(ref.id, member.digest),
+      external_event_type: type_string(type),
+      payload: member.payload,
+      payload_digest: member.digest,
+      verified_facts: member.projection.facts
+    })
+  end
 
   @doc false
   def ingest_with_source(resource, name, raw_body, ctx, started \\ System.monotonic_time()) do
@@ -1150,9 +1410,8 @@ defmodule AshHooks.Ingress do
   end
 
   @doc """
-  Re-drives deliveries whose claims died with an expired lease (crash
-  between claim and mark). Returns the number re-driven; unexpired leases
-  and terminal rows are left alone. `:tenant` scopes the sweep; a
+  Re-drives deliveries with expired claims, and received or retryable
+  member receipts. Returns the number re-driven. `:tenant` scopes the sweep; a
   tenant-less global reap over a multitenant ledger is the named
   `{:error, :tenant_required}` (the unscoped read would otherwise fail);
   per-tenant sweeps compose with `AshHooks.reap_all/2`.
@@ -1174,7 +1433,7 @@ defmodule AshHooks.Ingress do
           AshHooks.Phase.run(
             resource
             |> claim_alias_filter(nil)
-            |> Ash.Query.filter(status == :claimed and lease_expires_at < ^now),
+            |> recovery_filter(resource, now),
             tenant,
             &Ash.read(&1, authorize?: false, tenant: tenant)
           )
@@ -1190,6 +1449,24 @@ defmodule AshHooks.Ingress do
         |> Enum.count(&match?({:ok, _}, &1))
 
       {:ok, re_driven}
+    end
+  end
+
+  defp recovery_filter(query, resource, now) do
+    names =
+      for %AshHooks.Inbound{name: name, delivery: {:members, _}} <- Info.webhooks(resource),
+          do: name
+
+    case names do
+      [] ->
+        Ash.Query.filter(query, status == :claimed and lease_expires_at < ^now)
+
+      names ->
+        Ash.Query.filter(
+          query,
+          (status == :claimed and lease_expires_at < ^now) or
+            (provider in ^names and status in [:received, :failed_retryable])
+        )
     end
   end
 
@@ -1554,16 +1831,19 @@ defmodule AshHooks.Ingress do
   # identity callback may reject that decoded
   # shape explicitly; ingress never substitutes the raw digest after a
   # callback error.
-  defp resolve(resource, name, raw_body, ctx, resolution, started) do
+  defp ledger_decoder(resource) do
     {module, function, args} =
       Extension.get_opt(resource, [:inbound_delivery], :json_decoder, {Jason, :decode, []})
 
-    decoder = fn bytes ->
+    fn bytes ->
       Provider.decode_json(bytes, fn input -> apply(module, function, [input | args]) end)
     end
+  end
 
+  defp resolve(resource, name, raw_body, ctx, resolution, started) do
     with {:ok, inbound} <- fetch_inbound(resource, name),
-         decoder = inbound_decoder(inbound, decoder),
+         :ok <- single_delivery(inbound),
+         decoder = inbound_decoder(inbound, ledger_decoder(resource)),
          ctx = Map.put(ctx, :json_decoder, decoder),
          :ok <- admission_open(inbound),
          {:ok, resolved, verification, ctx} <-
@@ -1605,6 +1885,9 @@ defmodule AshHooks.Ingress do
       prepare_identity(env)
     end
   end
+
+  defp single_delivery(%{delivery: :single}), do: :ok
+  defp single_delivery(_inbound), do: {:error, UnknownSource.exception([])}
 
   defp resolve_request(
          resource,
@@ -1823,6 +2106,9 @@ defmodule AshHooks.Ingress do
   end
 
   defp binding_facts(facts, _evidence, _inbound), do: facts
+
+  defp inbound_decoder(%{delivery: {:members, _}}, decoder),
+    do: VerificationKeys.decoder(decoder, &StrictJson.decode_members/1)
 
   defp inbound_decoder(%{verification_keys: {:remote, _}}, decoder),
     do: VerificationKeys.decoder(decoder)

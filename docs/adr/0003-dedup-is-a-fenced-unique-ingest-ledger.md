@@ -62,3 +62,12 @@ and future skew window after verification and again after decoding. A fresh
 identical retry sees the first receipt. Prune keeps that fence for at least
 the age, future skew, and receiver clock allowance measured from first insertion.
 Senders that re-sign retries need retention sized to their retry horizon.
+
+## Member identities
+
+Member admission uses a versioned canonical digest of the selected signed
+event fields scoped to the immutable enrollment. Array position, envelope
+composition and retry metadata are outside the identity. The same
+`unique_ingest` fence applies. The data layer's skipped-upsert outcome
+classifies duplicates even with generated primary keys. Every committed
+member starts in the fenced ledger's received state.

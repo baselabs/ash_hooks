@@ -101,6 +101,16 @@ defmodule AshHooks do
         default: :legacy,
         doc: "Expose the verified facts to initial event parsing and identity callbacks."
       ],
+      delivery: [
+        type: {:or, [{:literal, :single}, {:tuple, [{:literal, :members}, :pos_integer]}]},
+        default: :single,
+        doc: "Admit an authenticated array as individual receipts, with at most 100 members."
+      ],
+      admission_timeout_ms: [
+        type: :pos_integer,
+        default: 4_500,
+        doc: "Member admission budget, including body capture, capped at 4,500 milliseconds."
+      ],
       body_format: [
         type: {:in, [:json, :form]},
         doc: """

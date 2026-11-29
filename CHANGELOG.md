@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Verified inbound routes can admit a signed array as individual member
+  receipts. Canonical source groups commit independently, and reordered or
+  re-signed retries reuse the same member identities. Plug acknowledges only
+  durable admission, with fenced handling through the host's tenant reaper.
+
 ## [3.12.0] - 2026-11-29
 
 ### Added

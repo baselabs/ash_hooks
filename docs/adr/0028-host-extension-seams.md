@@ -127,3 +127,12 @@ This record amends:
 ### Custom adapters
 
 - A custom adapter that cannot send prepared requests cannot carry host-signed deliveries.
+
+## Member projection
+
+An opted-in provider projects each verified array position exactly once
+through `verified_members/3`. It supplies the signed subject and optional
+topic, stable field names and bounded member facts. Ingress resolves each
+distinct subject and owns normalization, receipt identity, transaction and
+recovery. `response_batch/1` selects a representation under the enforced
+batch acknowledgment status and closed failure codes.

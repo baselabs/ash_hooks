@@ -52,3 +52,12 @@ Every receipt that reaches a handler leaves that call in a recorded state, with 
 class a host can query and alert on. A retryable failure runs the handler again on
 recovery, so a handler with side effects must be safe to run more than once. A
 crash after the effect and before the record can repeat the effect (ADR 0003).
+
+## Batch acknowledgment
+
+Member ingress returns admitted, duplicate, refused and retryable counts.
+Plug acknowledges durable receipt admission with 200 only when every member
+is admitted or deduplicated. A temporary failure takes precedence with 503.
+A malformed or unauthorized member can coexist with independently
+committed groups. The same fenced handler outcomes apply during reaping.
+Handlers make their effects idempotent across crashes.

@@ -103,3 +103,11 @@ transaction. The source and ledger share the write repository. A conditional
 Ash update matches the enrollment snapshot and acquires the same write
 serialization used by pause and renewal. Receipt admission happens in that
 transaction. Handler recovery reads the receipt in a separate tenant phase.
+
+## Independent member transactions
+
+Member admission commits canonical tenant and source groups in deterministic
+order, each with its source revision guard in the same repository transaction.
+The request budget bounds callbacks and storage waits. An interrupted or
+unconfirmed group is retryable, and a previously committed group remains
+durable. The host reaps receipts in separate explicit tenant phases.

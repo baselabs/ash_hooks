@@ -95,6 +95,8 @@ if Code.ensure_loaded?(Plug.Conn) do
     alias AshHooks.Errors.Invalid.{InvalidSignature, MalformedPayload, StaleTimestamp}
     alias AshHooks.Errors.Invalid.{KeyKindMismatch, UnknownKey, UnknownSource}
     alias AshHooks.Errors.Unknown.ReplayStoreUnavailable
+    alias AshHooks.Inbound.MemberDelivery
+    alias AshHooks.Ingress.BatchResult
     alias Plug.Conn.Query
 
     @mfa {:tuple, [:atom, :atom, {:list, :any}]}
@@ -164,8 +166,20 @@ if Code.ensure_loaded?(Plug.Conn) do
 
       case raw_body(conn, capture) do
         {:ok, raw, conn} -> deliver(conn, raw, context, inbound, options, started)
-        {:error, reason, conn} -> refuse(conn, reason, options)
+        {:error, reason, conn} -> capture_refusal(conn, reason, inbound, options)
       end
+    end
+
+    defp capture_options(options, %{delivery: {:members, _}} = inbound, started) do
+      body_limit =
+        case inbound.verification_keys do
+          {:remote, _} -> VerificationKeys.profile(options[:resource], inbound).max_body_bytes
+          _ -> 1_048_576
+        end
+
+      options
+      |> Keyword.update!(:length, &min(&1, body_limit))
+      |> Keyword.put(:deadline, MemberDelivery.deadline(inbound, started))
     end
 
     defp capture_options(options, %{verification_keys: {:remote, _}} = inbound, started) do
@@ -181,6 +195,14 @@ if Code.ensure_loaded?(Plug.Conn) do
       do: Keyword.update!(options, :length, &min(&1, 1_048_576))
 
     defp capture_options(options, _inbound, _started), do: options
+
+    defp capture_refusal(conn, :unavailable, %{delivery: {:members, _}}, options),
+      do: answer(conn, protocol_response(503, :dependency_unavailable, options))
+
+    defp capture_refusal(conn, :too_large, %{delivery: {:members, _}}, options),
+      do: answer(conn, protocol_response(413, :malformed_payload, options))
+
+    defp capture_refusal(conn, reason, _inbound, options), do: refuse(conn, reason, options)
 
     @doc """
     Maps an ingest outcome to `{status, headers, body}` using validated plug
@@ -228,6 +250,16 @@ if Code.ensure_loaded?(Plug.Conn) do
       end
     end
 
+    defp deliver(conn, raw, context, %{delivery: {:members, _}} = inbound, options, started) do
+      if conn.method in options[:methods] do
+        ctx = request_context(conn, context, options)
+        outcome = Ingress.ingest_batch(options[:resource], context.source, raw, ctx, started)
+        answer(conn, batch_response(inbound, outcome, options, started))
+      else
+        refuse(conn, :method_not_allowed, options)
+      end
+    end
+
     defp deliver(conn, raw, context, %{verification_keys: {:remote, _}}, options, started),
       do: deliver_authenticated(conn, raw, context, options, started)
 
@@ -263,18 +295,65 @@ if Code.ensure_loaded?(Plug.Conn) do
     defp remote_response(_provider, {:error, reason}, options) do
       {status, code} =
         case reason do
-          %InvalidSignature{} -> {400, "invalid_signature"}
-          %StaleTimestamp{} -> {400, "stale_timestamp"}
-          %MalformedPayload{} -> {400, "malformed_payload"}
-          %UnknownSource{} -> {404, "unknown_source"}
-          _ -> {503, "dependency_unavailable"}
+          %InvalidSignature{} -> {400, :invalid_signature}
+          %StaleTimestamp{} -> {400, :stale_timestamp}
+          %MalformedPayload{} -> {400, :malformed_payload}
+          %UnknownSource{} -> {404, :unknown_source}
+          _ -> {503, :dependency_unavailable}
         end
 
-      headers = if status == 503, do: retry_header(options), else: []
-      {status, [{"webhook-error-code", code} | headers], ""}
+      protocol_response(status, code, options)
     end
 
     defp remote_response(provider, outcome, options), do: response(provider, outcome, options)
+
+    defp protocol_response(status, code, options) do
+      headers = if status == 503, do: retry_header(options), else: []
+      {status, [{"webhook-error-code", Atom.to_string(code)} | headers], ""}
+    end
+
+    defp batch_response(inbound, outcome, options, started) do
+      default = default_batch_response(outcome, options)
+      deadline = MemberDelivery.deadline(inbound, started)
+
+      with true <- function_exported?(inbound.provider, :response_batch, 1),
+           :ok <- VerificationKeys.remaining(deadline),
+           {status, headers, body} <-
+             MemberDelivery.run([], deadline, fn _progress ->
+               inbound.provider.response_batch(outcome)
+             end) do
+        merge_batch_response(default, {status, headers, body})
+      else
+        _ -> default
+      end
+    end
+
+    defp default_batch_response({:error, _} = outcome, options),
+      do: remote_response(nil, outcome, options)
+
+    defp default_batch_response({:ok, %BatchResult{reason: nil}}, _options), do: {200, [], ""}
+
+    defp default_batch_response({:ok, %BatchResult{reason: reason}}, options) do
+      status =
+        case reason do
+          :dependency_unavailable -> 503
+          :unknown_source -> 404
+          _invalid -> 400
+        end
+
+      protocol_response(status, reason, options)
+    end
+
+    defp merge_batch_response({status, required, _}, {status, headers, body}) do
+      headers =
+        Enum.reject(headers, fn {name, _} ->
+          name in ["request-id", "webhook-error-code", "retry-after"]
+        end)
+
+      {status, headers ++ required, body}
+    end
+
+    defp merge_batch_response(default, _response), do: default
 
     defp deliver_legacy(conn, raw, context, inbound, options) do
       case Ingress.resolve_source(options[:resource], context.source, Map.to_list(context)) do

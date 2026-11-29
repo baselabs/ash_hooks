@@ -11,7 +11,9 @@ defmodule AshHooks.Verifiers.VerifiedSource do
 
   def verify(state) do
     for %Inbound{} = inbound <- Verifier.get_entities(state, [:webhooks]),
-        message = facts_refusal(state, inbound) || source_refusal(state, inbound) do
+        message =
+          member_refusal(inbound) || facts_refusal(state, inbound) ||
+            source_refusal(state, inbound) do
       raise DslError,
         module: Verifier.get_persisted(state, :module),
         path: [:webhooks, :inbound, inbound.name],
@@ -27,6 +29,27 @@ defmodule AshHooks.Verifiers.VerifiedSource do
   end
 
   defp facts_refusal(_state, _inbound), do: nil
+
+  defp member_refusal(%{delivery: :single}), do: nil
+
+  defp member_refusal(%{delivery: {:members, limit}} = inbound) do
+    cond do
+      limit > 100 or inbound.admission_timeout_ms > 4_500 ->
+        "member delivery permits at most 100 members and 4,500 ms of admission"
+
+      not match?({:verified, _}, inbound.source_resolution) ->
+        "member delivery requires verified source resolution"
+
+      inbound.event_context != :verified_facts or inbound.event_id != nil ->
+        "member delivery requires verified facts and owns the event identity"
+
+      inbound.replay_protection in [:legacy, :retired] ->
+        "member delivery requires signed timestamp or durable identity replay protection"
+
+      true ->
+        nil
+    end
+  end
 
   defp source_refusal(state, %{source_resolution: {:verified, _}} = inbound) do
     record_refusal(state, inbound.source_record) || declaration_refusal(state, inbound)
@@ -73,12 +96,20 @@ defmodule AshHooks.Verifiers.VerifiedSource do
       inbound.replay_protection == :retired ->
         "retired declarations cannot select a verified source"
 
-      not protected_inputs?(inbound) ->
-        "verified source resolution requires declared source and topic coverage and authenticated MAC binding"
-
       true ->
-        key_refusal(state, inbound)
+        provider_refusal(inbound) || key_refusal(state, inbound)
     end
+  end
+
+  defp provider_refusal(%{delivery: {:members, _}, provider: provider} = inbound) do
+    unless member_provider?(provider) and protected_inputs?(inbound),
+      do: "member delivery requires covered members, verified_members/3 and no handshake"
+  end
+
+  defp provider_refusal(inbound) do
+    unless protected_inputs?(inbound),
+      do:
+        "verified source resolution requires declared source and topic coverage and authenticated MAC binding"
   end
 
   defp pinned_provider?(inbound) do
@@ -97,9 +128,19 @@ defmodule AshHooks.Verifiers.VerifiedSource do
   end
 
   defp protected_inputs?(inbound) do
-    VerifiedRouting.valid_coverage?(inbound.provider) and
+    coverage?(inbound) and
       inbound.body_format != :form and
       (not Provider.body_only_mac?(inbound.provider) or inbound.source_binding == :authenticated)
+  end
+
+  defp coverage?(%{delivery: :single, provider: provider}),
+    do: VerifiedRouting.valid_coverage?(provider)
+
+  defp coverage?(%{provider: provider}), do: not is_nil(VerifiedRouting.member_coverage(provider))
+
+  defp member_provider?(provider) do
+    function_exported?(provider, :verified_members, 3) and
+      not function_exported?(provider, :handshake, 1)
   end
 
   defp key_refusal(_state, %{verification_keys: :local}),

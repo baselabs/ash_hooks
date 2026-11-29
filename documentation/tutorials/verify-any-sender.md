@@ -1324,3 +1324,75 @@ change receives a retryable refusal.
 Network retries re-enter admission. A duplicate keeps the original payload
 and facts. Fenced redrive uses that receipt directly and does no source
 lookup, custody lookup or network work.
+
+### Admit a signed member envelope
+
+For a sender that signs one array containing events for multiple enrolled
+accounts, add the following options inside a verification-first inbound
+declaration. Start with a fresh declaration or drain its earlier receipts
+before changing identity semantics.
+
+<!-- not-run: These options require an enrolled member verifier and a host recovery schedule. -->
+
+```elixir
+delivery {:members, 100}
+admission_timeout_ms 4_500
+event_context :verified_facts
+replay_protection {:signed_timestamp, 300, 10, 86_410}
+```
+
+The example uses a sender that accepts a five-minute signature window, ten
+seconds of future skew, and retries with fresh signatures over 24 hours.
+Declare ten seconds of clock allowance in `signed_timestamp_coverage/0`
+and return `86_400` from `member_retry_horizon/0`. A protocol without
+covered send time must use `replay_protection :durable_identity` and retain
+its replay identities.
+
+Declare `{:members, :account}` in `verification_coverage/0` for a top-level
+array. For a signed object containing the array, add its field name as the
+third element. In `verified_members/3`, validate the enrolled application
+identity across the whole envelope, then return one
+`AshHooks.Inbound.VerifiedMember` for each zero-based array index. Project
+each signed account and optional topic, bound the facts to that member,
+and list its stable object fields. Include all signed fields that distinguish
+semantic events, even when a sender supplies an event ID. Omit documented
+retry metadata from that list. Ingress reads and encodes the selected
+fields itself, retaining explicit nulls and the order of arrays inside
+each event. Member JSON integers must fit a signed 64-bit integer.
+Fractional numbers must round-trip without a change to their decimal value.
+
+Use the method, exact captured bytes, and enrolled public URI in the
+verifier when the protocol signs them. Apply only the sender's specified URI
+decoding. For an app-signed example see the
+[HubSpot v3 request signature](https://developers.hubspot.com/docs/apps/developer-platform/build-apps/authentication/request-validation#validate-the-v3-request-signature).
+Qualify the signature family of the actual subscription. Its signed app,
+portal, subscription, object, occurrence, event ID, event type and remaining
+stable fields distinguish events. The attempt counter belongs to the
+delivery attempt. Use independently generated positive and negative vectors.
+
+The resolver receives the trusted route and resolves each distinct subject
+once. Its index maps the authority and subject to one canonical enrollment.
+The tenant source checks each member's covered topic and the route's tenant
+and scope constraints. Configure your ingress actor's policies for the
+source read, revision guard and ledger's `:ingest_member` action
+(`:ingest_protected_member` for retained identities). Configure database
+checkout and host callback timeouts within the admission budget. Mount the
+Plug before body parsing on this path so its admission timer includes
+capture, and keep the trusted route resolver and request URI builder
+bounded. Use a new route key namespace and enrollment when changing
+ownership.
+
+Direct callers use `AshHooks.Ingress.ingest_batch/4`. Plug uses the same
+entry point and answers 200 only after every member is admitted or
+deduplicated. A temporary failure answers 503 with `Retry-After`. Otherwise
+a malformed envelope answers 400 and absent or out-of-scope enrollments
+answer 404. The optional provider `response_batch/1` supplies the
+representation for the enforced status. Successful groups survive an
+interrupted or partially refused envelope.
+
+Schedule `AshHooks.Ingress.reap/2` for every batch tenant or use
+`AshHooks.reap_all/2` with the host's tenant inventory. Reaping claims
+received rows, retries retryable failures, and takes over expired claims.
+It runs the handler from the first stored member payload, alias, scope and
+facts. Include the receipt or external event identity in idempotent handler
+effects. An HTTP acknowledgment confirms the receipt commit.

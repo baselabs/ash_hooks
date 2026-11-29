@@ -262,9 +262,11 @@ defmodule AshHooks.Test.VerifiedSourceResources do
   alias AshHooks.Test.{
     CoveredFactMac,
     IndependentMac,
+    MemberDelivery,
     RemoteKeyDomain,
     RemoteKeyReceiver,
     RemoteKeyResources,
+    TimestampFreeMembers,
     VerifiedJws,
     VerifiedMac,
     VerifiedRoutingHost
@@ -297,6 +299,7 @@ defmodule AshHooks.Test.VerifiedSourceResources do
         attributes do
           timestamps()
           attribute :topic, :string, allow_nil?: false, constraints: [max_length: 256]
+          unquote(options[:ledger_attributes])
         end
 
         actions do
@@ -304,6 +307,12 @@ defmodule AshHooks.Test.VerifiedSourceResources do
 
           update :expire_test_lease do
             accept [:lease_expires_at]
+          end
+
+          update :age_test_receipt do
+            accept []
+            argument :time, :utc_datetime_usec, allow_nil?: false
+            change set_attribute(:inserted_at, arg(:time))
           end
         end
 
@@ -324,6 +333,8 @@ defmodule AshHooks.Test.VerifiedSourceResources do
       Map.get(options, :providers,
         mac: VerifiedMac,
         independent: IndependentMac,
+        member: MemberDelivery,
+        retained_member: TimestampFreeMembers,
         jws: VerifiedJws,
         facts: CoveredFactMac
       )
@@ -404,6 +415,7 @@ defmodule AshHooks.Test.VerifiedSourceResources do
   defp webhooks(source, index, options) do
     keys = {VerifiedRoutingHost, :keys, [options.custodian]}
     resolver = {VerifiedRoutingHost, :resolve, [index]}
+    member_resolver = {MemberDelivery, :resolve, [index]}
     authority = {:installation, options.custodian, {:sender_hmac, :sha256}}
 
     quote do
@@ -420,6 +432,33 @@ defmodule AshHooks.Test.VerifiedSourceResources do
         end
 
         outbound :receipt_notice
+
+        inbound :member do
+          provider MemberDelivery
+          source_record unquote(source)
+          source_alias :member
+          source_resolution {:verified, unquote(Macro.escape(member_resolver))}
+          verification_keys {:custody, unquote(Macro.escape(keys))}
+          custody_authority unquote(Macro.escape(authority))
+          source_binding :authenticated
+          event_context :verified_facts
+          delivery {:members, 3}
+          admission_timeout_ms 4_500
+          replay_protection {:signed_timestamp, 300, 10, 86_410}
+        end
+
+        inbound :retained_member do
+          provider TimestampFreeMembers
+          source_record unquote(source)
+          source_alias :retained_member
+          source_resolution {:verified, unquote(Macro.escape(member_resolver))}
+          verification_keys {:custody, unquote(Macro.escape(keys))}
+          custody_authority unquote(Macro.escape(authority))
+          source_binding :authenticated
+          event_context :verified_facts
+          delivery {:members, 3}
+          replay_protection :durable_identity
+        end
 
         inbound :mac do
           provider VerifiedMac
@@ -639,7 +678,8 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
           repo: unquote(selected_repo),
           table: @table,
           custodian: @custodian,
-          origin: receiver.origin
+          origin: receiver.origin,
+          ledger_attributes: quote(do: uuid_v7_primary_key(:id))
         })
 
         create_tables(@table, true)
@@ -1036,6 +1076,7 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
         refute_received {:jwks_request, _, _}
       end
 
+      unquote(member_cases())
       unquote(if postgres?, do: postgres_storage_cases(), else: tenantless_case())
 
       defp with_host_outcome(slot, outcome, operation) do
@@ -1252,6 +1293,456 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
             "CREATE UNIQUE INDEX #{prefix}_#{table}_#{name}_index ON #{prefix}_#{table} (#{fields})"
           )
         end
+      end
+    end
+  end
+
+  defp member_cases do
+    # Run the same admission, contention and recovery cases on both SQL adapters.
+    # credo:disable-for-next-line Credo.Check.Refactor.LongQuoteBlocks
+    quote do
+      alias AshHooks.Ingress.BatchResult
+      alias AshHooks.Provider.SignedTimestamp
+      alias AshHooks.Test.MemberDelivery, as: Members
+
+      describe "verified member admission" do
+        setup do
+          Process.register(self(), Members)
+          :ok
+        end
+
+        test "checks independent v3 vectors for the exact method, URI, body and timestamp" do
+          body =
+            ~s([{"appId":71,"portalId":10,"subscriptionId":2,"eventId":9,"objectId":20,"occurredAt":1700000000000,"subscriptionType":"contact.propertyChange","attemptNumber":0}])
+
+          timestamp = {Members.timestamp_header(), "1700000005000"}
+          signature = {Members.signature_header(), "uFLLAwL8rfTwx9WBGF+adxBCiXLs+zD927s+6xEhQ6I="}
+
+          context = %{
+            method: "POST",
+            request_uri: Members.uri(),
+            header_list: [signature, timestamp]
+          }
+
+          material = "test-owned-app-vector"
+
+          assert {:ok, %SignedTimestamp{unix_ms: 1_700_000_005_000}} =
+                   Members.verify_signature(body, context, material)
+
+          for invalid <- [
+                "VAnRLipJOJoj/8x7sTmmrh5QESOdD6H8fzmOoFGx+fA=",
+                "lRHcmFOogcelw2Ai7OqaKVP+EfibY8gf3EXPEi3Cuwc="
+              ] do
+            headers = [{Members.signature_header(), invalid}, timestamp]
+
+            assert {:error, :invalid_signature} =
+                     Members.verify_signature(body, %{context | header_list: headers}, material)
+          end
+
+          for {bytes, opts} <- [
+                {body <> " ", context},
+                {body, %{context | method: "GET"}},
+                {body, %{context | request_uri: Members.uri() <> "&extra=1"}},
+                {body,
+                 %{context | header_list: [signature, {elem(timestamp, 0), "1700000005001"}]}},
+                {body, %{context | header_list: [signature, signature, timestamp]}}
+              ] do
+            assert {:error, :invalid_signature} = Members.verify_signature(bytes, opts, material)
+          end
+        end
+
+        test "deduplicates reordered, regrouped and re-signed members under generated receipt keys",
+             ctx do
+          first = member(10)
+          other_tenant = member(20)
+          same_event_id = Map.put(first, "propertyValue", "another value")
+          enroll_batch(ctx)
+
+          assert {:ok, %BatchResult{admitted: 3, duplicates: 0}} =
+                   batch(ctx, [other_tenant, first, same_event_id])
+
+          assert_received {:batch_lookup, "10"}
+          assert_received {:batch_lookup, "20"}
+          refute_received {:batch_lookup, _}
+          refute_received {:batch_handled, _, _}
+
+          first_rows = receipts(ctx, 1)
+          second_rows = receipts(ctx, 2)
+          assert length(first_rows) == 2
+
+          assert [
+                   %{
+                     tenant_id: 2,
+                     payload: %{"portalId" => 20},
+                     verified_facts: %{"portal" => 20}
+                   }
+                 ] =
+                   second_rows
+
+          for row <- first_rows do
+            assert row.tenant_id == 1
+            assert row.topic == Members.topic()
+            assert row.provider_alias == :member
+            assert row.external_event_type == "property_change"
+            assert row.payload["portalId"] == 10
+            assert row.payload["eventId"] == 9
+            assert row.verified_facts == %{"portal" => 10, "subscription" => 2}
+            refute Map.has_key?(row.payload, "attemptNumber")
+          end
+
+          assert first_rows |> Enum.map(& &1.external_event_id) |> Enum.uniq() |> length() == 2
+
+          retries =
+            Enum.map([same_event_id, other_tenant, first], &Map.put(&1, "attemptNumber", 8))
+
+          assert {:ok, %BatchResult{admitted: 0, duplicates: 3, reason: nil}} =
+                   batch(ctx, retries)
+
+          [left, right, last] = retries
+          assert {:ok, %BatchResult{admitted: 0, duplicates: 1}} = batch(ctx, [last])
+          assert {:ok, %BatchResult{admitted: 0, duplicates: 2}} = batch(ctx, [right, left])
+          assert Enum.sort(receipts(ctx, 1)) == Enum.sort(first_rows)
+          assert receipts(ctx, 2) == second_rows
+        end
+
+        test "refuses malformed and oversized signed envelopes before enrollment discovery",
+             ctx do
+          input = member(10)
+          good = Jason.encode!(input)
+          enroll_batch(ctx)
+
+          for raw <- [
+                "[]",
+                "[",
+                good,
+                "[1]",
+                Jason.encode!([input, Map.put(input, "appId", 72)]),
+                Jason.encode!([input, Map.put(input, "portalId", 10.0)]),
+                "[{\"extra\":1,\"extra\":2," <> binary_part(good, 1, byte_size(good) - 1) <> "]",
+                "[{\"extra\":9007199254740993.0," <>
+                  binary_part(good, 1, byte_size(good) - 1) <> "]",
+                Jason.encode!(List.duplicate(input, 4)),
+                :binary.copy(" ", 1_048_577)
+              ] do
+            assert {:error, %MalformedPayload{}} = batch_raw(ctx, raw, batch_request(ctx, raw))
+          end
+
+          raw = Jason.encode!([input])
+          aged = batch_request(ctx, raw, System.system_time(:millisecond) - 600_000)
+          assert {:error, %StaleTimestamp{}} = batch_raw(ctx, raw, aged)
+
+          assert {:error, %InvalidSignature{}} =
+                   batch_raw(ctx, raw <> " ", batch_request(ctx, raw))
+
+          refute_received {:batch_lookup, _}
+          assert receipts(ctx, 1) == []
+          assert receipts(ctx, 2) == []
+        end
+
+        test "keeps single and member entry points separate", ctx do
+          raw = Jason.encode!([member(10)])
+          request = batch_request(ctx, raw)
+
+          assert {:error, %UnknownSource{}} = Ingress.ingest(ctx.ledger, :member, raw, request)
+          assert {:error, %UnknownSource{}} = Ingress.ingest_batch(ctx.ledger, :mac, raw, request)
+
+          assert {:error, :protected_admission_required} =
+                   Ingress.ingest_delivery(ctx.ledger, %{name: :member, tenant: 1})
+
+          refute_received {:batch_lookup, _}
+        end
+
+        test "commits allowed members and keeps absent and out-of-tenant members refused", ctx do
+          enroll_batch(ctx)
+          allowed = member(10)
+          absent = member(30)
+          sibling = member(20)
+          raw = Jason.encode!([allowed, absent, sibling])
+          request = %{batch_request(ctx, raw) | route_binding: route(:member, 1, nil)}
+
+          assert {:ok,
+                  %BatchResult{admitted: 1, refused: 2, retryable: 0, reason: :unknown_source}} =
+                   batch_raw(ctx, raw, request)
+
+          assert {:ok, %BatchResult{duplicates: 1, refused: 2, reason: :unknown_source}} =
+                   batch_raw(ctx, raw, request)
+
+          assert [%{tenant_id: 1}] = receipts(ctx, 1)
+          assert [] = receipts(ctx, 2)
+        end
+
+        test "keeps the same external ID in separate enrolled scopes of one tenant", ctx do
+          creation_topic = "contact.creation"
+          enroll_batch(ctx)
+          enroll(ctx, :member, 1, "30", creation_topic)
+
+          creation = Map.put(member(30), "subscriptionType", creation_topic)
+          assert {:ok, %BatchResult{admitted: 2}} = batch(ctx, [creation, member(10)])
+
+          expected = Enum.sort([creation_topic, Members.topic()])
+          assert receipts(ctx, 1) |> Enum.map(& &1.topic) |> Enum.sort() == expected
+          assert Enum.all?(receipts(ctx, 1), &(&1.payload["eventId"] == 9))
+          assert {:ok, %BatchResult{duplicates: 2}} = batch(ctx, [member(10), creation])
+        end
+
+        test "a later source revision change rolls back only its group", ctx do
+          enroll(ctx, :member, 1, "10", Members.topic())
+          later = enroll(ctx, :member, 2, "20", Members.topic())
+          attach_batch_checkpoint(:wait)
+
+          delivery = Task.async(fn -> batch(ctx, [member(20), member(10)]) end)
+          assert_receive {:batch_checkpoint, worker}, 4_000
+
+          try do
+            assert {:ok, _paused} = InboundSource.pause(later, tenant: 2)
+          after
+            send(worker, :continue_batch)
+          end
+
+          assert {:ok, %BatchResult{admitted: 1, retryable: 1, reason: :dependency_unavailable}} =
+                   Task.await(delivery)
+
+          assert [%{status: :received}] = receipts(ctx, 1)
+          assert [] = receipts(ctx, 2)
+        end
+
+        test "recovers a committed group after process exit between tenant commits", ctx do
+          enroll_batch(ctx)
+          events = [member(20), member(10)]
+          attach_batch_checkpoint(:kill)
+
+          assert {:ok, %BatchResult{admitted: 1, retryable: 1, reason: :dependency_unavailable}} =
+                   batch(ctx, events)
+
+          assert_received :batch_checkpoint
+          assert [%{tenant_id: 1, status: :received}] = receipts(ctx, 1)
+          assert [] = receipts(ctx, 2)
+
+          :telemetry.detach({self(), :kill})
+          assert {:ok, %BatchResult{admitted: 1, duplicates: 1, reason: nil}} = batch(ctx, events)
+          assert [%{tenant_id: 2, status: :received}] = receipts(ctx, 2)
+        end
+
+        test "reaps first-member facts with a fence and retains identity for late re-signing",
+             ctx do
+          event = member(10)
+          enroll_batch(ctx)
+          assert {:ok, %BatchResult{admitted: 1}} = batch(ctx, [event])
+          assert_received {:batch_lookup, "10"}
+          assert [%{id: id, status: :received} = receipt] = receipts(ctx, 1)
+
+          assert {:ok, stale_token, claimed} = Ingress.claim_delivery(ctx.ledger, id, tenant: 1)
+          assert {:ok, 0} = Ingress.reap(ctx.ledger, tenant: 1)
+
+          Phase.run(ctx.ledger, 1, fn _ ->
+            Ash.update!(
+              claimed,
+              %{lease_expires_at: DateTime.add(DateTime.utc_now(), -5, :second)},
+              action: :expire_test_lease,
+              tenant: 1
+            )
+          end)
+
+          assert {:ok, 1} = Ingress.reap(ctx.ledger, tenant: 1)
+
+          assert_received {:batch_handled, payload,
+                           %{verified_facts: %{"portal" => 10}, delivery_id: ^id}}
+
+          assert payload == receipt.payload
+          refute_received {:batch_lookup, _}
+          refute_received :custody_lookup
+
+          assert {:error, :stale_token} =
+                   Ingress.mark_processed(ctx.ledger, id, stale_token, tenant: 1)
+
+          assert [%{status: :processed, fencing_token: token} = terminal] = receipts(ctx, 1)
+          assert token > stale_token
+
+          Phase.run(ctx.ledger, 1, fn _ ->
+            Ash.update!(terminal, %{time: DateTime.add(DateTime.utc_now(), -86_390, :second)},
+              action: :age_test_receipt,
+              tenant: 1
+            )
+          end)
+
+          assert {:ok, 0} =
+                   Ingress.prune(ctx.ledger,
+                     tenant: 1,
+                     older_than: DateTime.add(DateTime.utc_now(), 86_400, :second)
+                   )
+
+          raw = Jason.encode!([Map.put(event, "attemptNumber", 9)])
+
+          assert {:ok, %BatchResult{admitted: 0, duplicates: 1}} =
+                   batch_raw(ctx, raw, batch_request(ctx, raw))
+
+          assert [%{id: ^id, status: :processed}] = receipts(ctx, 1)
+          refute_received {:batch_handled, _, _}
+        end
+
+        test "retains a timestamp-free member identity after compaction", ctx do
+          enroll(ctx, :retained_member, 1, "10", Members.topic())
+          raw = Jason.encode!([member(10)])
+          binding = %{route_binding: route(:retained_member, nil, nil)}
+          request = Map.put(binding, :headers, [{"x-test-member-mac", signature(ctx, raw)}])
+
+          assert {:ok, %BatchResult{admitted: 1}} =
+                   Ingress.ingest_batch(ctx.ledger, :retained_member, raw, request)
+
+          assert [%{replay_identity: :retained}] = receipts(ctx, 1)
+          assert {:ok, 1} = Ingress.reap(ctx.ledger, tenant: 1)
+
+          assert {:ok, 1} =
+                   Ingress.compact_replay_receipts(ctx.ledger,
+                     tenant: 1,
+                     older_than: DateTime.add(DateTime.utc_now(), 86_400, :second)
+                   )
+
+          assert {:ok, %BatchResult{duplicates: 1}} =
+                   Ingress.ingest_batch(ctx.ledger, :retained_member, raw, request)
+
+          assert [%{replay_identity: :compacted, status: :processed}] = receipts(ctx, 1)
+          assert {:ok, 0} = Ingress.reap(ctx.ledger, tenant: 1)
+        end
+
+        @tag skip: System.get_env("ASH_HOOKS_NO_OPTIONAL") == "1"
+        test "returns a bounded Plug 503 on a real store timeout and 200 after durable retry",
+             ctx do
+          enroll_batch(ctx)
+          raw = Jason.encode!([member(20), member(10)])
+          attach_batch_checkpoint(:wait)
+          started = System.monotonic_time(:millisecond)
+          http = Task.async(fn -> post_batch(ctx, raw) end)
+          assert_receive {:batch_checkpoint, worker}, 4_000
+
+          owner = self()
+          holder = Task.async(fn -> hold_batch_store(ctx, owner) end)
+          assert_receive :batch_store_locked, 4_000
+          send(worker, :continue_batch)
+
+          try do
+            conn = Task.await(http, 5_000)
+            assert System.monotonic_time(:millisecond) - started < 5_000
+            assert conn.status == 503
+
+            assert Plug.Conn.get_resp_header(conn, "webhook-error-code") == [
+                     "dependency_unavailable"
+                   ]
+
+            assert Plug.Conn.get_resp_header(conn, "retry-after") == ["60"]
+            assert Plug.Conn.get_resp_header(conn, "request-id") == ["req_batch"]
+          after
+            send(holder.pid, :release_batch_store)
+            Task.await(holder)
+            :telemetry.detach({self(), :wait})
+          end
+
+          assert [%{status: :received}] = receipts(ctx, 1)
+          assert [] = receipts(ctx, 2)
+
+          response = post_batch(ctx, raw)
+          assert response.status == 200
+          assert response.resp_body == "accepted"
+          assert Plug.Conn.get_resp_header(response, "request-id") == ["req_batch"]
+          assert [%{status: :received}] = receipts(ctx, 2)
+
+          assert {:ok, %{results: %{1 => {:ok, 1}, 2 => {:ok, 1}}, total: 2}} =
+                   AshHooks.reap_all(ctx.ledger, tenants: [1, 2])
+        end
+
+        @tag skip: System.get_env("ASH_HOOKS_NO_OPTIONAL") == "1"
+        test "Plug preserves permanent partial refusal and declines malformed envelopes", ctx do
+          enroll_batch(ctx)
+          response = post_batch(ctx, Jason.encode!([member(10), member(30)]))
+          assert response.status == 404
+          assert Plug.Conn.get_resp_header(response, "webhook-error-code") == ["unknown_source"]
+          assert [%{status: :received}] = receipts(ctx, 1)
+
+          assert post_batch(ctx, Jason.encode!(List.duplicate(member(10), 4))).status == 400
+          assert post_batch(ctx, :binary.copy(" ", 1_048_577)).status == 413
+        end
+      end
+
+      defp attach_batch_checkpoint(mode) do
+        id = {self(), mode}
+
+        :ok =
+          :telemetry.attach(id, [:ash_hooks, :ingress, :batch_group], &Members.checkpoint/4, id)
+
+        on_exit(fn -> :telemetry.detach(id) end)
+      end
+
+      defp hold_batch_store(ctx, owner) do
+        Phase.run(ctx.ledger, 2, fn _query ->
+          if @layer == AshPostgres.DataLayer do
+            @repo.query!("LOCK TABLE #{@table}_ledger IN ACCESS EXCLUSIVE MODE")
+          end
+
+          send(owner, :batch_store_locked)
+
+          receive do
+            :release_batch_store -> :ok
+          end
+        end)
+      end
+
+      defp enroll_batch(ctx) do
+        enroll(ctx, :member, 1, "10", Members.topic())
+        enroll(ctx, :member, 2, "20", Members.topic())
+      end
+
+      defp member(portal) do
+        %{
+          "portalId" => portal,
+          "appId" => 71,
+          "subscriptionId" => 2,
+          "eventId" => 9,
+          "occurredAt" => 1_700_000_000_000,
+          "objectId" => 20,
+          "subscriptionType" => Members.topic(),
+          "attemptNumber" => 0,
+          "propertyName" => "email",
+          "propertyValue" => nil
+        }
+      end
+
+      defp batch(ctx, members) do
+        raw = Jason.encode!(members)
+        batch_raw(ctx, raw, batch_request(ctx, raw))
+      end
+
+      defp batch_raw(ctx, raw, request),
+        do: Ingress.ingest_batch(ctx.ledger, :member, raw, request)
+
+      defp batch_request(ctx, raw, time \\ System.system_time(:millisecond)) do
+        %{
+          route_binding: route(:member, nil, nil),
+          method: "POST",
+          request_uri: Members.uri(),
+          headers: Members.headers(ctx.material, raw, time)
+        }
+      end
+
+      defp post_batch(ctx, raw) do
+        request = batch_request(ctx, raw)
+
+        options =
+          AshHooks.Plug.init(
+            resource: ctx.ledger,
+            request_uri: "https://hooks.example.test",
+            resolve: {VerifiedRoutingHost, :plug_route, [request.route_binding]}
+          )
+
+        conn =
+          Plug.Test.conn("POST", Members.uri(), raw)
+          |> Plug.Conn.put_resp_header("request-id", "req_batch")
+
+        conn =
+          Enum.reduce(request.headers, conn, fn {name, value}, conn ->
+            Plug.Conn.put_req_header(conn, name, value)
+          end)
+
+        AshHooks.Plug.call(conn, options)
       end
     end
   end

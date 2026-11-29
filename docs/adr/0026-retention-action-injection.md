@@ -57,3 +57,11 @@ per inbound declaration. A terminal row must precede both the caller's
 cutoff and the package clock minus the retention interval. Equality at either
 cutoff keeps the row. Retention covers the maximum age, future skew, and
 the provider's clock allowance. All cleanup paths must enforce the floor.
+
+## Member receipt retention
+
+Signed-time member routes keep terminal identities for the sender's
+declared fresh-signature retry horizon plus clock allowance, subject to
+the existing signed age and future skew floor. Retained member identities
+use terminal compaction and stay outside ordinary prune. The original
+member payload and verified facts remain available while a handler may run.

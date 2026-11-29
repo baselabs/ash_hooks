@@ -23,6 +23,8 @@ defmodule AshHooks.Inbound do
     verification_keys: :local,
     source_resolution: :route,
     event_context: :legacy,
+    delivery: :single,
+    admission_timeout_ms: 4_500,
     replay_protection: :legacy,
     entities: [],
     __spark_metadata__: nil
@@ -36,6 +38,8 @@ defmodule AshHooks.Inbound do
           source_alias: atom() | nil,
           source_resolution: :route | {:verified, mfa()},
           event_context: :legacy | :verified_facts,
+          delivery: :single | {:members, 1..100},
+          admission_timeout_ms: 1..4_500,
           custody_authority: {:installation | :tenant, module(), AshHooks.Custody.kind()} | nil,
           body_format: :json | :form | nil,
           secret: term(),

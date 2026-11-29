@@ -67,6 +67,8 @@ defmodule AshHooks.Provider do
           {:body | :facts, kind :: atom(), subject_field :: String.t(),
            topic_field :: String.t() | nil}
           | {:independent, kind :: atom()}
+          | {:members, kind :: atom()}
+          | {:members, kind :: atom(), array_field :: String.t()}
   @type ingest_outcome :: {:ok, :created | :duplicate, struct()} | {:error, term()}
   @type handshake_request :: %{
           method: String.t(),
@@ -104,7 +106,14 @@ defmodule AshHooks.Provider do
   """
   @callback response(ingest_outcome()) :: http_response() | :default
 
-  @optional_callbacks handshake: 1, response: 1
+  @doc """
+  Optionally supplies a native HTTP representation for member admission.
+  Plug enforces the acknowledgment status, protocol error code, and retry header.
+  """
+  @callback response_batch(AshHooks.Ingress.BatchResult.outcome()) ::
+              http_response() | :default
+
+  @optional_callbacks handshake: 1, response: 1, response_batch: 1
 
   @typedoc """
   The request context `verify_signature/3` receives as its second argument.
@@ -216,6 +225,27 @@ defmodule AshHooks.Provider do
   """
   @callback verification_coverage() :: :body_only_mac | coverage()
   @optional_callbacks verification_coverage: 0
+
+  @doc """
+  Projects each member exactly once from an authenticated envelope. Check shared
+  application identity and every member's shape before returning any projections.
+  The callback is pure, and its subject, topic and stable fields must be signed.
+  """
+  @callback verified_members(
+              payload :: map() | list(),
+              facts :: map() | nil,
+              AshHooks.Inbound.RouteBinding.t()
+            ) ::
+              {:ok, [AshHooks.Inbound.VerifiedMember.t()]} | {:error, :malformed_payload}
+
+  @doc """
+  Declares the number of seconds in which a sender may freshly sign a retry.
+  Signed-timestamp member routes keep receipts for at least this horizon plus
+  the signed timestamp protocol's clock allowance.
+  """
+  @callback member_retry_horizon() :: non_neg_integer()
+
+  @optional_callbacks verified_members: 3, member_retry_horizon: 0
 
   @doc """
   Optionally checks authenticated source and topic evidence against an enrolled

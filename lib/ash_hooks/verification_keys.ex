@@ -19,9 +19,9 @@ defmodule AshHooks.VerificationKeys do
     if byte_size(body) <= limit, do: :ok, else: {:error, :malformed_payload}
   end
 
-  def decoder(decoder) do
+  def decoder(decoder, strict \\ &StrictJson.decode/1) do
     fn bytes ->
-      with {:ok, value} <- StrictJson.decode(bytes),
+      with {:ok, value} <- strict.(bytes),
            {:ok, ^value} <- decoder.(bytes) do
         {:ok, value}
       else
