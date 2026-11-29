@@ -21,7 +21,7 @@ if Code.ensure_loaded?(Plug.Conn) do
     `:resolve` is called with the conn followed by its configured arguments.
     It must return `{:ok, %{source: atom}}`, optionally including `:tenant`,
     `:scope`, `:connection`, and opaque `:host_context` for ingress, and
-    `:signature_header`, which
+    `:route_binding` for verification-first routes, and `:signature_header`, which
     overrides the plug option of that name for the resolved source. Look up stored endpoint records;
     never trust a path string as a module or tenant. `{:error, :not_found}`
     answers 404 and `{:error, :unavailable}` answers 503, with no ledger write.
@@ -177,6 +177,9 @@ if Code.ensure_loaded?(Plug.Conn) do
       |> Keyword.put(:deadline, deadline)
     end
 
+    defp capture_options(options, %{source_resolution: {:verified, _}}, _started),
+      do: Keyword.update!(options, :length, &min(&1, 1_048_576))
+
     defp capture_options(options, _inbound, _started), do: options
 
     @doc """
@@ -225,18 +228,11 @@ if Code.ensure_loaded?(Plug.Conn) do
       end
     end
 
-    defp deliver(conn, raw, context, %{verification_keys: {:remote, _}}, options, started) do
-      if conn.method in options[:methods] do
-        ctx = request_context(conn, context, options)
+    defp deliver(conn, raw, context, %{verification_keys: {:remote, _}}, options, started),
+      do: deliver_authenticated(conn, raw, context, options, started)
 
-        {provider, outcome} =
-          Ingress.ingest_with_source(options[:resource], context.source, raw, ctx, started)
-
-        answer(conn, remote_response(provider, outcome, options))
-      else
-        refuse(conn, :method_not_allowed, options)
-      end
-    end
+    defp deliver(conn, raw, context, %{source_resolution: {:verified, _}}, options, started),
+      do: deliver_authenticated(conn, raw, context, options, started)
 
     defp deliver(conn, raw, context, inbound, options, _started) do
       case inbound do
@@ -248,6 +244,19 @@ if Code.ensure_loaded?(Plug.Conn) do
 
         _ ->
           deliver_legacy(conn, raw, context, inbound, options)
+      end
+    end
+
+    defp deliver_authenticated(conn, raw, context, options, started) do
+      if conn.method in options[:methods] do
+        ctx = request_context(conn, context, options)
+
+        {provider, outcome} =
+          Ingress.ingest_with_source(options[:resource], context.source, raw, ctx, started)
+
+        answer(conn, remote_response(provider, outcome, options))
+      else
+        refuse(conn, :method_not_allowed, options)
       end
     end
 
@@ -320,7 +329,15 @@ if Code.ensure_loaded?(Plug.Conn) do
 
     defp request_context(conn, context, options) do
       context
-      |> Map.take([:tenant, :scope, :connection, :resolved_source, :host_context, :actor])
+      |> Map.take([
+        :tenant,
+        :scope,
+        :connection,
+        :resolved_source,
+        :host_context,
+        :actor,
+        :route_binding
+      ])
       |> Map.merge(%{headers: conn.req_headers, method: conn.method})
       |> signature(conn, Map.get(context, :signature_header, options[:signature_header]))
       |> request_uri(conn, options[:request_uri])

@@ -16,6 +16,15 @@ defmodule AshHooks.InboundSource do
   Only the enrollment action writes these fields. Restrict access to
   `:read_inbound_source`, `:enroll_remote_keys`, and `:guard_remote_keys`.
 
+  Verification-first sources declare `verified_enrollment :on`. The tenant
+  source records immutable authority, enrollment, subject, topic and provider
+  binding, with a revision of one at enrollment. The named read and guard
+  actions run with the ingress actor. Use `:enroll_verified_source` to create
+  the source and `:renew_verified_enrollment` to advance its revision. Pause
+  and unpause also advance the revision. The host maintains its authorized
+  subject index and provisions the `:unique_verified_enrollment` index across
+  tenants. See the verification-first guide for migration columns.
+
   The extension injects the following attributes for host migrations:
 
   * The declaration-name attribute (`:source` by default) is a required atom.
@@ -52,6 +61,7 @@ defmodule AshHooks.InboundSource do
   """
 
   alias AshHooks.Custody.PublicKey
+  alias AshHooks.InboundSource.VerifiedEnrollment
   alias AshHooks.{KeyLifecycle, Keys, Phase, PrimaryKey, Tenancy}
   alias AshHooks.VerificationKeys.Source, as: RemoteSource
 
@@ -115,7 +125,7 @@ defmodule AshHooks.InboundSource do
   """
   @spec register_public_key(struct(), term(), keyword()) :: {:ok, struct()} | {:error, term()}
   def register_public_key(%resource{} = source, public_key, opts \\ []) do
-    with false <- RemoteSource.enabled?(resource),
+    with false <- RemoteSource.enabled?(resource) or VerifiedEnrollment.enabled?(resource),
          {:ok, _tenant} <- Tenancy.resolve([resource], opts[:tenant]),
          {:ok, _pin} <- PublicKey.new(public_key, opts[:kind]) do
       update(
@@ -218,6 +228,11 @@ defmodule AshHooks.InboundSource do
         type: :keyword_list,
         required: true,
         doc: "Provider alias to module allowlist. Rows store aliases."
+      ],
+      verified_enrollment: [
+        type: {:in, [:off, :on]},
+        default: :off,
+        doc: "Store immutable binding and revision for verification-first source resolution."
       ],
       remote_verification: [
         type: {:in, [:off, :on]},

@@ -25,7 +25,13 @@ defmodule AshHooks.Verifiers.DurableReplay do
 
   defp refusal(_state, %{replay_protection: :legacy, source_binding: nil}), do: nil
 
-  defp refusal(_state, %{replay_protection: mode, source_binding: :authenticated})
+  defp refusal(_state, %{replay_protection: :legacy, source_resolution: {:verified, _}}), do: nil
+
+  defp refusal(_state, %{
+         replay_protection: mode,
+         source_binding: :authenticated,
+         source_resolution: :route
+       })
        when mode != :durable_identity,
        do: "source_binding :authenticated requires replay_protection :durable_identity"
 
@@ -65,6 +71,7 @@ defmodule AshHooks.Verifiers.DurableReplay do
   end
 
   defp enrollment_refusal(_state, %{verification_keys: {:remote, _}}), do: nil
+  defp enrollment_refusal(_state, %{source_resolution: {:verified, _}}), do: nil
 
   defp enrollment_refusal(_state, %{source_record: source} = inbound) when not is_nil(source),
     do: source_record_refusal(inbound)

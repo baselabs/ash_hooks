@@ -12,6 +12,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   endpoint health statistics can use a host's Ash read action and reader
   policies through `:action`, `:actor`, and `:authorize?`. Pages and statistics
   reflect the rows the reader can access.
+- Inbound routes can verify a delivery with route-authority custody or a JWKS
+  profile before resolving an authenticated source and topic. An enrollment
+  revision fences the tenant receipt against pause and renewal.
+- Opt in to verified facts for initial event type and identity callbacks.
+  Recovery reads the facts persisted on the first receipt.
 
 ## [3.11.0] - 2026-11-29
 

@@ -64,3 +64,11 @@ with the resource model.
   to transaction-local policy state. Joined phases do not invoke it again.
 - Hosts own table and queue policies, database roles, and per-tenant scheduling.
   Row security supplements required attribute tenancy and application authorization.
+
+## Verified source lookup
+
+Verification-first declarations may enter without a tenant. They authenticate
+the request and check signed freshness before calling the host's authorized
+subject index. The index contains enrollment metadata. A prebound tenant or
+scope still constrains the result. Every source read and receipt write
+requires the resolved Ash tenant.

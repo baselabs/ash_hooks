@@ -26,6 +26,8 @@ defmodule AshHooks.Verifiers.RemoteKeys do
     if RemoteSource.enabled?(source), do: "remote_verification requires verification_keys :remote"
   end
 
+  defp refusal(_state, %{verification_keys: {:custody, _}}), do: nil
+
   defp refusal(state, %{verification_keys: {:remote, name}} = inbound) do
     profile = profile(state, name)
 
@@ -58,11 +60,19 @@ defmodule AshHooks.Verifiers.RemoteKeys do
   defp protected_replay?(_), do: false
 
   defp provider_or_source_refusal(state, inbound, profile) do
-    case enrollment_refusal(state, inbound.source_record, profile) do
+    case enrollment_for_resolution(state, inbound, profile) do
       nil -> provider_refusal(inbound, profile)
       message -> message
     end
   end
+
+  defp enrollment_for_resolution(_state, %{source_resolution: {:verified, _}}, profile) do
+    if is_nil(profile.audience),
+      do: "a verification-first remote_key_profile requires an authenticated audience"
+  end
+
+  defp enrollment_for_resolution(state, inbound, profile),
+    do: enrollment_refusal(state, inbound.source_record, profile)
 
   defp enrollment_refusal(state, nil, profile) do
     cond do

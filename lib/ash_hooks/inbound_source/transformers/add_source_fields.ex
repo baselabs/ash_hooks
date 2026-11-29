@@ -2,6 +2,7 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceFields do
   @moduledoc false
   use Spark.Dsl.Transformer
   alias Ash.Resource.Builder
+  alias AshHooks.InboundSource.VerifiedEnrollment
   alias AshHooks.VerificationKeys.Source, as: RemoteSource
   alias AshHooks.Verifiers.InjectedAttributes
   alias Spark.Dsl.{Extension, Transformer}
@@ -19,7 +20,8 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceFields do
 
     with :ok <- check_roles(state, roles),
          {:ok, state} <- primary_key(state),
-         {:ok, state} <- inject(state, attributes_spec(state)) do
+         {:ok, state} <- inject(state, attributes_spec(state)),
+         :ok <- check_immutability(state) do
       InjectedAttributes.verify_attributes!(state, :inbound_source, attributes_spec(state))
       add_identities(state, roles)
     end
@@ -30,12 +32,35 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceFields do
     scope = Extension.get_opt(state, [:inbound_source], :scope, [])
     aliases = Keyword.keys(Extension.get_opt(state, [:inbound_source], :providers, []))
 
+    immutable = immutable_options(state)
+
     [
-      {source, :atom, [allow_nil?: false]}
+      {source, :atom, [allow_nil?: false] ++ immutable}
       | Enum.map(scope, fn {name, type, constraints} ->
-          {name, type, [allow_nil?: false, constraints: constraints]}
+          {name, type, [allow_nil?: false, constraints: constraints] ++ immutable}
         end)
     ] ++ fixed_specs(state, aliases)
+  end
+
+  defp check_immutability(state) do
+    immutable =
+      if VerifiedEnrollment.enabled?(state) do
+        for {name, _type, opts} <- attributes_spec(state), opts[:writable?] == false, do: name
+      else
+        []
+      end
+
+    if Enum.any?(
+         Transformer.get_entities(state, [:attributes]),
+         &(&1.name in immutable and &1.writable?)
+       ) do
+      error(
+        state,
+        "verified enrollment attributes are writable only through their declared actions"
+      )
+    else
+      :ok
+    end
   end
 
   defp check_roles(state, roles) do
@@ -71,22 +96,40 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceFields do
 
   defp add_identities(state, roles) do
     with {:ok, state} <- Builder.add_identity(state, :unique_source, roles) do
-      if RemoteSource.enabled?(state),
-        do:
+      cond do
+        VerifiedEnrollment.enabled?(state) ->
+          Builder.add_identity(state, :unique_verified_enrollment, [:verified_enrollment_id],
+            all_tenants?: true
+          )
+
+        RemoteSource.enabled?(state) ->
           Builder.add_identity(state, :unique_remote_audience, [:remote_key_audience],
             all_tenants?: true
-          ),
-        else: {:ok, state}
+          )
+
+        true ->
+          {:ok, state}
+      end
     end
   end
 
   defp fixed_specs(state, aliases) do
-    provider = {:provider, :atom, [allow_nil?: false, constraints: [one_of: aliases]]}
-    paused = {:paused, :boolean, [allow_nil?: false, default: false]}
+    immutable = immutable_options(state)
 
-    if RemoteSource.enabled?(state),
-      do: [provider, paused | RemoteSource.fields()],
-      else: [provider | local_specs(paused)]
+    provider =
+      {:provider, :atom, [allow_nil?: false, constraints: [one_of: aliases]] ++ immutable}
+
+    paused = {:paused, :boolean, [allow_nil?: false, default: false] ++ immutable}
+
+    cond do
+      VerifiedEnrollment.enabled?(state) -> [provider, paused | VerifiedEnrollment.fields()]
+      RemoteSource.enabled?(state) -> [provider, paused | RemoteSource.fields()]
+      true -> [provider | local_specs(paused)]
+    end
+  end
+
+  defp immutable_options(state) do
+    if VerifiedEnrollment.enabled?(state), do: [writable?: false], else: []
   end
 
   defp local_specs(paused) do

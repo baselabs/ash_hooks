@@ -62,3 +62,13 @@ allowlist. Pausing new traffic does not cancel accepted work. Recoverability
 depends on retaining the configured alias implementation for its outstanding
 receipts. Receipt adoption and lifecycle maintenance are tenant-scoped system
 operations; callers must protect access to them.
+
+## Verification-first enrollment
+
+A verified source declares a pinned provider alias and a keyless enrollment
+record. The host's authorized index maps authenticated subjects within an
+authority to immutable enrollment IDs and tenant destinations. Pause,
+unpause and renewal advance the source revision. Ingress checks the
+enrollment and commits the receipt under a revision-conditioned write.
+Claims recover the first receipt's alias, facts and payload even when the
+source is unavailable.

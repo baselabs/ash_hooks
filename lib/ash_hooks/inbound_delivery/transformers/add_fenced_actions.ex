@@ -8,6 +8,7 @@ defmodule AshHooks.InboundDelivery.Transformers.AddFencedActions do
 
   alias Ash.Resource.Builder
   alias Ash.Resource.Change.Builtins
+  alias AshHooks.Inbound
   alias Spark.Dsl.{Extension, Transformer}
 
   def before?(Ash.Resource.Transformers.DefaultAccept), do: true
@@ -50,7 +51,7 @@ defmodule AshHooks.InboundDelivery.Transformers.AddFencedActions do
          {:ok, mark_failed} <- build_mark_failed(retain?),
          {:ok, renew} <- build_renew(retain?),
          {:ok, adopt_legacy_identity} <- build_adopt_legacy_identity(retain?),
-         {:ok, redact_payload} <- build_redact_payload(facts?, retain?),
+         {:ok, redact_payload} <- build_redact_payload(facts?, retain?, dsl_state),
          {:ok, prune} <- build_prune(retain?) do
       # the accept-list decision is PERSISTED for the runtime: the
       # Ingress reads the SAME answer, never a re-derived predicate that
@@ -179,7 +180,12 @@ defmodule AshHooks.InboundDelivery.Transformers.AddFencedActions do
   # the retention field-redaction hook: replaces the stored payload
   # under the caller's claim fence (Ingress.redact_payload/4 gates the
   # WHERE; the action itself is a plain primitive, the fence pattern)
-  defp build_redact_payload(facts?, retain?) do
+  defp build_redact_payload(facts?, retain?, state) do
+    protected =
+      for %Inbound{event_context: :verified_facts, name: name} <-
+            Transformer.get_entities(state, [:webhooks]),
+          do: Atom.to_string(name)
+
     {:ok, payload_set} =
       Builder.build_action_change(Builtins.set_attribute(:payload, arg(:payload)))
 
@@ -192,10 +198,14 @@ defmodule AshHooks.InboundDelivery.Transformers.AddFencedActions do
       arguments: [payload_arg],
       changes:
         legacy_only(retain?) ++
+          protect_facts(protected) ++
           [payload_set] ++
           if(facts?, do: [change(Builtins.set_attribute(:verified_facts, nil))], else: [])
     )
   end
+
+  defp protect_facts([]), do: []
+  defp protect_facts(names), do: [change(Builtins.filter(expr(provider not in ^names)))]
 
   defp build_mark_processed(retain?) do
     Builder.build_action(:update, :mark_processed,

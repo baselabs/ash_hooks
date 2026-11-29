@@ -2,6 +2,7 @@ defmodule AshHooks.InboundSource.Verifiers.Source do
   @moduledoc false
   use Spark.Dsl.Verifier
   alias Ash.Resource.Info
+  alias AshHooks.InboundSource.VerifiedEnrollment
   alias AshHooks.KeyRegistry.Storage
   alias AshHooks.VerificationKeys.Source, as: RemoteSource
   alias Spark.Dsl.{Extension, Verifier}
@@ -40,12 +41,22 @@ defmodule AshHooks.InboundSource.Verifiers.Source do
   end
 
   defp verify_key_source(state) do
-    if RemoteSource.enabled?(state),
-      do: verify_remote(state),
-      else: verify_local(state)
+    cond do
+      VerifiedEnrollment.enabled?(state) and RemoteSource.enabled?(state) ->
+        error(state, "verified_enrollment and remote_verification are exclusive")
+
+      VerifiedEnrollment.enabled?(state) ->
+        verify_keyless(state, "verified_enrollment")
+
+      RemoteSource.enabled?(state) ->
+        verify_keyless(state, "remote_verification")
+
+      true ->
+        verify_local(state)
+    end
   end
 
-  defp verify_remote(state) do
+  defp verify_keyless(state, mode) do
     options = [
       :custodian,
       :key_registry,
@@ -55,7 +66,7 @@ defmodule AshHooks.InboundSource.Verifiers.Source do
     ]
 
     if Enum.any?(options, &Storage.option(state, &1)),
-      do: error(state, "remote_verification refuses local key and custody lifecycle options"),
+      do: error(state, "#{mode} refuses local key and custody lifecycle options"),
       else: :ok
   end
 

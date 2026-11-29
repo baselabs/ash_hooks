@@ -3,6 +3,7 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceActions do
   use Spark.Dsl.Transformer
   alias Ash.Resource.Builder
   alias Ash.Resource.Change.Builtins
+  alias AshHooks.InboundSource.VerifiedEnrollment
   alias AshHooks.KeyLifecycle.Actions
   alias AshHooks.VerificationKeys.Source, as: RemoteSource
   alias Spark.Dsl.Transformer
@@ -16,14 +17,15 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceActions do
   def after?(_), do: false
 
   def transform(state) do
-    state =
-      Enum.reduce([switch(:pause, true), switch(:unpause, false)], state, fn action, acc ->
-        Transformer.add_entity(acc, [:actions], action)
-      end)
+    verified? = VerifiedEnrollment.enabled?(state)
+    switches = [switch(:pause, true, verified?), switch(:unpause, false, verified?)]
+    state = Enum.reduce(switches, state, &Transformer.add_entity(&2, [:actions], &1))
 
-    if RemoteSource.enabled?(state),
-      do: RemoteSource.add_actions(state),
-      else: local_actions(state)
+    cond do
+      verified? -> VerifiedEnrollment.add_actions(state)
+      RemoteSource.enabled?(state) -> RemoteSource.add_actions(state)
+      true -> local_actions(state)
+    end
   end
 
   defp local_actions(state) do
@@ -67,9 +69,10 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceActions do
     )
   end
 
-  defp switch(name, value) do
+  defp switch(name, value, verified?) do
     {:ok, change} = Builder.build_action_change(Builtins.set_attribute(:paused, value))
-    {:ok, action} = Builder.build_action(:update, name, accept: [], changes: [change])
+    changes = if verified?, do: [change, VerifiedEnrollment.advance()], else: [change]
+    {:ok, action} = Builder.build_action(:update, name, accept: [], changes: changes)
     action
   end
 end
