@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+<a id="upgrade-3-13"></a>
+
+## 3.12.0 → 3.13.0
+
+No action is needed. Verified member delivery is opt-in through
+`delivery {:members, max_members}`, and existing routes behave as before.
+
 <a id="upgrade-3-12"></a>
 
 ## 3.11.0 → 3.12.0
