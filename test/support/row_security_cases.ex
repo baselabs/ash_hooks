@@ -353,7 +353,9 @@ defmodule AshHooks.Test.RowSecurityCases do
       ctx.inbound,
       [AshHooks, AshHooks.InboundDelivery],
       quote do
-        unquote(history_reader(quote(do: ^Ash.Expr.ref(:external_event_type) == "selected-history")))
+        unquote(
+          history_reader(quote(do: ^Ash.Expr.ref(:external_event_type) == "selected-history"))
+        )
 
         inbound_delivery do
           ingress_tracking(:on)
@@ -513,7 +515,7 @@ defmodule AshHooks.Test.RowSecurityCases do
 
       policies do
         policy action_type(:read) do
-          authorize_if(expr(reader_id == ^actor(:id)))
+          authorize_if(expr(^Ash.Expr.ref(:reader_id) == ^actor(:id)))
         end
 
         policy action(:blocked_history) do
