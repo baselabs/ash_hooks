@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+<a id="upgrade-3-10"></a>
+
+## 3.9.0 → 3.10.0
+
 ### Remote JWS verification
 
 Start `{AshHooks.VerificationKeys.Cache, []}` in the host's supervisor before

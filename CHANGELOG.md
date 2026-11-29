@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [3.10.0] - 2026-11-29
+
 ### Added
 
 - Inbound routes can verify compact JWS deliveries against an enrolled HTTPS
@@ -20,6 +22,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Inbound prune enforces the configured retention floor for signed-timestamp
   receipts even when the supplied cutoff is newer.
+
+### Fixed
+
+- `use AshHooks.Worker` expands `__MODULE__` in module-valued options, such as
+  `transport: {__MODULE__, :transport}`, as it already expanded aliases.
+  Previously the transport guard raised at compile time.
+- An inbound declaration whose provider returns `:per_connection` from
+  `webhook_secret_scope/0` no longer requires a `secret`. Ingress resolves that
+  key from the request's connection and never reads the declaration secret.
 
 ## [3.9.0] - 2026-11-28
 
@@ -1728,6 +1739,7 @@ see migration notes in [UPGRADING.md](UPGRADING.md).
   either ledger at all, no response-body persistence by default,
   classified-only error strings.
 
+[3.10.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.9.0...baselabs_ash_hooks-v3.10.0
 [3.9.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.8.0...baselabs_ash_hooks-v3.9.0
 [3.8.0]: https://github.com/baselabs/ash_hooks/compare/v3.7.0...baselabs_ash_hooks-v3.8.0
 [3.7.0]: https://github.com/baselabs/ash_hooks/compare/v3.6.0...v3.7.0
