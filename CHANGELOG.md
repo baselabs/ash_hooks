@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [3.11.0] - 2026-11-29
+
 ### Changed
 
 - Inbound declarations with per-connection providers now reject `secret` at
@@ -1745,6 +1747,7 @@ see migration notes in [UPGRADING.md](UPGRADING.md).
   either ledger at all, no response-body persistence by default,
   classified-only error strings.
 
+[3.11.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.10.0...baselabs_ash_hooks-v3.11.0
 [3.10.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.9.0...baselabs_ash_hooks-v3.10.0
 [3.9.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.8.0...baselabs_ash_hooks-v3.9.0
 [3.8.0]: https://github.com/baselabs/ash_hooks/compare/v3.7.0...baselabs_ash_hooks-v3.8.0
