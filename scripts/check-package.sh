@@ -49,6 +49,7 @@ with tarfile.open(fileobj=io.BytesIO(content), mode='r:gz') as inner:
         'documentation/dsls/DSL-AshHooks.OutboundEvent.md',
     }
     assert required <= names, f'missing package surfaces: {sorted(required - names)}'
+    assert not any(name == 'test' or name.startswith('test/') for name in names), 'test files in archive'
     assert not any('.DS_Store' in name for name in names), 'OS metadata in archive'
     checked_links = 0
     for member in inner.getmembers():

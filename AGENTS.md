@@ -5,13 +5,20 @@ SQLite, PostgreSQL connection variables, and real receiver setup.
 
 ## Build and test
 
-- **Build.** `mix compile --warnings-as-errors`.
-- **Covering tests.** `mix test <paths>` for changed files and their direct dependents. Changes
-  to storage, tenancy, or the worker also run those paths with `ASH_HOOKS_POSTGRES=1`.
-- **Before a push.** Run `MIX_ENV=test mix precommit` and the covering tests.
-- **Exceptions.** A change to the minimum supported Ash graph runs the full suite through
-  `scripts/check-ash-floor.exs` as CONTRIBUTING.md describes. A Livebook change runs against
-  the candidate archive with `scripts/run-livebook.sh`.
+Push a work branch outside `main` and `kci/**` to start `.github/workflows/quick.yml` on
+GitHub-hosted runners. Read its result once after it finishes, without polling. Fix failures in
+a new commit.
+The workflow checks formatting, runs `mix compile --warnings-as-errors` and `mix credo --strict`,
+and runs the SQLite tests chosen by `MIX_ENV=test mix covering_tests origin/main`. Changes to
+storage, tenancy, the worker, or other PostgreSQL-dependent paths also run those tests with
+`ASH_HOOKS_POSTGRES=1` against the platform engine and a real webhook receiver.
+
+Run the CI precheck on `kci/<topic>`. Landing uses the `qualified` job on `kci/<full SHA>` for
+the exact commit. Keep builds and tests on GitHub-hosted runners.
+
+CI runs the full suite through `scripts/check-ash-floor.exs` for changes to the minimum
+supported Ash graph. For Livebook changes, CI runs `scripts/run-livebook.sh` against the
+candidate archive.
 
 The development default and every CI lane are pinned only in `.tool-versions` files, read by `scripts/toolchain.sh`.
 

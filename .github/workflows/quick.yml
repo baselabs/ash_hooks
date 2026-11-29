@@ -1,0 +1,122 @@
+name: Quick
+
+on:
+  push:
+    branches-ignore: [main, 'kci/**']
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  toolchain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1 # twice the estimated 30s for checkout and reading the pins
+    outputs:
+      elixir: ${{ steps.toolchain.outputs.elixir }}
+      otp: ${{ steps.toolchain.outputs.otp }}
+      receiver: ${{ steps.receiver.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/toolchain
+        id: toolchain
+      - name: Read the receiver image pinned by CI
+        id: receiver
+        run: |
+          image=$(grep -oE 'ghcr\.io/tarampampam/webhook-tester:[^[:space:]]+@sha256:[0-9a-f]{64}' .github/workflows/ci.yml | sort -u)
+          [[ "$image" =~ ^ghcr\.io/tarampampam/webhook-tester:[0-9.]+@sha256:[0-9a-f]{64}$ ]]
+          printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
+
+  quick:
+    needs: toolchain
+    runs-on: ubuntu-24.04
+    # Twice the estimated 10 minutes for a cold build and both full test lanes.
+    timeout-minutes: 20
+    env:
+      MIX_ENV: test
+      ASH_HOOKS_HTTPBUN: "0"
+      ASH_HOOKS_TEST_PG_HOST: 127.0.0.1
+      ASH_HOOKS_TEST_PG_PORT: "5432"
+      # Disposable fixture values, as in ci.yml's postgres job.
+      ASH_HOOKS_TEST_PG_USER: postgres
+      ASH_HOOKS_TEST_PG_PASSWORD: postgres
+      ASH_HOOKS_TEST_PG_DATABASE: ash_hooks_test
+    services:
+      receiver:
+        image: ${{ needs.toolchain.outputs.receiver }}
+        env:
+          STORAGE_DRIVER: memory
+          AUTO_CREATE_SESSIONS: "true"
+          MAX_REQUESTS: "1000"
+        ports:
+          - 52871:8080
+    steps:
+      # The selector compares HEAD with its merge base on origin/main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/beam
+        with:
+          elixir: ${{ needs.toolchain.outputs.elixir }}
+          otp: ${{ needs.toolchain.outputs.otp }}
+      # cache-warmer.yml is the sole writer of this test-lane cache.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            deps
+            _build
+          key: test-${{ needs.toolchain.outputs.elixir }}-${{ needs.toolchain.outputs.otp }}-noopt--${{ hashFiles('mix.lock') }}
+      - run: mix deps.get --check-locked
+      - run: mix format --check-formatted
+      - run: mix compile --warnings-as-errors
+      - run: mix credo --strict
+      - name: Select covering tests
+        id: select
+        run: |
+          selection="$RUNNER_TEMP/ash-hooks-covering-tests"
+          MIX_ENV="test" mix covering_tests origin/main --with-postgres > "$selection"
+          read -r postgres < "$selection"
+          [[ "$postgres" == true || "$postgres" == false ]]
+          printf 'postgres=%s\n' "$postgres" >> "$GITHUB_OUTPUT"
+      - name: Start PostgreSQL
+        if: steps.select.outputs.postgres == 'true'
+        uses: ./.github/actions/postgres
+        with:
+          lane: engine
+          mode: start
+      - name: Wait for the real receiver
+        if: steps.select.outputs.postgres == 'true'
+        run: curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:52871/api/version
+      - name: Run covering tests
+        run: |
+          selection="$RUNNER_TEMP/ash-hooks-covering-tests"
+          trap 'rm -f -- "$selection"' EXIT
+          mapfile -t result < "$selection"
+          case "${result[1]}" in
+            none) echo 'No covering tests selected'; exit 0 ;;
+            all) tests=() ;;
+            *) tests=("${result[@]:1}") ;;
+          esac
+
+          # The Livebook test fetches Hex dependencies in the qualification lane.
+          mix test --exclude livebook "${tests[@]}"
+          if [ "${result[0]}" = true ]; then
+            ASH_HOOKS_POSTGRES=1 ASH_HOOKS_REAL_RECEIVER_PORT=52871 \
+              mix test --exclude livebook "${tests[@]}"
+          fi
+      - name: Stop PostgreSQL
+        if: always() && steps.select.outputs.postgres == 'true'
+        uses: ./.github/actions/postgres
+        with:
+          lane: engine
+          mode: stop

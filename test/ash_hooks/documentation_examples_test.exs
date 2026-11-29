@@ -1245,6 +1245,7 @@ defmodule AshHooks.DocumentationGateTest do
   end
 
   @tag :real_receiver
+  @tag :livebook
   @tag timeout: 600_000
   test "every Livebook cell runs headlessly against the candidate archive and real receiver" do
     root = File.cwd!()

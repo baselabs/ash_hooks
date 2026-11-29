@@ -17,15 +17,6 @@ application uses:
 config :ash, default_string_length_count: :codepoints
 ```
 
-Install dependencies and run the default suite (SQLite):
-
-<!-- not-run: These commands install dependencies and run the contributor project checks. -->
-```sh
-mix deps.get
-mix compile --warnings-as-errors
-mix test
-```
-
 Ordinary tests use the repository's SQLite test application. PostgreSQL tests require a
 real PostgreSQL 16 or later service and run only when `ASH_HOOKS_POSTGRES=1` is set. Configure the
 connection with `ASH_HOOKS_TEST_PG_HOST`, `ASH_HOOKS_TEST_PG_PORT`,
@@ -64,12 +55,15 @@ Coverage is 100% of the surface declared in `mix.exs`; whole-module exclusions a
 outside that denominator. Do not add an exclusion to hide reachable runtime behavior.
 Add a meaningful test for reachable behavior or remove an unreachable branch.
 
-Run focused checks while developing. Before a push, run:
-
-<!-- not-run: This runs the contributor project qualification and changes generated build artifacts. -->
-```sh
-mix precommit
-```
+Push your work branch outside `main` and `kci/**` for quick checks on GitHub-hosted runners.
+Read the result once after it finishes, without polling, and fix failures in a new commit.
+The workflow checks formatting, compiles with warnings as errors, runs Credo in strict mode, and
+runs the SQLite tests chosen by `MIX_ENV=test mix covering_tests origin/main`. The selector covers
+changed tests and tests for changed, deleted, or renamed library modules and their direct
+dependents. Shared build and test inputs select the whole suite. For storage, tenancy,
+worker, and other PostgreSQL-dependent changes, the workflow also runs the selected tests
+against the platform PostgreSQL engine and real receiver. Public HTTPS and Livebook examples
+run in qualification.
 
 CI fetches project dependencies from committed locks with `--check-locked`.
 A change to the package requirements or to a supported floor
@@ -91,9 +85,9 @@ after an advisory, name it; the script unlocks it and resolves again:
 elixir scripts/check-ash-floor.exs --update-lock db_connection
 ```
 
-CI does not run on pull requests. A maintainer runs the full workflow on the
-exact commit before it reaches `main`, and reports any failure on the pull
-request.
+The CI precheck runs on a push to `kci/<topic>`. To land a change, a maintainer runs the
+full workflow on `kci/<full SHA>` and moves `main` only after `qualified` passes for that
+exact commit. The PostgreSQL job runs `mix precommit` as part of qualification.
 
 CI only restores build caches. The one writer is
 `.github/workflows/cache-warmer.yml`, which runs hourly on `main` and builds each
@@ -101,8 +95,8 @@ key CI restores from the committed lock: every test lane (the default lane with
 its Dialyzer PLTs), the floor and dev. A commit that changes `mix.lock` qualifies
 on a cold build until the warmer next runs.
 
-To qualify the full suite on exact Ash 3.38.1 and Spark 2.7.6, configure PostgreSQL
-and the local receiver as described above, then run:
+CI's PostgreSQL job qualifies the full suite on exact Ash 3.38.1 and Spark 2.7.6 with its
+PostgreSQL service and real receiver. The job runs:
 
 <!-- not-run: This requires configured PostgreSQL and local receiver services and sends a request to a public HTTPS receiver. -->
 ```sh
@@ -117,6 +111,8 @@ unchanged by using `_build/ash-floor` for the minimum supported graph and removi
 on exit. Ash requires Spark 2.7.6 or later; older Spark versions cannot resolve
 with the supported Ash floor. Opt-in
 public HTTPS checks run in CI qualification and are excluded from ordinary tests.
+
+CI runs Livebook changes through `scripts/run-livebook.sh` against the candidate Hex archive.
 
 ## Documentation and confidentiality checks
 
