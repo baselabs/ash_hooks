@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+<a id="upgrade-3-12"></a>
+
+## 3.11.0 → 3.12.0
+
+No action is needed. Verified source binding and reader-policy history reads
+are opt-in, and existing declarations and calls behave as before.
+
 <a id="upgrade-3-11"></a>
 
 ## 3.10.0 → 3.11.0
