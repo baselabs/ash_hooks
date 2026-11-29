@@ -82,7 +82,7 @@ defmodule AshHooks.Delivery do
   alias AshHooks.Errors.Unknown.{KeyUnavailable, UnknownError}
   alias AshHooks.Http.{Headers, Request}
   alias AshHooks.KeyRegistry.Transitions
-  alias AshHooks.{OutboundBinding, PrimaryKey, RepoBinding, Signing, Tenancy}
+  alias AshHooks.{Keyset, OutboundBinding, PrimaryKey, RepoBinding, Signing, Tenancy}
   alias Spark.Dsl.Extension
 
   # Secret markers are
@@ -132,6 +132,22 @@ defmodule AshHooks.Delivery do
                             "application/octet-stream"
                           ])
 
+  @typedoc "Filters, pagination, and Ash read options for the delivery log."
+  @type list_options :: [
+          endpoint_id: term(),
+          status: [atom()],
+          event_type: String.t(),
+          test: boolean(),
+          from: DateTime.t(),
+          to: DateTime.t(),
+          limit: pos_integer(),
+          after: String.t(),
+          tenant: term(),
+          actor: term(),
+          action: atom(),
+          authorize?: boolean()
+        ]
+
   @doc """
   Lists delivery rows by filter with keyset pagination (newest first),
   providing the delivery-log view behind endpoint pages and resend UIs.
@@ -150,21 +166,28 @@ defmodule AshHooks.Delivery do
       malformed cursor is `{:error, :invalid_cursor}`).
     * `:tenant`: required on multitenant resources (the named
       `{:error, :tenant_required}` pre-flight otherwise).
+    * `:actor`: the reader passed to Ash. Supplying this option enables
+      authorization by default.
+    * `:action`: the resource's read action name (default: the primary read).
+      An unknown name or a non-read action returns `{:error, :invalid_action}`.
+    * `:authorize?`: overrides the authorization default (`false` when `:actor`
+      is omitted). A non-boolean returns `{:error, :invalid_authorize?}`.
 
   The resource needs `inserted_at` (add `timestamps()`) and an `:id`
   attribute (the keyset tiebreak); otherwise the call fails with the
   named error before any data access.
 
   Returns `{:ok, %{records: [row], next_cursor: binary | nil}}`.
+  A full page's cursor comes from its last returned row. Rows filtered by
+  policies do not affect the cursor. A policy refusal returns the Ash
+  forbidden error.
   """
-  @spec list(module(), keyword()) ::
+  @spec list(module(), list_options()) ::
           {:ok, %{records: [struct()], next_cursor: binary() | nil}} | {:error, term()}
   def list(deliv_mod, opts \\ []) do
-    alias AshHooks.{Keyset, Tenancy}
-
     with {:ok, tenant} <- Tenancy.resolve([deliv_mod], opts[:tenant]),
          :ok <- require_list_columns(deliv_mod) do
-      Keyset.read_page(deliv_mod, opts, :inserted_at, &list_filters(&1, opts), tenant)
+      Keyset.read_page(deliv_mod, opts, :inserted_at, &list_filters(&1, opts), tenant, opts)
     end
   end
 

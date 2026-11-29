@@ -18,7 +18,7 @@ defmodule AshHooks.EndpointHealth do
   require Ash.Expr
   require Ash.Query
 
-  alias AshHooks.{Endpoint, Tenancy}
+  alias AshHooks.{Endpoint, Phase, Tenancy}
   alias Spark.Dsl.Extension
 
   @typedoc "One endpoint's trailing-window health."
@@ -35,6 +35,19 @@ defmodule AshHooks.EndpointHealth do
           latency_p99_ms: non_neg_integer() | nil
         }
 
+  @typedoc "The attempt window and Ash read options for endpoint statistics."
+  @type stats_options :: [
+          endpoint_id: term(),
+          window_seconds: pos_integer(),
+          now: DateTime.t(),
+          from: DateTime.t(),
+          to: DateTime.t(),
+          tenant: term(),
+          actor: term(),
+          action: atom(),
+          authorize?: boolean()
+        ]
+
   @doc """
   Computes one endpoint's health over the trailing window of its attempt
   rows (requires an `AshHooks.OutboundAttempt` resource).
@@ -44,18 +57,26 @@ defmodule AshHooks.EndpointHealth do
   and `:tenant`. When supplying explicit bounds, provide `:from`; `:to`
   is optional. Supplying `:to` alone returns `{:error, :from_required}`.
 
+  `:actor` is passed to Ash and enables authorization by default when supplied.
+  `:action` names a read action (default: the primary read). An unknown name or
+  a non-read action returns `{:error, :invalid_action}`. `:authorize?` overrides
+  the default (`false` when `:actor` is omitted) and must be a boolean, or the
+  function returns `{:error, :invalid_authorize?}`.
+
+  Statistics use only the rows the action and its policies admit. A policy
+  refusal returns the Ash forbidden error.
 
   <!-- not-run: These sample statistics require a host attempt resource and stored delivery history. -->
 
       {:ok, %{attempts: 40, success_rate: 0.925, latency_p50_ms: 120}} =
         AshHooks.EndpointHealth.stats(MyApp.Attempt, endpoint_id: endpoint.id)
   """
-  @spec stats(module(), keyword()) :: {:ok, stats()} | {:error, term()}
+  @spec stats(module(), stats_options()) :: {:ok, stats()} | {:error, term()}
   def stats(attempts_mod, opts \\ []) do
     with {:ok, endpoint_id} <- require_endpoint_id(opts[:endpoint_id]),
          :ok <- validate_bounds(opts),
          {:ok, tenant} <- Tenancy.resolve([attempts_mod], opts[:tenant]),
-         {:ok, rows} <- window_attempts(attempts_mod, endpoint_id, opts, tenant) do
+         {:ok, rows} <- window_attempts(attempts_mod, endpoint_id, opts, tenant, opts) do
       {:ok, compute_stats(rows)}
     end
   end
@@ -92,7 +113,7 @@ defmodule AshHooks.EndpointHealth do
     with {:ok, tenant} <- Tenancy.resolve([endpoints_mod, attempts_mod], opts[:tenant]),
          policy when policy != nil <- Endpoint.auto_disable_policy(endpoints_mod),
          {:ok, endpoints} <-
-           AshHooks.Phase.run(
+           Phase.run(
              endpoints_mod,
              tenant,
              &Ash.read(&1, authorize?: false, tenant: tenant)
@@ -120,8 +141,11 @@ defmodule AshHooks.EndpointHealth do
   # the warning band clears it so later failures start a new warning cycle.
   defp sweep_one(endpoint, attempts_mod, policy, now, tenant, {disabled, warned, failed_reads}) do
     from = DateTime.add(now, -policy.failure_window_seconds, :second)
+    window = [from: from, to: now]
 
-    case window_attempts(attempts_mod, endpoint_id_of(endpoint), [from: from, to: now], tenant) do
+    case window_attempts(attempts_mod, endpoint_id_of(endpoint), window, tenant,
+           authorize?: false
+         ) do
       {:ok, rows} ->
         total = length(rows)
         failed = count_failed(rows)
@@ -196,7 +220,7 @@ defmodule AshHooks.EndpointHealth do
     if warned_previously?(endpoint) do
       false
     else
-      AshHooks.Phase.bulk(
+      Phase.bulk(
         endpoint.__struct__
         |> Ash.Query.do_filter(AshHooks.PrimaryKey.filter(endpoint))
         |> Ash.Query.filter(is_nil(disable_warned_at)),
@@ -221,7 +245,7 @@ defmodule AshHooks.EndpointHealth do
       stamped_at = endpoint.disable_warned_at
 
       _ =
-        AshHooks.Phase.bulk(
+        Phase.bulk(
           endpoint.__struct__
           |> Ash.Query.do_filter(AshHooks.PrimaryKey.filter(endpoint))
           |> Ash.Query.filter(disable_warned_at == ^stamped_at),
@@ -247,7 +271,7 @@ defmodule AshHooks.EndpointHealth do
     stamped_at = endpoint.disable_warned_at
 
     committed =
-      AshHooks.Phase.bulk(
+      Phase.bulk(
         endpoint.__struct__
         |> Ash.Query.do_filter(AshHooks.PrimaryKey.filter(endpoint))
         |> Ash.Query.do_filter(%{switch => Map.fetch!(endpoint, switch)})
@@ -290,18 +314,15 @@ defmodule AshHooks.EndpointHealth do
   # endpoint's rows, not the ledger's), and in-memory bounds compare
   # identically on every supported data layer; no storage-format text
   # comparisons anywhere.
-  defp window_attempts(attempts_mod, endpoint_id, opts, tenant) do
+  defp window_attempts(attempts_mod, endpoint_id, opts, tenant, read_opts) do
     {from, to} = bounds(opts)
 
     endpoint = Ash.Expr.ref(:endpoint_id)
     expression = Ash.Expr.expr(^endpoint == ^endpoint_id)
 
-    AshHooks.Phase.run(
-      attempts_mod
-      |> Ash.Query.do_filter(expression),
-      tenant,
-      &Ash.read(&1, authorize?: false, tenant: tenant)
-    )
+    attempts_mod
+    |> Ash.Query.do_filter(expression)
+    |> Phase.read(tenant, read_opts)
     |> case do
       {:ok, rows} ->
         {:ok,

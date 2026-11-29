@@ -65,6 +65,7 @@ defmodule AshHooks.Test.RowSecurityCases do
   import ExUnit.Assertions
   require Ash.Tracer
   import ExUnit.Callbacks, only: [on_exit: 1, start_supervised!: 1]
+  alias Ash.Error.Forbidden
   alias Ash.Resource.Info
 
   alias AshHooks.{
@@ -73,8 +74,10 @@ defmodule AshHooks.Test.RowSecurityCases do
     Endpoint,
     EndpointHealth,
     Ingress,
+    Keyset,
     OutboundAttempt,
     OutboundEvent,
+    Phase,
     PrimaryKey
   }
 
@@ -308,6 +311,8 @@ defmodule AshHooks.Test.RowSecurityCases do
       ctx.delivery,
       [AshHooks.OutboundDelivery],
       quote do
+        unquote(history_reader())
+
         outbound_delivery do
           resend_tracking(:on)
           test_tracking(:on)
@@ -328,7 +333,7 @@ defmodule AshHooks.Test.RowSecurityCases do
       end
     )
 
-    compile_resource(ctx, ctx.attempt, [AshHooks.OutboundAttempt], quote(do: nil))
+    compile_resource(ctx, ctx.attempt, [AshHooks.OutboundAttempt], history_reader())
 
     compile_resource(
       ctx,
@@ -481,6 +486,39 @@ defmodule AshHooks.Test.RowSecurityCases do
     end
   end
 
+  defp history_reader do
+    quote do
+      attributes do
+        attribute(:reader_id, :string)
+      end
+
+      actions do
+        read :test_history do
+          filter(expr(test == true))
+
+          pagination do
+            offset?(true)
+            required?(false)
+            paginate_by_default?(true)
+            default_limit(1)
+          end
+        end
+
+        read :blocked_history
+      end
+
+      policies do
+        policy action_type(:read) do
+          authorize_if(expr(reader_id == ^actor(:id)))
+        end
+
+        policy action(:blocked_history) do
+          authorize_if(never())
+        end
+      end
+    end
+  end
+
   defp compile_resource(ctx, module, extensions, body, compile? \\ true) do
     storage = if ctx.layer == AshPostgres.DataLayer, do: :postgres, else: :sqlite
     name = "row_security_" <> Macro.underscore(List.last(Module.split(module)))
@@ -501,6 +539,8 @@ defmodule AshHooks.Test.RowSecurityCases do
 
     timestamps =
       if AshHooks.KeyRegistry in extensions, do: quote(do: nil), else: quote(do: timestamps())
+
+    authorizers = if module in [ctx.delivery, ctx.attempt], do: [Ash.Policy.Authorizer], else: []
 
     defaults =
       if module == ctx.subscription,
@@ -546,7 +586,8 @@ defmodule AshHooks.Test.RowSecurityCases do
           use Ash.Resource,
             domain: unquote(ctx.domain),
             data_layer: unquote(ctx.layer),
-            extensions: unquote(extensions)
+            extensions: unquote(extensions),
+            authorizers: unquote(authorizers)
 
           unquote(storage)
 
@@ -919,6 +960,184 @@ defmodule AshHooks.Test.RowSecurityCases do
                  "SELECT count(*) FROM #{table(ctx.endpoint)} WHERE id = '#{endpoint.id}'"
                )
     end
+  end
+
+  def policy_scoped_history(ctx) do
+    {opts, newest, oldest} = seed_policy_history(ctx)
+
+    assert_reader_pages(&Delivery.list(ctx.delivery, &1), :inserted_at, opts, newest, oldest)
+
+    assert_reader_pages(
+      &OutboundAttempt.list(ctx.attempt, &1),
+      :attempted_at,
+      opts,
+      newest,
+      oldest
+    )
+
+    assert {:ok, %{attempts: 2, succeeded: 2, failed: 0, latency_p99_ms: 40}} =
+             EndpointHealth.stats(ctx.attempt, opts)
+
+    assert {:ok, %{attempts: 1, succeeded: 1, failed: 0, latency_p99_ms: 10}} =
+             EndpointHealth.stats(ctx.attempt, Keyword.put(opts, :action, :test_history))
+  end
+
+  defp assert_reader_pages(list, time_field, opts, newest, oldest) do
+    assert {:ok, %{records: [first], next_cursor: first_cursor}} = list.(opts ++ [limit: 1])
+    assert first.event_uuid == newest
+    assert first.tenant_id == opts[:tenant]
+
+    assert Keyset.decode_cursor(first_cursor) ==
+             {:ok, %{time: Map.fetch!(first, time_field), id: first.id}}
+
+    assert {:ok, %{records: [last], next_cursor: last_cursor}} =
+             list.(opts ++ [limit: 1, after: first_cursor])
+
+    assert last.event_uuid == oldest
+    assert {:ok, %{records: [], next_cursor: nil}} = list.(opts ++ [limit: 1, after: last_cursor])
+
+    first_id = first.id
+    last_id = last.id
+
+    assert {:ok, %{records: [%{id: ^first_id}, %{id: ^last_id}], next_cursor: nil}} =
+             list.(opts ++ [limit: 3])
+
+    assert {:ok, %{records: [%{id: ^last_id}], next_cursor: nil}} =
+             list.(opts ++ [action: :test_history])
+  end
+
+  def policy_history_options(ctx) do
+    {opts, _, _} = seed_policy_history(ctx)
+    system_opts = Keyword.delete(opts, :actor)
+
+    assert_history_options(&Delivery.list(ctx.delivery, &1), opts)
+    assert_history_options(&OutboundAttempt.list(ctx.attempt, &1), opts)
+    assert_history_options(&EndpointHealth.stats(ctx.attempt, &1), opts)
+
+    assert {:ok, %{records: [_, _, _, _, _]}} = Delivery.list(ctx.delivery, system_opts)
+    assert {:ok, %{records: [_, _, _, _, _]}} = OutboundAttempt.list(ctx.attempt, system_opts)
+
+    assert {:ok, %{attempts: 5, succeeded: 2, failed: 3, latency_p99_ms: 50}} =
+             EndpointHealth.stats(ctx.attempt, system_opts)
+
+    assert {:ok, %{records: [_, _, _, _, _]}} =
+             Delivery.list(ctx.delivery, opts ++ [authorize?: false])
+
+    assert {:ok, %{records: [_, _, _, _, _]}} =
+             OutboundAttempt.list(ctx.attempt, opts ++ [authorize?: false])
+
+    assert {:ok, %{attempts: 5}} = EndpointHealth.stats(ctx.attempt, opts ++ [authorize?: false])
+  end
+
+  defp assert_history_options(read, opts) do
+    assert {:error, %Forbidden{}} = read.(opts ++ [action: :blocked_history])
+    assert {:error, %Forbidden{}} = read.(Keyword.put(opts, :actor, nil))
+
+    system_opts = Keyword.delete(opts, :actor)
+    assert {:error, %Forbidden{}} = read.(system_opts ++ [authorize?: true])
+    assert {:ok, _} = read.(system_opts ++ [action: :blocked_history])
+  end
+
+  def policy_history_validation(ctx) do
+    opts = [tenant: "tenant_a", endpoint_id: Ash.UUID.generate(), actor: %{id: "reader"}]
+
+    temporarily_unavailable(ctx, ctx.delivery, fn ->
+      assert_invalid_history_options(&Delivery.list(ctx.delivery, &1), opts)
+    end)
+
+    temporarily_unavailable(ctx, ctx.attempt, fn ->
+      assert_invalid_history_options(&OutboundAttempt.list(ctx.attempt, &1), opts)
+      assert_invalid_history_options(&EndpointHealth.stats(ctx.attempt, &1), opts)
+    end)
+  end
+
+  defp assert_invalid_history_options(read, opts) do
+    assert {:error, :invalid_action} = read.(opts ++ [action: :missing_history])
+    assert {:error, :invalid_action} = read.(opts ++ [action: :destroy])
+    assert {:error, :invalid_authorize?} = read.(opts ++ [authorize?: "true"])
+  end
+
+  def policy_history_sweep(ctx) do
+    tenant = "tenant_a"
+    [{^tenant, endpoint}] = seed(ctx, "https://hooks.example.test/hook", [tenant])
+    now = ~U[2026-10-01 12:01:00.000000Z]
+
+    seed_history_row(ctx, endpoint, tenant, "hidden", "other", 1)
+
+    assert {:ok, %{attempts: 0}} =
+             EndpointHealth.stats(ctx.attempt,
+               tenant: tenant,
+               endpoint_id: endpoint.id,
+               now: now,
+               actor: %{id: "reader"}
+             )
+
+    assert {:ok, %{disabled: 0, warned: 1, unread: 0}} =
+             EndpointHealth.sweep(ctx.endpoint, ctx.attempt,
+               tenant: tenant,
+               now: now,
+               actor: %{id: "reader"},
+               action: :blocked_history,
+               authorize?: true
+             )
+  end
+
+  defp seed_policy_history(ctx) do
+    tenant = "tenant_a"
+    [{^tenant, endpoint}] = seed(ctx, "https://hooks.example.test/hook", [tenant])
+    newest = "visible-newest"
+    oldest = "visible-oldest"
+
+    seed_history_row(ctx, endpoint, "tenant_b", newest, "reader", 6)
+    seed_history_row(ctx, endpoint, tenant, "hidden-newest", "other", 5)
+    seed_history_row(ctx, endpoint, tenant, newest, "reader", 4)
+    seed_history_row(ctx, endpoint, tenant, "hidden-between", "other", 3)
+    seed_history_row(ctx, endpoint, tenant, oldest, "reader", 1)
+    seed_history_row(ctx, endpoint, tenant, "hidden-oldest", "other", 0)
+
+    opts = [
+      tenant: tenant,
+      endpoint_id: endpoint.id,
+      now: ~U[2026-10-01 12:01:00.000000Z],
+      actor: %{id: "reader"}
+    ]
+
+    {opts, newest, oldest}
+  end
+
+  defp seed_history_row(ctx, endpoint, tenant, event_uuid, reader_id, second) do
+    time = DateTime.add(~U[2026-10-01 12:00:00.000000Z], second, :second)
+    test? = rem(second, 2) == 1
+    delivery_input = Map.put(delivery_input(endpoint, event_uuid), :test, test?)
+
+    delivery =
+      insert_history_row(ctx.delivery, tenant, :dispatch, delivery_input, %{
+        reader_id: reader_id,
+        inserted_at: time
+      })
+
+    attempt = %{
+      delivery_pk: PrimaryKey.encode(delivery),
+      endpoint_id: endpoint.id,
+      event_uuid: event_uuid,
+      event_type: "event",
+      attempt: 1,
+      outcome: if(reader_id == "reader", do: :succeeded, else: :dead_letter),
+      latency_ms: second * 10,
+      attempted_at: time,
+      test: test?
+    }
+
+    insert_history_row(ctx.attempt, tenant, :record, attempt, %{reader_id: reader_id})
+  end
+
+  defp insert_history_row(resource, tenant, action, input, attrs) do
+    Phase.run(resource, tenant, fn ->
+      resource
+      |> Ash.Changeset.for_create(action, input, tenant: tenant, authorize?: false)
+      |> Ash.Changeset.force_change_attributes(attrs)
+      |> Ash.create!(authorize?: false, tenant: tenant)
+    end)
   end
 
   def subscription_pages(ctx) do

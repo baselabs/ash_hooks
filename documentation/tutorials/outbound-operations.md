@@ -127,3 +127,34 @@ state; rearm terminal deliveries with `Delivery.resend/2` or the retained-event
 replay in the recovery guide. Protect disable, reenable, replay, and history reads
 with application policies. Prune attempt history only after the window needed
 for health and incident investigation.
+
+## Scope history and health to a reader
+
+On the host's delivery and attempt resources, enable `Ash.Policy.Authorizer`
+and declare a read policy. For example, if both resources have a host-managed
+`owner_id`, this policy admits rows owned by the current reader.
+
+<!-- not-run: This fragment requires host delivery and attempt resources with an owner_id attribute. -->
+```elixir
+policies do
+  policy action_type(:read) do
+    authorize_if expr(owner_id == ^actor(:id))
+  end
+end
+```
+
+Pass `actor: current_user` to `AshHooks.Delivery.list/2`,
+`AshHooks.OutboundAttempt.list/2`, or `AshHooks.EndpointHealth.stats/2`. On
+multitenant resources, also pass `tenant:`. The primary read action is the
+default. To select another read action, pass `action: :your_read_action`.
+Use actions that can run without required arguments or required Ash pagination.
+Use action filters for additional row selection. The list functions apply their
+own sort and page size.
+
+Supplying `:actor` enables authorization by default. An explicit boolean
+`:authorize?` overrides that default. Calls without either option retain the
+system read behavior. A policy refusal returns the Ash forbidden error.
+Statistics use the admitted attempts. A full page's `next_cursor` comes from
+its last returned row, even when it is the last nonempty page. Rows excluded
+by policies do not affect the cursor. Scheduled health sweeps use all attempts
+in the tenant's window through the system read.

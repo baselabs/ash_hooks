@@ -11,6 +11,7 @@ defmodule AshHooks.Keyset do
   """
 
   alias Ash.Resource.Info
+  alias AshHooks.Phase
 
   @default_limit 50
   @max_limit 500
@@ -74,7 +75,20 @@ defmodule AshHooks.Keyset do
   """
   @spec read_page(module(), keyword(), atom(), (Ash.Query.t() -> Ash.Query.t()), term()) ::
           page([struct()]) | {:error, term()}
-  def read_page(resource, opts, time_field, filter_fun, tenant) do
+  def read_page(resource, opts, time_field, filter_fun, tenant),
+    do: read_page(resource, opts, time_field, filter_fun, tenant, authorize?: false)
+
+  @doc false
+  @spec read_page(
+          module(),
+          keyword(),
+          atom(),
+          (Ash.Query.t() -> Ash.Query.t()),
+          term(),
+          keyword()
+        ) ::
+          page([struct()]) | {:error, term()}
+  def read_page(resource, opts, time_field, filter_fun, tenant, read_opts) do
     with {:ok, limit} <- fetch_limit(opts),
          {:ok, cursor} <- decode_cursor(opts[:after]),
          {:ok, cursor} <- cast_cursor_id(resource, cursor) do
@@ -86,7 +100,7 @@ defmodule AshHooks.Keyset do
         |> Ash.Query.sort([{time_field, :desc}, {:id, :desc}])
         |> Ash.Query.limit(limit)
 
-      case AshHooks.Phase.run(query, tenant, &Ash.read(&1, authorize?: false, tenant: tenant)) do
+      case Phase.read(query, tenant, read_opts) do
         {:ok, records} -> {:ok, page_result(records, limit, time_field)}
         {:error, reason} -> {:error, reason}
       end

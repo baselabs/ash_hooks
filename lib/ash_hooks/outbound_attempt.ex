@@ -66,6 +66,24 @@ defmodule AshHooks.OutboundAttempt do
   @spec outcomes() :: list(atom())
   def outcomes, do: @outcomes
 
+  @typedoc "Filters, pagination, and Ash read options for attempt history."
+  @type list_options :: [
+          endpoint_id: term(),
+          outcome: [atom()],
+          event_type: String.t(),
+          event_uuid: String.t(),
+          test: boolean(),
+          delivery_pk: map(),
+          from: DateTime.t(),
+          to: DateTime.t(),
+          limit: pos_integer(),
+          after: String.t(),
+          tenant: term(),
+          actor: term(),
+          action: atom(),
+          authorize?: boolean()
+        ]
+
   @doc """
   Lists attempt rows by filter with keyset pagination (newest first).
 
@@ -83,14 +101,23 @@ defmodule AshHooks.OutboundAttempt do
       malformed cursor is `{:error, :invalid_cursor}`, never a raise).
     * `:tenant`: required on multitenant resources (the named
       `{:error, :tenant_required}` pre-flight otherwise).
+    * `:actor`: the reader passed to Ash. Supplying this option enables
+      authorization by default.
+    * `:action`: the resource's read action name (default: the primary read).
+      An unknown name or a non-read action returns `{:error, :invalid_action}`.
+    * `:authorize?`: overrides the authorization default (`false` when `:actor`
+      is omitted). A non-boolean returns `{:error, :invalid_authorize?}`.
 
   Returns `{:ok, %{records: [row], next_cursor: binary | nil}}`.
+  A full page's cursor comes from its last returned row. Rows filtered by
+  policies do not affect the cursor. A policy refusal returns the Ash
+  forbidden error.
   """
-  @spec list(module(), keyword()) ::
+  @spec list(module(), list_options()) ::
           {:ok, %{records: [struct()], next_cursor: binary() | nil}} | {:error, term()}
   def list(resource, opts \\ []) do
     with {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]) do
-      Keyset.read_page(resource, opts, :attempted_at, &attempt_filters(&1, opts), tenant)
+      Keyset.read_page(resource, opts, :attempted_at, &attempt_filters(&1, opts), tenant, opts)
     end
   end
 

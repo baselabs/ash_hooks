@@ -65,7 +65,9 @@ defmodule AshHooks.OutboundEvent do
   def list(resource, opts \\ []) do
     with {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
          :ok <- require_timestamps(resource) do
-      Keyset.read_page(resource, opts, :inserted_at, &list_filters(&1, opts), tenant)
+      Keyset.read_page(resource, opts, :inserted_at, &list_filters(&1, opts), tenant,
+        authorize?: false
+      )
     end
   end
 

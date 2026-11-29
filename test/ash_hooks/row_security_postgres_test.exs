@@ -172,6 +172,29 @@ defmodule AshHooks.RowSecurityPostgresTest do
     end
 
     @tag configuration: configuration
+    test "history pages and health stats apply reader policies with #{configuration} reads",
+         context do
+      Cases.policy_scoped_history(context)
+    end
+
+    @tag configuration: configuration
+    test "history reads return policy refusals and respect authorization defaults with #{configuration} reads",
+         context do
+      Cases.policy_history_options(context)
+    end
+
+    @tag configuration: configuration
+    test "history reads validate options before storage access with #{configuration} reads",
+         context do
+      Cases.policy_history_validation(context)
+    end
+
+    @tag configuration: configuration
+    test "health sweeps use the system read with #{configuration} reads", context do
+      Cases.policy_history_sweep(context)
+    end
+
+    @tag configuration: configuration
     test "subscription pages retain the tenant phase with #{configuration} reads", context do
       Cases.subscription_pages(context)
     end

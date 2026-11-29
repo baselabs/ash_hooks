@@ -161,7 +161,9 @@ defmodule AshHooks.Ingress do
 
     with {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
          :ok <- require_list_columns(resource) do
-      Keyset.read_page(resource, opts, :inserted_at, &list_filters(&1, opts), tenant)
+      Keyset.read_page(resource, opts, :inserted_at, &list_filters(&1, opts), tenant,
+        authorize?: false
+      )
     end
   end
 
