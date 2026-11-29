@@ -27,7 +27,7 @@ defmodule AshHooks.Endpoint.Url do
 
   @doc false
   @spec validate_schemes(term()) :: {:ok, [:http | :https]} | {:error, String.t()}
-  def validate_schemes(schemes) when length(schemes) > 0 do
+  def validate_schemes([_ | _] = schemes) do
     if Enum.all?(schemes, &(&1 in @schemes)) do
       {:ok, schemes}
     else
