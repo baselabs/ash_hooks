@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Per-connection signing keys
+
+Before upgrading, remove `secret` from inbound declarations whose provider
+returns `:per_connection` from `webhook_secret_scope/0`. Ingress resolves
+the current key through the provider's `webhook_signing_secret`
+callback on these routes. Keep `previous_secret` if you use it for rotation
+overlap. Ingress can use it when verification with the connection key fails.
+
 <a id="upgrade-3-10"></a>
 
 ## 3.9.0 → 3.10.0

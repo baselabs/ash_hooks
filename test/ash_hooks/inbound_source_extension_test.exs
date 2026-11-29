@@ -298,6 +298,24 @@ defmodule AshHooks.InboundSourceExtensionTest do
     assert Dsl.errors(fn -> compile_inbound(declaration) end) == []
   end
 
+  test "per-connection providers refuse a declaration secret" do
+    declaration =
+      quote do
+        inbound :checked do
+          provider(AshHooks.TestPerConnectionProvider)
+          secret({:app_env, [:per_connection_declaration_key]})
+        end
+      end
+
+    assert [{_, [%Spark.Error.DslError{} = error]}] =
+             Dsl.errors(fn -> compile_inbound(declaration) end)
+
+    assert error.path == [:webhooks, :inbound, :checked]
+
+    assert error.message ==
+             "per-connection providers resolve the current key from the connection. Remove secret."
+  end
+
   test "protected source declarations require compatible providers and enrolled keys" do
     for {options, expected} <- [
           {quote(do: provider(AshHooks.CountingProvider)), "must be in the source allowlist"},

@@ -84,7 +84,8 @@ defmodule AshHooks.DurableReplayVerifierTest do
            "scoped durable replay routes require a source_record with its own enrolled keys per scope"},
           {[provider: AshHooks.CountingProvider],
            "requires a provider with body-only MAC coverage"},
-          {[provider: ConnectionProvider], "requires declaration or source record keys"}
+          {[provider: ConnectionProvider, keys: :none],
+           "requires declaration or source record keys"}
         ] do
       assert_refusal(message, options)
     end
@@ -262,7 +263,7 @@ defmodule AshHooks.DurableReplayVerifierTest do
       webhooks do
         inbound :checked do
           provider(unquote(Keyword.get(opts, :provider, OtherSourceProvider)))
-          secret(unquote(key_source(opts[:keys])))
+          unquote(key_declaration(opts[:keys]))
           replay_protection(unquote(replay))
           unquote(binding)
           unquote(extractor)
@@ -272,9 +273,9 @@ defmodule AshHooks.DurableReplayVerifierTest do
     end
   end
 
-  defp key_source(:tenant) do
+  defp key_declaration(:tenant) do
     quote do
-      fn tenant ->
+      secret fn tenant ->
         case Application.fetch_env(:ash_hooks, :durable_replay_fixture_keys) do
           {:ok, %{^tenant => key}} -> {:ok, key}
           _ -> {:error, :no_webhook_secret}
@@ -283,7 +284,8 @@ defmodule AshHooks.DurableReplayVerifierTest do
     end
   end
 
-  defp key_source(nil), do: quote(do: {:app_env, [:durable_replay_fixture_key]})
+  defp key_declaration(:none), do: nil
+  defp key_declaration(nil), do: quote(do: secret({:app_env, [:durable_replay_fixture_key]}))
 
   defp storage(:sqlite) do
     {AshSqlite.DataLayer,

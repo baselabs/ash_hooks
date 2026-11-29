@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Inbound declarations with per-connection providers now reject `secret` at
+  compile time. Ingress gets the current signing key from the request's
+  connection.
+
 ## [3.10.0] - 2026-11-29
 
 ### Added

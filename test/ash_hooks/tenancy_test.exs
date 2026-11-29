@@ -118,6 +118,38 @@ defmodule AshHooks.TenancyTest do
     end
   end
 
+  # Organization × connection custody: overrides webhook_signing_secret/2
+  # (the use-form default delegates /2 → /1 — both shapes live here).
+  defmodule TenantConnectionProvider do
+    @moduledoc false
+    use AshHooks.Provider
+
+    @impl AshHooks.Provider
+    def webhook_secret_scope, do: :per_connection
+
+    @impl AshHooks.Provider
+    def webhook_signing_secret(%{secret: secret}), do: {:ok, secret}
+
+    @impl AshHooks.Provider
+    def webhook_signing_secret(%{secret: :unconfigured}, _tenant),
+      do: {:error, :no_webhook_secret}
+
+    def webhook_signing_secret(%{secret: secret}, tenant),
+      do: {:ok, secret <> "-" <> to_string(tenant)}
+
+    @impl AshHooks.Provider
+    def verify_signature(raw_body, ctx, secret),
+      do:
+        AshHooks.Provider.default_verify_signature(raw_body, ctx.signature, secret, :hmac_sha256)
+
+    @impl AshHooks.Provider
+    def parse_event_type(%{"id" => _}), do: {:ok, :counted}
+    def parse_event_type(_), do: {:error, :unknown_event_type}
+
+    @impl AshHooks.Provider
+    def handle_event(type, payload), do: {:ok, %AshHooks.Event{type: type, payload: payload}}
+  end
+
   # The 1-arity secret fn resolves the TENANT's secret — the fixture uses
   # it, so every ingest here proves the tenant reached the resolver (proof
   # 12) while also driving the ordinary pipeline (proofs 6/7).
@@ -156,7 +188,6 @@ defmodule AshHooks.TenancyTest do
 
       inbound :perconn_tenant do
         provider(AshHooks.TenancyTest.TenantConnectionProvider)
-        secret fn _tenant -> {:ok, "unused"} end
       end
 
       inbound :tenantbad do
@@ -167,38 +198,6 @@ defmodule AshHooks.TenancyTest do
 
     def event_id(%{"id" => id}) when is_binary(id), do: {:ok, id}
     def event_id(_payload), do: :error
-  end
-
-  # Organization × connection custody: overrides webhook_signing_secret/2
-  # (the use-form default delegates /2 → /1 — both shapes live here).
-  defmodule TenantConnectionProvider do
-    @moduledoc false
-    use AshHooks.Provider
-
-    @impl AshHooks.Provider
-    def webhook_secret_scope, do: :per_connection
-
-    @impl AshHooks.Provider
-    def webhook_signing_secret(%{secret: secret}), do: {:ok, secret}
-
-    @impl AshHooks.Provider
-    def webhook_signing_secret(%{secret: :unconfigured}, _tenant),
-      do: {:error, :no_webhook_secret}
-
-    def webhook_signing_secret(%{secret: secret}, tenant),
-      do: {:ok, secret <> "-" <> to_string(tenant)}
-
-    @impl AshHooks.Provider
-    def verify_signature(raw_body, ctx, secret),
-      do:
-        AshHooks.Provider.default_verify_signature(raw_body, ctx.signature, secret, :hmac_sha256)
-
-    @impl AshHooks.Provider
-    def parse_event_type(%{"id" => _}), do: {:ok, :counted}
-    def parse_event_type(_), do: {:error, :unknown_event_type}
-
-    @impl AshHooks.Provider
-    def handle_event(type, payload), do: {:ok, %AshHooks.Event{type: type, payload: payload}}
   end
 
   # /1-only use-form provider: the overridable /2 default must delegate to

@@ -71,6 +71,32 @@ defmodule AshHooks.IngressTest do
     end
   end
 
+  # A per-connection provider gets the current key from the request context.
+  defmodule PerConnectionProvider do
+    @moduledoc false
+    @behaviour AshHooks.Provider
+    alias AshHooks.Provider
+
+    @impl Provider
+    def webhook_secret_scope, do: :per_connection
+
+    @impl Provider
+    def webhook_signing_secret(%{secret: secret}) when is_binary(secret) and secret != "",
+      do: {:ok, secret}
+
+    def webhook_signing_secret(_other), do: {:error, :no_webhook_secret}
+
+    @impl Provider
+    def verify_signature(raw_body, ctx, secret),
+      do: Provider.default_verify_signature(raw_body, ctx.signature, secret, :hmac_sha256)
+
+    @impl Provider
+    defdelegate parse_event_type(payload), to: AshHooks.CountingProvider
+
+    @impl Provider
+    defdelegate handle_event(type, payload), to: AshHooks.CountingProvider
+  end
+
   defmodule Ledger do
     @moduledoc false
     use Ash.Resource,
@@ -147,39 +173,12 @@ defmodule AshHooks.IngressTest do
 
       inbound :perconn do
         provider(AshHooks.IngressTest.PerConnectionProvider)
-        secret {AshHooks.IngressTest, :secret, []}
+        previous_secret {AshHooks.IngressTest, :secret, []}
       end
     end
 
     def event_id(%{"id" => id}) when is_binary(id), do: {:ok, id}
     def event_id(_payload), do: :error
-  end
-
-  # A per-CONNECTION secret provider: the secret arrives with the request
-  # context's connection (Plug.Conn in a real app; a map here)
-  defmodule PerConnectionProvider do
-    @moduledoc false
-    @behaviour AshHooks.Provider
-    alias AshHooks.Provider
-
-    @impl Provider
-    def webhook_secret_scope, do: :per_connection
-
-    @impl Provider
-    def webhook_signing_secret(%{secret: secret}) when is_binary(secret) and secret != "",
-      do: {:ok, secret}
-
-    def webhook_signing_secret(_other), do: {:error, :no_webhook_secret}
-
-    @impl Provider
-    def verify_signature(raw_body, ctx, secret),
-      do: Provider.default_verify_signature(raw_body, ctx.signature, secret, :hmac_sha256)
-
-    @impl Provider
-    defdelegate parse_event_type(payload), to: AshHooks.CountingProvider
-
-    @impl Provider
-    defdelegate handle_event(type, payload), to: AshHooks.CountingProvider
   end
 
   # The host's own code on every update of its ledger: an atomic change whose
@@ -264,6 +263,7 @@ defmodule AshHooks.IngressTest do
   @table "ingress_test_ledgers"
   @hooked_table "ingress_test_hooked_ledgers"
   @secret "test-secret"
+  @connection_key "current-connection-key"
 
   setup_all do
     for table <- [@table, @hooked_table], do: create_ledger_table(table)
@@ -309,7 +309,8 @@ defmodule AshHooks.IngressTest do
   def secret, do: {:ok, @secret}
   def no_secret, do: {:error, :no_webhook_secret}
 
-  defp sign(body), do: :crypto.mac(:hmac, :sha256, @secret, body) |> Base.encode16(case: :lower)
+  defp sign(body, key \\ @secret),
+    do: :crypto.mac(:hmac, :sha256, key, body) |> Base.encode16(case: :lower)
 
   # flip to a DIFFERENT char — replacing with a constant can no-op when the
   # original already equals it (first-char tamper trap).
@@ -1010,13 +1011,28 @@ defmodule AshHooks.IngressTest do
                  Ledger,
                  :perconn,
                  ok_raw,
-                 ctx(ok_raw, connection: %{secret: @secret})
+                 ctx(ok_raw,
+                   connection: %{secret: @connection_key},
+                   signature: sign(ok_raw, @connection_key)
+                 )
                )
 
       bad_raw = body("evt_perconn2")
 
       assert {:error, %NoWebhookSecret{}} =
                Ingress.ingest(Ledger, :perconn, bad_raw, ctx(bad_raw, connection: %{}))
+    end
+
+    test "a per-connection provider can fall back to the declared previous secret" do
+      raw = body("evt_perconn_previous")
+
+      assert {:ok, :created, _} =
+               Ingress.ingest(
+                 Ledger,
+                 :perconn,
+                 raw,
+                 ctx(raw, connection: %{secret: @connection_key})
+               )
     end
   end
 

@@ -35,7 +35,14 @@ defmodule AshHooks.Verifiers.ProviderRequired do
           path: [:webhooks, :inbound, inbound.name],
           message: "source_record requires inbound_delivery record_provider_alias :on"
 
-      secret_required?(inbound) and is_nil(inbound.secret) ->
+      not is_nil(inbound.secret) and per_connection?(inbound.provider) ->
+        raise Spark.Error.DslError,
+          module: resource,
+          path: [:webhooks, :inbound, inbound.name],
+          message:
+            "per-connection providers resolve the current key from the connection. Remove secret."
+
+      is_nil(inbound.secret) and secret_required?(inbound) ->
         raise Spark.Error.DslError,
           module: resource,
           path: [:webhooks, :inbound, inbound.name],

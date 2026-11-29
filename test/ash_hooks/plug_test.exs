@@ -172,7 +172,6 @@ if Code.ensure_loaded?(Plug.Conn) do
               timestamped: AshHooks.PlugTest.TimestampProvider,
               url: AshHooks.PlugTest.UrlProvider,
               protocol: AshHooks.PlugTest.ProtocolProvider,
-              connection: AshHooks.PlugTest.ConnectionProvider,
               host_signed: AshHooks.PlugTest.HeaderProvider
             ] do
           quote do
@@ -200,6 +199,10 @@ if Code.ensure_loaded?(Plug.Conn) do
 
           webhooks do
             unquote_splicing(declarations)
+
+            inbound :connection do
+              provider(AshHooks.PlugTest.ConnectionProvider)
+            end
 
             inbound :paused do
               provider(AshHooks.PlugTest.Provider)
