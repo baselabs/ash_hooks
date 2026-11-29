@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [3.14.0] - 2026-11-29
+
 ### Added
 
 - Endpoint resources can declare `destination_schemes [:https]` to require
@@ -1776,6 +1778,7 @@ see migration notes in [UPGRADING.md](UPGRADING.md).
   either ledger at all, no response-body persistence by default,
   classified-only error strings.
 
+[3.14.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.13.0...baselabs_ash_hooks-v3.14.0
 [3.13.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.12.0...baselabs_ash_hooks-v3.13.0
 [3.12.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.11.0...baselabs_ash_hooks-v3.12.0
 [3.11.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.10.0...baselabs_ash_hooks-v3.11.0

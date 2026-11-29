@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+<a id="upgrade-3-14"></a>
+
+## 3.13.0 → 3.14.0
+
+No action is needed. `destination_schemes` defaults to both `:https` and
+`:http`, and existing endpoints behave as before. Setting
+`destination_schemes [:https]` refuses HTTP URLs at registration and
+dead-letters stored HTTP rows as `destination_denied`; a host-declared `url`
+attribute must then be `AshHooks.Endpoint.Url` or a Url NewType carrying the
+same schemes.
+
 <a id="upgrade-3-13"></a>
 
 ## 3.12.0 → 3.13.0
