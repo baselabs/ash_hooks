@@ -132,12 +132,14 @@ defmodule AshHooks.InboundSource.VerifiedEnrollment do
 
   defp admission_result({:ok, _created?, _receipt} = result), do: result
 
+  # The guard refuses with KeyUnavailable itself. Any other failure comes from
+  # the receipt store, including a read that rolled back the transaction.
   defp admission_result({:error, %error{}} = result)
-       when error in [StaleTimestamp, ReplayStoreUnavailable] do
+       when error in [KeyUnavailable, StaleTimestamp, ReplayStoreUnavailable] do
     result
   end
 
-  defp admission_result({:error, _reason}), do: unavailable()
+  defp admission_result({:error, _reason}), do: {:error, ReplayStoreUnavailable.exception([])}
 
   defp guard(%source{} = row, tenant, actor) do
     source_attr = Storage.option(source, :source_attribute, :source)
@@ -155,7 +157,12 @@ defmodule AshHooks.InboundSource.VerifiedEnrollment do
         :guard_verified_enrollment,
         %{},
         access(tenant, actor) ++
-          [strategy: [:atomic], return_records?: true, return_errors?: true]
+          [
+            strategy: [:atomic],
+            return_records?: true,
+            return_errors?: true,
+            rollback_on_error?: false
+          ]
       )
 
     case result do
