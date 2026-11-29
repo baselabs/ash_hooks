@@ -445,6 +445,7 @@ defmodule AshHooks.DocumentationContentTest do
   use ExUnit.Case, async: false
 
   alias AshHooks.Test.Documentation, as: Docs
+  alias AshHooks.Test.HttpReceiver
   alias AshHooks.Test.RowSecurityCases
 
   setup context do

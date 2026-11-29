@@ -68,7 +68,8 @@ defmodule AshHooks.Test.HttpReceiver do
       server_name: :erlang.pid_to_list(self()),
       server_root: String.to_charlist(Path.expand("test")),
       document_root: String.to_charlist(Path.expand("test")),
-      modules: [__MODULE__]
+      modules: [__MODULE__],
+      customize: __MODULE__
     ]
 
     {:ok, server} = :inets.start(:httpd, config ++ opts)
@@ -116,13 +117,33 @@ defmodule AshHooks.Test.HttpReceiver do
 
     status = Keyword.get(opts, :status, 200)
     body = Keyword.get(opts, :body, "ok")
-    headers = Enum.map(Keyword.get(opts, :headers, []), &header/1)
+    headers = opts |> Keyword.get(:headers, []) |> Enum.map(&header/1) |> without_default_type()
     framing = [code: status, content_length: Integer.to_charlist(byte_size(body))]
 
     {:proceed, [response: {:response, framing ++ headers, body}]}
   end
 
+  # inets matches its own default headers by lower-case name, so names are
+  # lowered here. A response that declares no content type sends none: the
+  # empty placeholder keeps inets from adding text/html, and response_header/1
+  # drops it before the response is written.
   defp header({name, value}) do
-    {String.to_charlist(name), String.to_charlist(value)}
+    {name |> String.downcase() |> String.to_charlist(), String.to_charlist(value)}
   end
+
+  defp without_default_type(headers) do
+    if List.keymember?(headers, ~c"content-type", 0),
+      do: headers,
+      else: [{~c"content-type", ~c""} | headers]
+  end
+
+  @doc false
+  def response_default_headers, do: []
+
+  @doc false
+  def request_header(header), do: {true, header}
+
+  @doc false
+  def response_header({~c"content-type", ~c""}), do: false
+  def response_header(header), do: {true, header}
 end
