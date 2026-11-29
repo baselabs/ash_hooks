@@ -69,6 +69,9 @@ defmodule AshHooks.Test.MemberDelivery do
     end)
   end
 
+  defguardp is_positive(value) when is_integer(value) and value > 0
+  defguardp is_count(value) when is_integer(value) and value >= 0
+
   defp project(
          %{
            "appId" => @app_id,
@@ -82,9 +85,9 @@ defmodule AshHooks.Test.MemberDelivery do
          } = input,
          index
        )
-       when is_integer(portal) and portal > 0 and is_integer(subscription) and subscription > 0 and
-              is_integer(event) and is_integer(object) and is_integer(occurred) and
-              is_integer(attempt) and attempt >= 0 and topic in [@topic, "contact.creation"] do
+       when is_positive(portal) and is_positive(subscription) and is_integer(event) and
+              is_integer(object) and is_integer(occurred) and is_count(attempt) and
+              topic in [@topic, "contact.creation"] do
     {:ok,
      %VerifiedMember{
        index: index,

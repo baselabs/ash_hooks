@@ -1,6 +1,8 @@
 defmodule AshHooks.VerificationKeys.StrictJson do
   @moduledoc false
 
+  alias Ash.Type.Decimal, as: DecimalType
+
   @scalar_limit 65_536
   @number_limit 128
   @depth_limit 32
@@ -47,9 +49,9 @@ defmodule AshHooks.VerificationKeys.StrictJson do
 
   defp member_float(raw) do
     with {value, ""} <- Float.parse(bounded(raw, @number_limit)),
-         {:ok, original} <- Ash.Type.Decimal.cast_input(raw, []),
-         {:ok, rounded} <- Ash.Type.Decimal.cast_input(value, []),
-         true <- Ash.Type.Decimal.equal?(original, rounded) do
+         {:ok, original} <- DecimalType.cast_input(raw, []),
+         {:ok, rounded} <- DecimalType.cast_input(value, []),
+         true <- DecimalType.equal?(original, rounded) do
       value
     else
       _ -> throw(:malformed_payload)

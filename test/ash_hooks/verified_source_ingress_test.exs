@@ -1077,6 +1077,8 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
       end
 
       unquote(member_cases())
+      unquote(member_plug_cases())
+      unquote(member_helpers())
       unquote(if postgres?, do: postgres_storage_cases(), else: tenantless_case())
 
       defp with_host_outcome(slot, outcome, operation) do
@@ -1418,7 +1420,7 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
                 "[1]",
                 Jason.encode!([input, Map.put(input, "appId", 72)]),
                 Jason.encode!([input, Map.put(input, "portalId", 10.0)]),
-                "[{\"extra\":1,\"extra\":2," <> binary_part(good, 1, byte_size(good) - 1) <> "]",
+                ~s([{"extra":1,"extra":2,) <> binary_part(good, 1, byte_size(good) - 1) <> "]",
                 "[{\"extra\":9007199254740993.0," <>
                   binary_part(good, 1, byte_size(good) - 1) <> "]",
                 Jason.encode!(List.duplicate(input, 4)),
@@ -1604,6 +1606,20 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
           assert [%{replay_identity: :compacted, status: :processed}] = receipts(ctx, 1)
           assert {:ok, 0} = Ingress.reap(ctx.ledger, tenant: 1)
         end
+      end
+    end
+  end
+
+  defp member_plug_cases do
+    # credo:disable-for-next-line Credo.Check.Refactor.LongQuoteBlocks
+    quote do
+      alias AshHooks.Test.MemberDelivery, as: Members
+
+      describe "verified member Plug admission" do
+        setup do
+          Process.register(self(), Members)
+          :ok
+        end
 
         @tag skip: System.get_env("ASH_HOOKS_NO_OPTIONAL") == "1"
         test "returns a bounded Plug 503 on a real store timeout and 200 after durable retry",
@@ -1662,6 +1678,13 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
           assert post_batch(ctx, :binary.copy(" ", 1_048_577)).status == 413
         end
       end
+    end
+  end
+
+  defp member_helpers do
+    # credo:disable-for-next-line Credo.Check.Refactor.LongQuoteBlocks
+    quote do
+      alias AshHooks.Test.MemberDelivery, as: Members
 
       defp attach_batch_checkpoint(mode) do
         id = {self(), mode}

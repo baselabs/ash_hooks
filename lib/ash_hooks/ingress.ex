@@ -539,9 +539,7 @@ defmodule AshHooks.Ingress do
           ref.tenant,
           request.context[:actor],
           MemberDelivery.remaining(request.deadline),
-          fn ->
-            with :ok <- member_freshness(request), do: insert_members(request, ref, members)
-          end
+          fn -> admit_fresh_members(request, ref, members) end
         )
       end
 
@@ -554,6 +552,10 @@ defmodule AshHooks.Ingress do
       {:error, reason} ->
         BatchResult.add(result, member_error(reason), length(members))
     end
+  end
+
+  defp admit_fresh_members(request, ref, members) do
+    with :ok <- member_freshness(request), do: insert_members(request, ref, members)
   end
 
   defp member_freshness(%{inbound: %{replay_protection: :durable_identity}}), do: :ok
