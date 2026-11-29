@@ -1178,6 +1178,7 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
       unquote(member_plug_cases())
       unquote(member_helpers())
       unquote(member_request_helpers())
+      unquote(member_plug_helpers())
       unquote(if postgres?, do: postgres_storage_cases(), else: tenantless_case())
 
       defp with_host_outcome(slot, outcome, operation) do
@@ -2102,6 +2103,13 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
           headers: Members.headers(ctx.material, raw, time)
         }
       end
+    end
+  end
+
+  defp member_plug_helpers do
+    # credo:disable-for-next-line Credo.Check.Refactor.LongQuoteBlocks
+    quote do
+      alias AshHooks.Test.MemberDelivery, as: Members
 
       defp post_batch(ctx, raw, opts \\ []) do
         source = opts[:source] || :member
