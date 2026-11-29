@@ -8,9 +8,9 @@ and its change is in the `CHANGELOG.md` section of the release that ships it.
 
 ## Queue
 
-| Outcome | Acceptance | Waits on |
-|---|---|---|
-| The synchronous-decision tutorial links a signed authorization recipe. | The "Decide in the response" section of `documentation/tutorials/verify-any-sender.md` links `request_seal`'s signed authorization hook recipe. | `request_seal` 2.0.0, which publishes that recipe. |
+| ID | Outcome | Acceptance | Waits on |
+|---|---|---|---|
+| HOOKS-SYNC-DECISION-RECIPE | The synchronous-decision tutorial links a signed authorization recipe. | The "Decide in the response" section of `documentation/tutorials/verify-any-sender.md` links `request_seal`'s signed authorization hook recipe. | `request_seal` 2.0.0, which publishes that recipe. |
 
 ## Not planned
 

@@ -1,4 +1,4 @@
-# 0031. Pinned egress for host requests
+# 0031: Pinned egress for host requests
 
 Status: amended November 28, 2026
 

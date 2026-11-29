@@ -1,4 +1,4 @@
-# 0029. Transactional publish through an outbox, and query-side subscription matching
+# 0029: Transactional publish through an outbox, and query-side subscription matching
 
 Status: accepted
 

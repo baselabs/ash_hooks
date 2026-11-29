@@ -1,4 +1,4 @@
-# 0030. Visible worker outcomes for absent, terminal and invalid work
+# 0030: Visible worker outcomes for absent, terminal and invalid work
 
 Status: accepted
 

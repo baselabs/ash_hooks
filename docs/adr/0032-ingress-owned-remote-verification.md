@@ -1,4 +1,4 @@
-# 0032. Ingress-owned remote verification
+# 0032: Ingress-owned remote verification
 
 Status: Accepted.
 
