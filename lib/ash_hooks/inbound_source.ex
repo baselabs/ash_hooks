@@ -61,8 +61,8 @@ defmodule AshHooks.InboundSource do
   """
 
   alias AshHooks.Custody.PublicKey
-  alias AshHooks.{KeyLifecycle, Keys, Phase, PrimaryKey, Tenancy}
   alias AshHooks.InboundSource.VerifiedEnrollment
+  alias AshHooks.{KeyLifecycle, Keys, Phase, PrimaryKey, Tenancy}
   alias AshHooks.VerificationKeys.Source, as: RemoteSource
 
   @doc """

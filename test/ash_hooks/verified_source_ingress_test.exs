@@ -1,9 +1,9 @@
 defmodule AshHooks.Test.VerifiedRoutingHost do
   @moduledoc false
 
-  alias AshHooks.Phase
   alias AshHooks.Custody.Key
   alias AshHooks.Inbound.{BindingEvidence, EnrollmentRef, RouteBinding}
+  alias AshHooks.Phase
   @kind {:sender_hmac, :sha256}
 
   def keys(%RouteBinding{authority: authority}, custodian) do
@@ -85,7 +85,7 @@ defmodule AshHooks.Test.VerifiedMac do
   def verification_coverage, do: {:body, :portal, "portal", "type"}
 
   @impl true
-  defdelegate parse_event_type(payload), to: VerifiedRoutingHost
+  defdelegate parse_event_type(payload), to: VerifiedRoutingHost, as: :parse
 
   @impl true
   def handle_event(type, _payload) do
@@ -458,16 +458,18 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
     owner_repo = Keyword.get(options, :owner_repo, repo)
     postgres? = Keyword.has_key?(options, :owner_repo)
 
+    # Emit the same fixtures and cases for both real data layers.
+    # credo:disable-for-next-line Credo.Check.Refactor.LongQuoteBlocks
     quote do
       use ExUnit.Case, async: false
       unquote(if postgres?, do: quote(do: @moduletag(:postgres)))
 
-      alias AshHooks.{InboundSource, Ingress, Phase}
       alias AshHooks.Errors.Invalid.{InvalidSignature, StaleTimestamp, UnknownSource}
       alias AshHooks.Errors.Unknown.KeyUnavailable
       alias AshHooks.Inbound.{BindingEvidence, RouteBinding, VerifiedSubject}
-      alias AshHooks.Test.{RemoteKeyResources, VerifiedRoutingHost, VerifiedSourceResources}
+      alias AshHooks.{InboundSource, Ingress, Phase}
       alias AshHooks.Test.RemoteKeyReceiver, as: Receiver
+      alias AshHooks.Test.{RemoteKeyResources, VerifiedRoutingHost, VerifiedSourceResources}
       alias AshHooks.VerificationKeys.Cache
 
       @repo unquote(repo)
@@ -645,6 +647,7 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
         assert {:ok, :created, %{status: :processed}} = ingest(ctx, :mac, bytes, opts)
       end
 
+      @tag skip: System.get_env("ASH_HOOKS_NO_OPTIONAL") == "1"
       test "Plug binds independently authenticated topics from the first copy through duplicates",
            ctx do
         enroll(ctx, :independent, 1, "portal", "orders")

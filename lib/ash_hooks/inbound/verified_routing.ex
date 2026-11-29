@@ -17,13 +17,16 @@ defmodule AshHooks.Inbound.VerifiedRouting do
         kind?(kind) and function_exported?(provider, :assert_source_binding, 2)
 
       {origin, kind, subject, topic} when origin in [:body, :facts] ->
-        kind?(kind) and RemoteKeyProfile.identifier?(subject, 128) and
-          (is_nil(topic) or (topic != subject and RemoteKeyProfile.identifier?(topic, 128))) and
-          covered_origin?(provider, origin)
+        kind?(kind) and projection_fields?(subject, topic) and covered_origin?(provider, origin)
 
       _ ->
         false
     end
+  end
+
+  defp projection_fields?(subject, topic) do
+    RemoteKeyProfile.identifier?(subject, 128) and
+      (is_nil(topic) or (topic != subject and RemoteKeyProfile.identifier?(topic, 128)))
   end
 
   defp covered_origin?(provider, origin) do

@@ -29,29 +29,7 @@ defmodule AshHooks.Verifiers.VerifiedSource do
   defp facts_refusal(_state, _inbound), do: nil
 
   defp source_refusal(state, %{source_resolution: {:verified, _}} = inbound) do
-    cond do
-      is_nil(inbound.source_record) or not VerifiedEnrollment.enabled?(inbound.source_record) ->
-        "verified source resolution requires source_record verified_enrollment :on"
-
-      not Storage.compatible?(state, inbound.source_record) or
-          Storage.declaration(state) != Storage.declaration(inbound.source_record) ->
-        "verified source and ledger require the same transactional repository"
-
-      not pinned_provider?(inbound) ->
-        "verified source resolution requires a provider and its pinned source_alias"
-
-      inbound.secret || inbound.previous_secret || inbound.paused ->
-        "verified source resolution uses authority keys and an enrolled source pause"
-
-      inbound.replay_protection == :retired ->
-        "retired declarations cannot select a verified source"
-
-      not protected_inputs?(inbound) ->
-        "verified source resolution requires declared source and topic coverage and authenticated MAC binding"
-
-      true ->
-        key_refusal(state, inbound)
-    end
+    record_refusal(state, inbound.source_record) || declaration_refusal(state, inbound)
   end
 
   defp source_refusal(_state, %{verification_keys: {:custody, _}}),
@@ -67,6 +45,39 @@ defmodule AshHooks.Verifiers.VerifiedSource do
 
       true ->
         nil
+    end
+  end
+
+  defp record_refusal(state, record) do
+    cond do
+      is_nil(record) or not VerifiedEnrollment.enabled?(record) ->
+        "verified source resolution requires source_record verified_enrollment :on"
+
+      not Storage.compatible?(state, record) or
+          Storage.declaration(state) != Storage.declaration(record) ->
+        "verified source and ledger require the same transactional repository"
+
+      true ->
+        nil
+    end
+  end
+
+  defp declaration_refusal(state, inbound) do
+    cond do
+      not pinned_provider?(inbound) ->
+        "verified source resolution requires a provider and its pinned source_alias"
+
+      inbound.secret || inbound.previous_secret || inbound.paused ->
+        "verified source resolution uses authority keys and an enrolled source pause"
+
+      inbound.replay_protection == :retired ->
+        "retired declarations cannot select a verified source"
+
+      not protected_inputs?(inbound) ->
+        "verified source resolution requires declared source and topic coverage and authenticated MAC binding"
+
+      true ->
+        key_refusal(state, inbound)
     end
   end
 

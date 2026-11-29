@@ -5,11 +5,11 @@ defmodule AshHooks.InboundSource.VerifiedEnrollment do
 
   alias Ash.Resource.Builder
   alias Ash.Resource.Change.Builtins
-  alias AshHooks.{Phase, PrimaryKey}
   alias AshHooks.Errors.Invalid.{StaleTimestamp, UnknownSource}
   alias AshHooks.Errors.Unknown.{KeyUnavailable, ReplayStoreUnavailable}
   alias AshHooks.InboundSource.Transformers.AddSourceFields
   alias AshHooks.KeyRegistry.Storage
+  alias AshHooks.{Phase, PrimaryKey}
 
   def enabled?(source), do: Storage.option(source, :verified_enrollment) == :on
 
@@ -121,9 +121,7 @@ defmodule AshHooks.InboundSource.VerifiedEnrollment do
 
   def persist(ledger, %source{} = row, tenant, actor, operation) do
     if Storage.same_repo?(ledger, source) do
-      Phase.run([ledger, source], tenant, fn ->
-        with :ok <- guard(row, tenant, actor), do: operation.()
-      end)
+      Phase.run([ledger, source], tenant, fn -> guarded(row, tenant, actor, operation) end)
       |> admission_result()
     else
       unavailable()
@@ -131,6 +129,10 @@ defmodule AshHooks.InboundSource.VerifiedEnrollment do
   rescue
     _error in [Ash.Error.Unknown, DBConnection.ConnectionError, Exqlite.Error, Postgrex.Error] ->
       unavailable()
+  end
+
+  defp guarded(row, tenant, actor, operation) do
+    with :ok <- guard(row, tenant, actor), do: operation.()
   end
 
   defp admission_result({:ok, _created?, _receipt} = result), do: result
