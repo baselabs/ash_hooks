@@ -12,6 +12,8 @@ defmodule AshHooks.Endpoint.Transformers.AddEndpointFields do
   use Spark.Dsl.Transformer
 
   alias Ash.Resource.Builder
+  alias AshHooks.Endpoint
+  alias AshHooks.Endpoint.Url
   alias Spark.Dsl.{Extension, Transformer}
   alias Spark.Error.DslError
 
@@ -32,7 +34,8 @@ defmodule AshHooks.Endpoint.Transformers.AddEndpointFields do
   end
 
   defp attributes_spec(state, mapped) do
-    base = if is_nil(mapped), do: attributes_spec(), else: mapped_attributes_spec()
+    base = base_attributes_spec(Endpoint.destination_schemes(state))
+    base = if is_nil(mapped), do: base, else: List.keydelete(base, :status, 0)
 
     capture =
       if Extension.get_opt(state, [:endpoint], :response_capture_attributes, :off) == :on,
@@ -277,9 +280,9 @@ defmodule AshHooks.Endpoint.Transformers.AddEndpointFields do
     end)
   end
 
-  defp attributes_spec do
+  defp base_attributes_spec(schemes) do
     [
-      {:url, AshHooks.Endpoint.Url, [allow_nil?: false, public?: true]},
+      {:url, Url, [allow_nil?: false, public?: true, constraints: [schemes: schemes]]},
       {:status, :atom,
        [
          allow_nil?: false,
@@ -293,6 +296,4 @@ defmodule AshHooks.Endpoint.Transformers.AddEndpointFields do
       {:legacy_previous_secret_ref, AshHooks.Endpoint.SecretRef, [public?: true]}
     ]
   end
-
-  defp mapped_attributes_spec, do: List.keydelete(attributes_spec(), :status, 0)
 end

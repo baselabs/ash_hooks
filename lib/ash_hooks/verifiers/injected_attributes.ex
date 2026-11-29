@@ -4,6 +4,7 @@ defmodule AshHooks.Verifiers.InjectedAttributes do
 
   alias Ash.Resource.Builder
   alias Ash.Type.NewType
+  alias AshHooks.Endpoint.Url
   alias Spark.Dsl.Verifier
   alias Spark.Error.DslError
 
@@ -108,7 +109,7 @@ defmodule AshHooks.Verifiers.InjectedAttributes do
     native = Ash.Type.get_type(expected)
 
     type_matches?(actual, native) or
-      (native in [AshHooks.Endpoint.SecretRef, AshHooks.Endpoint.Url] and
+      (native in [AshHooks.Endpoint.SecretRef, Url] and
          type_matches?(actual, Ash.Type.String))
   end
 
@@ -121,6 +122,18 @@ defmodule AshHooks.Verifiers.InjectedAttributes do
 
   defp accepted_constraints?(:outbox, %{name: :metadata} = actual, _expected),
     do: actual.type == Ash.Type.Map and not Keyword.has_key?(actual.constraints, :fields)
+
+  defp accepted_constraints?(:endpoint, %{name: :url} = actual, expected) do
+    schemes = Keyword.fetch!(expected.constraints, :schemes)
+
+    if type_matches?(actual.type, Url) do
+      {:ok, constraints} = Ash.Type.init(actual.type, actual.constraints)
+      constraints = url_constraints(actual.type, constraints)
+      MapSet.new(Keyword.fetch!(constraints, :schemes)) == MapSet.new(schemes)
+    else
+      Url.default_schemes() -- schemes == []
+    end
+  end
 
   defp accepted_constraints?(:inbound_delivery, %{name: :replay_identity} = actual, expected) do
     {:ok, expected_constraints} = Ash.Type.init(expected.type, expected.constraints)
@@ -141,6 +154,9 @@ defmodule AshHooks.Verifiers.InjectedAttributes do
 
   defp accepted_constraints?(_section, _actual, _expected), do: true
 
+  defp url_constraints(Url, constraints), do: constraints
+  defp url_constraints(type, constraints), do: NewType.constraints(type, constraints)
+
   defp accepted_types(:outbox, %{name: :metadata}),
     do: "unmodified :map without a :fields constraint"
 
@@ -150,8 +166,10 @@ defmodule AshHooks.Verifiers.InjectedAttributes do
   defp accepted_types(:subscription, %{name: :event_filters}),
     do: ":map or a native NewType subtype"
 
-  defp accepted_types(_section, %{type: AshHooks.Endpoint.Url}),
-    do: "AshHooks.Endpoint.Url or :string, including native NewType subtypes"
+  defp accepted_types(:endpoint, %{name: :url, constraints: constraints}) do
+    "AshHooks.Endpoint.Url or a Url NewType with #{inspect(constraints)} " <>
+      "(:string and String NewTypes require both destination schemes)"
+  end
 
   defp accepted_types(_section, %{type: AshHooks.Endpoint.SecretRef}),
     do: "AshHooks.Endpoint.SecretRef or :string, including native NewType subtypes"

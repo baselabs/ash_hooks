@@ -82,3 +82,17 @@ require host coordination with endpoint expectations and subscription data.
 ## Amendment: November 17, 2026
 
 Endpoint signers may append ordered headers after native signing and host delivery headers. Reserved names and existing names are refused. Adapters and transports that implement send_prepared/2 own the exact request target, header order and body contract. Host-signed deliveries refuse an adapter without that capability before invoking the signer. See [ADR 0028](0028-host-extension-seams.md).
+
+## Amendment: Endpoint destination schemes
+
+An endpoint resource declares its permitted URL schemes with
+`destination_schemes`. The default permits HTTP and HTTPS.
+The injected URL attribute uses that declaration when casting input.
+A host-declared Url attribute or subtype must use matching constraints,
+and narrowing the schemes requires that type.
+
+Delivery applies a narrowed list to the persisted URL before transport
+selection, destination policy, and the packaged SSRF gate. A disallowed
+scheme dead-letters as `destination_denied` without a send or retry,
+including URLs registered before the declaration changed. Adapter-side
+address resolution and pinning still apply to admitted destinations.

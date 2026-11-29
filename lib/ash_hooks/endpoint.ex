@@ -1,6 +1,8 @@
 defmodule AshHooks.Endpoint do
   alias Ash.Resource.Info, as: ResourceInfo
+  alias AshHooks.Endpoint.Url
   alias AshHooks.Keys
+  alias Spark.Dsl.Extension
 
   @moduledoc """
   Configures an Ash resource as an outbound webhook destination, including
@@ -21,9 +23,11 @@ defmodule AshHooks.Endpoint do
       end
 
   The injected `url` uses `AshHooks.Endpoint.Url`, which validates destination
-  safety at registration. A host may declare `:string` or a String NewType
-  instead; this removes registration-time validation, so destinations are
-  validated only at send time by the ordinary delivery guard.
+  safety at registration. Set `destination_schemes [:https]` in the
+  `endpoint` block to require HTTPS at registration and delivery, including
+  for stored rows. A host-declared Url attribute or Url NewType must carry
+  the same schemes. With both schemes enabled (the default), a host may use
+  `:string` or a String NewType to validate destinations only at send time.
 
   The extension injects `url`, `status` (`:enabled | :disabled`), and four
   secret references (`secret_ref` required,
@@ -134,6 +138,13 @@ defmodule AshHooks.Endpoint do
   """
 
   @statuses [:enabled, :disabled]
+  @destination_schemes Url.default_schemes()
+
+  @doc false
+  @spec destination_schemes(module() | map()) :: [:http | :https]
+  def destination_schemes(resource_or_state) do
+    Extension.get_opt(resource_or_state, [:endpoint], :destination_schemes, @destination_schemes)
+  end
 
   @doc """
   The endpoint lifecycle statuses: `:disabled` is the durable circuit
@@ -149,8 +160,6 @@ defmodule AshHooks.Endpoint do
   dispatcher's skip decision and the send path's dead-letter decision
   both route through here, so exactly one switch governs delivery.
   """
-  alias Spark.Dsl.Extension
-
   @spec enabled?(map()) :: boolean()
   def enabled?(endpoint) do
     resource = endpoint.__struct__
@@ -484,6 +493,12 @@ defmodule AshHooks.Endpoint do
         AshPostgres or AshSqlite data layer and repository for writes as this
         endpoint, and matching attribute tenancy.
         """
+      ],
+      destination_schemes: [
+        type: {:custom, Url, :validate_schemes, []},
+        default: @destination_schemes,
+        doc:
+          "Non-empty list of permitted destination schemes drawn from `:https` and `:http`. Applies at URL registration and before any delivery transport or destination policy."
       ],
       status_attribute: [
         type: :atom,

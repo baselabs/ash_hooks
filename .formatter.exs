@@ -19,6 +19,7 @@ spark_locals_without_parens = [
   delivery: 1,
   delivery_routes: 1,
   description: 1,
+  destination_schemes: 1,
   disabled_value: 1,
   enabled_values: 1,
   endpoint_resource: 1,

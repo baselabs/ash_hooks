@@ -479,6 +479,21 @@ backoff with random delay. HTTP 410 records a pending disable obligation before
 conditionally disabling the matching endpoint configuration. Use telemetry to
 make failures and endpoint disablement visible to operators.
 
+## Require HTTPS for webhook endpoints
+
+To require HTTPS, add `destination_schemes [:https]` inside the
+`endpoint` block of your webhook endpoint resource. The generated
+`url` attribute enforces it on creation and update. A declared
+`AshHooks.Endpoint.Url` attribute or subtype must use the same schemes.
+For a consumer action argument of that type, set
+`constraints: [schemes: [:https]]` on the argument.
+
+Delivery applies the resource rule to stored URLs, including rows
+registered before the change. HTTP deliveries dead-letter as
+`destination_denied` on their first attempt. Update those URLs to HTTPS
+before enabling the declaration to continue sending to those receivers.
+The default permits both HTTP and HTTPS.
+
 ## Other optional features
 
 - Attempt history uses the resource and migration above. Pass `attempts:` to the

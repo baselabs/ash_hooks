@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Endpoint resources can declare `destination_schemes [:https]` to require
+  HTTPS at registration and delivery. Stored HTTP destinations dead-letter
+  as `destination_denied` before transport or policy callbacks.
+
 ## [3.13.0] - 2026-11-29
 
 ### Added

@@ -49,6 +49,8 @@ defmodule AshHooks.Delivery do
       its label. The HTTP adapter's umbrella for the same failures is
       `unresolved_host`
     * send-time SSRF refusal / disabled-or-gone endpoint → `:dead_letter`
+    * a URL excluded by the resource's `:destination_schemes` dead-letters
+      under `destination_denied` before transport selection or policy evaluation
     * a configured `:destination_policy` decides ahead of the packaged SSRF
       gate (`AshHooks.DestinationPolicy`): `:deny` → `:dead_letter`
       (`destination_denied`), `:allow` → the send proceeds without the
@@ -78,6 +80,7 @@ defmodule AshHooks.Delivery do
   alias Ash.Resource.Info, as: ResourceInfo
   alias AshHooks.Custody
   alias AshHooks.Custody.Key
+  alias AshHooks.Endpoint.Url
   alias AshHooks.Errors.Invalid.{InvalidSignature, KeyKindMismatch, UnknownKey}
   alias AshHooks.Errors.Unknown.{KeyUnavailable, UnknownError}
   alias AshHooks.Http.{Headers, Request}
@@ -1410,6 +1413,17 @@ defmodule AshHooks.Delivery do
   end
 
   defp attempt_enabled(row, endpoint, config, tenant) do
+    schemes = AshHooks.Endpoint.destination_schemes(endpoint.__struct__)
+
+    # The default keeps the existing address checks and trusted transport seams.
+    if Url.default_schemes() -- schemes == [] or Url.allowed_scheme?(endpoint.url, schemes) do
+      attempt_transport(row, endpoint, config, tenant)
+    else
+      dead_letter(row, "destination_denied", config, tenant)
+    end
+  end
+
+  defp attempt_transport(row, endpoint, config, tenant) do
     case resolve_transport(endpoint, config, tenant) do
       {:ok, nil} ->
         attempt_gated(row, endpoint, config, tenant)

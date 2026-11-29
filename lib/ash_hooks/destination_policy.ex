@@ -3,6 +3,8 @@ defmodule AshHooks.DestinationPolicy do
   Lets an application allow or reject a destination URL before the package
   checks whether its network address is safe. SSRF means server-side request
   forgery: requests that trick a server into reaching unintended addresses.
+  The endpoint resource's `:destination_schemes` is enforced before this
+  callback, so `:allow` cannot permit an excluded scheme.
 
   <!-- tested: module-destination-policy -->
 
