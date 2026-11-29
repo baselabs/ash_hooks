@@ -78,6 +78,8 @@ defmodule AshHooks.Ingress do
 
   require Ash.Query
 
+  alias Ash.Resource.Info, as: ResourceInfo
+
   alias AshHooks.{Custody, Errors, Info, Phase, PrimaryKey, Provider, Tenancy, VerificationKeys}
 
   alias AshHooks.Errors.Invalid.{
@@ -88,7 +90,8 @@ defmodule AshHooks.Ingress do
   }
 
   alias AshHooks.Errors.Unknown.{ReplayStoreUnavailable, UnknownError}
-  alias AshHooks.Inbound.ResolvedSource
+  alias AshHooks.Inbound.{ResolvedSource, RouteBinding, VerifiedRouting}
+  alias AshHooks.InboundSource.VerifiedEnrollment
   alias AshHooks.KeyRegistry.Storage
   alias AshHooks.Provider.{DeliveryContext, SignedTimestamp, VerifiedFacts}
   alias AshHooks.VerificationKeys.Source, as: RemoteSource
@@ -118,6 +121,7 @@ defmodule AshHooks.Ingress do
           optional(:request_uri) => String.t() | nil,
           optional(:connection) => term(),
           optional(:host_context) => term(),
+          optional(:route_binding) => RouteBinding.t(),
           optional(:actor) => term(),
           optional(:scope) => %{optional(atom() | String.t()) => term()},
           optional(:tenant) => term()
@@ -341,21 +345,37 @@ defmodule AshHooks.Ingress do
 
   @doc false
   def ingest_with_source(resource, name, raw_body, ctx, started \\ System.monotonic_time()) do
-    case resolve_source(resource, name, Map.to_list(ctx)) do
-      {:ok, source} = resolution ->
-        {source.provider, ingest(resource, name, raw_body, ctx, resolution, started)}
+    case Info.inbound(resource, name) do
+      %{source_resolution: {:verified, _}, provider: provider} ->
+        {provider, ingest(resource, name, raw_body, ctx, nil, started)}
 
-      {:error, _} = error ->
-        {nil, error}
+      _ ->
+        case resolve_source(resource, name, Map.to_list(ctx)) do
+          {:ok, source} = resolution ->
+            {source.provider, ingest(resource, name, raw_body, ctx, resolution, started)}
+
+          {:error, _} = error ->
+            {nil, error}
+        end
     end
   end
 
   defp ingest(resource, name, raw_body, ctx, resolution, started) do
-    with {:ok, tenant} <- Tenancy.resolve([resource], ctx[:tenant]),
-         ctx = Map.put(ctx, :tenant, tenant),
+    with {:ok, ctx} <- preflight_tenant(resource, name, ctx),
          {:ok, env} <- resolve_and_verify(resource, name, raw_body, ctx, resolution, started),
          {:ok, created?, delivery} <- admit_verified(resource, env) do
       drive(resource, env, delivery, created?)
+    end
+  end
+
+  defp preflight_tenant(resource, name, ctx) do
+    case Info.inbound(resource, name) do
+      %{source_resolution: {:verified, _}} ->
+        {:ok, ctx}
+
+      _ ->
+        with {:ok, tenant} <- Tenancy.resolve([resource], ctx[:tenant]),
+             do: {:ok, Map.put(ctx, :tenant, tenant)}
     end
   end
 
@@ -495,6 +515,12 @@ defmodule AshHooks.Ingress do
     end
   end
 
+  defp admit_verified(resource, %{verified_record: %_{} = row} = env) do
+    VerifiedEnrollment.persist(resource, row, env.tenant, env.actor, fn ->
+      persist_verified(resource, env)
+    end)
+  end
+
   defp admit_verified(resource, %{remote_record: %_{} = row} = env) do
     RemoteSource.persist(resource, row, env.tenant, env.actor, fn ->
       persist_verified(resource, env)
@@ -530,13 +556,18 @@ defmodule AshHooks.Ingress do
     resource
     |> Info.webhooks()
     |> Enum.any?(fn
-      %AshHooks.Inbound{name: declared, replay_protection: mode}
-      when mode != :legacy and not is_nil(name) ->
-        declared == name or (is_binary(name) and Atom.to_string(declared) == name)
+      %AshHooks.Inbound{name: declared} = inbound ->
+        protected_inbound?(inbound) and
+          (declared == name or (is_binary(name) and Atom.to_string(declared) == name))
 
       _ ->
         false
     end)
+  end
+
+  defp protected_inbound?(inbound) do
+    inbound.replay_protection != :legacy or inbound.source_resolution != :route or
+      inbound.event_context == :verified_facts
   end
 
   defp replay_storage(operation) do
@@ -639,6 +670,9 @@ defmodule AshHooks.Ingress do
   end
 
   defp ingest_access(%{replay_protection: :durable_identity} = env, tenant),
+    do: [authorize?: true, actor: env.actor, tenant: tenant]
+
+  defp ingest_access(%{verified_record: %_{}} = env, tenant),
     do: [authorize?: true, actor: env.actor, tenant: tenant]
 
   defp ingest_access(%{remote_identity: id} = env, tenant) when is_binary(id),
@@ -954,9 +988,15 @@ defmodule AshHooks.Ingress do
   end
 
   defp allow_claimed_redaction(resource, delivery) do
-    if retain_replay_identities?(resource) and not is_nil(delivery.replay_identity),
-      do: {:error, :protected_receipt},
-      else: :ok
+    case fetch_inbound(resource, delivery.provider) do
+      {:ok, %{event_context: :verified_facts}} ->
+        {:error, :protected_receipt}
+
+      _ ->
+        if retain_replay_identities?(resource) and not is_nil(delivery.replay_identity),
+          do: {:error, :protected_receipt},
+          else: :ok
+    end
   end
 
   defp check_fence(delivery, token) do
@@ -1498,12 +1538,8 @@ defmodule AshHooks.Ingress do
          decoder = inbound_decoder(inbound, decoder),
          ctx = Map.put(ctx, :json_decoder, decoder),
          :ok <- admission_open(inbound),
-         {:ok, resolved} <- resolution || request_source(resource, inbound, ctx),
-         :ok <- resolved_pause(resolved),
-         :ok <- check_replay_window(inbound, resolved.provider, name),
-         :ok <- check_raw_body(raw_body, name),
-         {:ok, resolved, verification} <-
-           verify_inbound(resource, resolved, raw_body, ctx, inbound, started) do
+         {:ok, resolved, verification, ctx} <-
+           resolve_request(resource, inbound, raw_body, ctx, resolution, started) do
       digest = content_digest(raw_body)
       {facts, signed_at_ms} = verification_projection(verification)
 
@@ -1511,7 +1547,8 @@ defmodule AshHooks.Ingress do
         tenant: ctx[:tenant],
         source: name,
         scope: resolved.scope,
-        provider_alias: resolved.provider_alias
+        provider_alias: resolved.provider_alias,
+        verified_facts: if(inbound.event_context == :verified_facts, do: facts)
       }
 
       env = %{
@@ -1528,7 +1565,11 @@ defmodule AshHooks.Ingress do
         scope: resolved.scope,
         tenant: ctx[:tenant],
         actor: ctx[:actor],
-        remote_record: if(VerificationKeys.remote?(inbound), do: resolved.record),
+        remote_record:
+          if(VerificationKeys.remote?(inbound) and inbound.source_resolution == :route,
+            do: resolved.record
+          ),
+        verified_record: if(inbound.source_resolution != :route, do: resolved.record),
         remote_identity: resolved.remote_identity,
         replay_protection: inbound.replay_protection
       }
@@ -1537,7 +1578,228 @@ defmodule AshHooks.Ingress do
     end
   end
 
+  defp resolve_request(
+         resource,
+         %{source_resolution: {:verified, _}} = inbound,
+         body,
+         ctx,
+         _,
+         started
+       ) do
+    request = %{resource: resource, inbound: inbound, body: body, context: ctx, started: started}
+
+    with {:ok, route} <- verified_route(request),
+         {:ok, source, verification} <- verify_authority(request, route),
+         {:ok, row, ref, verification} <- verified_enrollment(request, route, verification) do
+      source = %{source | record: row, provider_alias: ref.provider_alias, scope: ref.scope}
+      ctx = Map.put(ctx, :tenant, ref.tenant)
+      {:ok, source, verification, ctx}
+    else
+      {:error, reason} -> {:error, Errors.from_reason(reason, provider: inbound.name)}
+    end
+  end
+
+  defp resolve_request(resource, inbound, body, ctx, resolution, started) do
+    with {:ok, resolved} <- resolution || request_source(resource, inbound, ctx),
+         :ok <- resolved_pause(resolved),
+         :ok <- check_replay_window(inbound, resolved.provider, inbound.name),
+         :ok <- check_raw_body(body, inbound.name),
+         {:ok, resolved, verification} <-
+           verify_inbound(resource, resolved, body, ctx, inbound, started) do
+      {:ok, resolved, verification, ctx}
+    end
+  end
+
+  defp verified_route(%{resource: resource, inbound: inbound, body: body, context: ctx}) do
+    route = ctx[:route_binding]
+
+    with :ok <- check_raw_body(body, inbound.name),
+         :ok <- VerificationKeys.check_body(%{max_body_bytes: 1_048_576}, body),
+         true <- VerifiedRouting.route?(route, inbound.name),
+         true <- route_authority?(resource, inbound, route),
+         true <- is_nil(ctx[:scope]) or (is_map(ctx[:scope]) and not is_struct(ctx[:scope])),
+         :ok <- VerificationKeys.outside_transaction(resource, inbound.source_record),
+         {:ok, scope} <- cast_scope(resource, route.scope, :partial),
+         {:ok, explicit_scope} <- cast_scope(resource, ctx[:scope], :partial),
+         true <- compatible_scope?(scope, explicit_scope),
+         tenant = route.tenant || ctx[:tenant],
+         true <- tenant_matches?(resource, ctx[:tenant], tenant) do
+      {:ok, %{route | tenant: tenant, scope: Map.merge(scope, explicit_scope)}}
+    else
+      false -> {:error, :unknown_source}
+      error -> error
+    end
+  end
+
+  defp route_authority?(resource, %{verification_keys: {:remote, _}} = inbound, route),
+    do: VerificationKeys.profile(resource, inbound).authority == route.authority
+
+  defp route_authority?(_resource, _inbound, _route), do: true
+
+  defp verify_authority(%{inbound: inbound} = request, route) do
+    source = %ResolvedSource{name: inbound.name, provider: inbound.provider}
+    ctx = Map.put(request.context, :tenant, route.tenant)
+
+    case inbound.verification_keys do
+      {:remote, _} ->
+        verify_inbound(request.resource, source, request.body, ctx, inbound, request.started)
+
+      {:custody, _} ->
+        with {:ok, keys} <- VerifiedRouting.keys(inbound, route, request.resource),
+             {:ok, verification} <-
+               verify_authority_keys(source, request.body, ctx, inbound, keys) do
+          {:ok, source, verification}
+        end
+    end
+  end
+
+  defp verify_authority_keys(source, body, ctx, inbound, [current | overlap]) do
+    case verify(source.provider, body, ctx, inbound, current, source.name) do
+      {:error, %InvalidSignature{}} when overlap != [] ->
+        verify(source.provider, body, ctx, inbound, hd(overlap), source.name)
+
+      result ->
+        result
+    end
+  end
+
+  defp verified_enrollment(
+         %{resource: resource, inbound: inbound, context: ctx} = request,
+         route,
+         verification
+       ) do
+    {facts, _signed_at} = verification_projection(verification)
+
+    with {:ok, evidence} <-
+           VerifiedRouting.evidence(
+             inbound.provider,
+             request.body,
+             facts,
+             ctx[:host_context],
+             fn -> decode_binding_body(request) end
+           ),
+         :ok <- match_topic(route.topic, evidence.topic),
+         verification = binding_facts(verification, evidence, inbound),
+         {persisted, _signed_at} = verification_projection(verification),
+         true <- is_nil(persisted) or VerifiedFacts.valid?(persisted),
+         {:ok, ref} <- VerifiedRouting.resolve(inbound, evidence, route),
+         {:ok, ref} <- constrain_enrollment(resource, inbound, route, ref),
+         :ok <- assert_enrollment(resource, inbound, route, ref, evidence),
+         {:ok, row} <- VerifiedEnrollment.read(resource, inbound, ref, evidence, ctx[:actor]) do
+      {:ok, row, ref, verification}
+    else
+      false -> {:error, :malformed_payload}
+      error -> error
+    end
+  end
+
+  defp match_topic(topic, covered) when topic in [nil, covered], do: :ok
+  defp match_topic(_topic, _covered), do: {:error, :unknown_source}
+
+  defp decode_binding_body(%{
+         inbound: %{verification_keys: {:remote, _}},
+         body: body,
+         context: ctx
+       }) do
+    with [_, payload, _] <- :binary.split(body, ".", [:global]),
+         {:ok, bytes} <- Base.url_decode64(payload, padding: false) do
+      ctx.json_decoder.(bytes)
+    else
+      _ -> {:error, :malformed_payload}
+    end
+  end
+
+  defp decode_binding_body(%{body: body, context: ctx}), do: ctx.json_decoder.(body)
+
+  defp constrain_enrollment(resource, inbound, route, ref) do
+    with {:ok, tenant} <- Tenancy.resolve([resource, inbound.source_record], ref.tenant),
+         {:ok, _cast} <- cast_tenant(resource, tenant),
+         true <- tenant_matches?(resource, route.tenant, tenant),
+         {:ok, scope} <- cast_scope(resource, ref.scope),
+         true <- Map.take(scope, Map.keys(route.scope)) == route.scope do
+      {:ok, %{ref | tenant: tenant, scope: scope}}
+    else
+      _ -> {:error, :unknown_source}
+    end
+  end
+
+  defp assert_enrollment(resource, inbound, route, ref, evidence) do
+    enrolled = %{route | tenant: ref.tenant, scope: ref.scope, topic: evidence.topic}
+
+    case evidence.destination do
+      nil ->
+        VerifiedRouting.assert_binding(inbound.provider, evidence, enrolled, nil)
+
+      %RouteBinding{} = proof ->
+        with true <- VerifiedRouting.route?(proof, inbound.name),
+             true <- tenant_matches?(resource, proof.tenant, enrolled.tenant),
+             true <- is_nil(proof.tenant) == is_nil(enrolled.tenant),
+             {:ok, scope} <- cast_scope(resource, proof.scope) do
+          normalized = %{proof | tenant: enrolled.tenant, scope: scope}
+          VerifiedRouting.assert_binding(inbound.provider, evidence, enrolled, normalized)
+        else
+          _ -> {:error, :invalid_signature}
+        end
+    end
+  end
+
+  defp tenant_matches?(_resource, nil, _tenant), do: true
+
+  defp tenant_matches?(resource, requested, tenant) do
+    with {:ok, bound} <- cast_tenant(resource, requested),
+         {:ok, admitted} <- cast_tenant(resource, tenant) do
+      attribute = ResourceInfo.attribute(resource, ResourceInfo.multitenancy_attribute(resource))
+      Ash.Type.equal?(attribute.type, bound, admitted, attribute.constraints)
+    else
+      _ -> false
+    end
+  end
+
+  defp cast_tenant(resource, tenant) do
+    case ResourceInfo.multitenancy_attribute(resource) do
+      nil when is_nil(tenant) ->
+        {:ok, nil}
+
+      name when not is_nil(name) and not is_nil(tenant) ->
+        attribute = ResourceInfo.attribute(resource, name)
+        {module, function, args} = ResourceInfo.multitenancy_parse_attribute(resource)
+        parsed = apply(module, function, [Ash.ToTenant.to_tenant(tenant, resource) | args])
+
+        with {:ok, value} <-
+               Ash.Type.cast_input(attribute.type, parsed, attribute.constraints),
+             {:ok, value} when not is_nil(value) <-
+               Ash.Type.apply_constraints(attribute.type, value, attribute.constraints) do
+          {:ok, value}
+        else
+          _ -> :error
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  defp compatible_scope?(left, right),
+    do: Map.take(left, Map.keys(right)) == Map.take(right, Map.keys(left))
+
+  defp binding_facts(%SignedTimestamp{} = projection, evidence, inbound),
+    do: %{projection | facts: binding_facts(projection.facts, evidence, inbound)}
+
+  defp binding_facts(facts, %{destination: %RouteBinding{}} = evidence, %{
+         event_context: :verified_facts
+       }) do
+    Map.put(facts || %{}, "ash_hooks_binding", %{
+      "subject" => evidence.subject.id,
+      "topic" => evidence.topic
+    })
+  end
+
+  defp binding_facts(facts, _evidence, _inbound), do: facts
+
   defp inbound_decoder(%{verification_keys: {:remote, _}}, decoder),
+    do: VerificationKeys.decoder(decoder)
+
+  defp inbound_decoder(%{source_resolution: {:verified, _}}, decoder),
     do: VerificationKeys.decoder(decoder)
 
   defp inbound_decoder(_inbound, decoder), do: decoder
@@ -1602,6 +1864,7 @@ defmodule AshHooks.Ingress do
   def resolve_source(resource, name, opts \\ []) do
     with {:ok, inbound} <- fetch_inbound(resource, name),
          :ok <- admission_open(inbound),
+         :ok <- route_resolution(inbound),
          {:ok, scope} <- cast_scope(resource, opts[:scope]),
          {:ok, tenant} <-
            Tenancy.resolve(
@@ -1611,6 +1874,9 @@ defmodule AshHooks.Ingress do
       resolve_source_snapshot(resource, inbound, scope, tenant, opts[:actor])
     end
   end
+
+  defp route_resolution(%{source_resolution: :route}), do: :ok
+  defp route_resolution(_), do: {:error, :protected_admission_required}
 
   defp resolve_source_snapshot(
          resource,
@@ -2317,7 +2583,7 @@ defmodule AshHooks.Ingress do
   # taken by allowlist, so caller scope data can never overwrite the
   # verified ledger identity fields, and unknown keys
   # are rejected rather than silently shaping the ingest input.
-  defp cast_scope(resource, supplied) do
+  defp cast_scope(resource, supplied, mode \\ :complete) do
     scope = Map.new(supplied || %{})
     declared = Extension.get_opt(resource, [:inbound_delivery], :scope_identity, [])
     known = Enum.flat_map(declared, &[&1, Atom.to_string(&1)])
@@ -2328,7 +2594,16 @@ defmodule AshHooks.Ingress do
          detail: "unknown scope keys: scope carries only declared scope_identity slots"
        )}
     else
-      Enum.reduce_while(declared, {:ok, %{}}, &cast_scope_value(resource, scope, &1, &2))
+      selected =
+        if mode == :partial,
+          do:
+            Enum.filter(
+              declared,
+              &(Map.has_key?(scope, &1) or Map.has_key?(scope, Atom.to_string(&1)))
+            ),
+          else: declared
+
+      Enum.reduce_while(selected, {:ok, %{}}, &cast_scope_value(resource, scope, &1, &2))
     end
   end
 

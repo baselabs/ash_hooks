@@ -262,6 +262,11 @@ defmodule AshHooks.Provider.Scheme do
   def body_only_mac?(_scheme), do: false
 
   @doc false
+  def covers_body?(%__MODULE__{signature: :jws_body}), do: true
+  def covers_body?(%__MODULE__{signed_input: :body}), do: true
+  def covers_body?(_scheme), do: false
+
+  @doc false
   def remote_key_algorithm(%__MODULE__{signature: :jws_body, algorithm: kind}) do
     if Jwks.algorithm(kind), do: kind
   end

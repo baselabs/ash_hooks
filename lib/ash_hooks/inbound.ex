@@ -11,6 +11,8 @@ defmodule AshHooks.Inbound do
     :name,
     :provider,
     :source_record,
+    :source_alias,
+    :custody_authority,
     :body_format,
     :secret,
     :previous_secret,
@@ -19,6 +21,8 @@ defmodule AshHooks.Inbound do
     :source_binding,
     :replay_window_seconds,
     verification_keys: :local,
+    source_resolution: :route,
+    event_context: :legacy,
     replay_protection: :legacy,
     entities: [],
     __spark_metadata__: nil
@@ -29,6 +33,10 @@ defmodule AshHooks.Inbound do
           name: atom(),
           provider: module() | nil,
           source_record: module() | nil,
+          source_alias: atom() | nil,
+          source_resolution: :route | {:verified, mfa()},
+          event_context: :legacy | :verified_facts,
+          custody_authority: {:installation | :tenant, module(), AshHooks.Custody.kind()} | nil,
           body_format: :json | :form | nil,
           secret: term(),
           previous_secret: term(),
@@ -38,7 +46,7 @@ defmodule AshHooks.Inbound do
             :legacy | :durable_identity | :retired | AshHooks.Provider.SignedTimestamp.policy(),
           source_binding: :authenticated | nil,
           replay_window_seconds: non_neg_integer() | nil,
-          verification_keys: :local | {:remote, atom()},
+          verification_keys: :local | {:remote, atom()} | {:custody, mfa()},
           entities: list(),
           __spark_metadata__: term()
         }

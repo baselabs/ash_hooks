@@ -1244,3 +1244,83 @@ It must refuse a proof for another body, tenant, source or key. The upstream
 verifier should consume a one-time nonce once; the provider checks the bound
 proof instead of repeating that operation. Treat request URI and forwarding
 headers as untrusted unless the host's ingress policy established them.
+
+### Verify before resolving a source
+
+Use a verification-first route when a trusted authority signs deliveries for
+multiple enrollments. Pin the provider and its source alias on the inbound
+declaration. Use a new declaration or drain its existing receipts before
+changing the facts, alias, or identity contract.
+
+<!-- not-run: The declaration uses host enrollment and custody modules. -->
+
+```elixir
+inbound :orders do
+  provider MyApp.OrdersWebhook
+  source_record MyApp.WebhookSource
+  source_alias :orders
+  source_resolution {:verified, {MyApp.WebhookIndex, :resolve, []}}
+  verification_keys {:custody, {MyApp.WebhookKeys, :verification_handles, []}}
+  custody_authority {:installation, MyApp.Custodian, {:sender_hmac, :sha256}}
+  source_binding :authenticated
+  event_context :verified_facts
+  replay_protection :durable_identity
+end
+```
+
+With an inbound ledger, enable `record_provider_alias :on` and
+`record_verified_facts :on`. For durable byte identities also enable
+`retain_replay_identities :on`. Use `verified_enrollment :on` on the source
+in the same transactional SQLite or PostgreSQL repository. Migrate
+`verified_authority`, `verified_enrollment_id`, `verified_subject_id`,
+and `verified_subject_kind` as required text columns, `verified_topic` as
+nullable text, and `verified_revision` as a required integer defaulting to
+one. Use bigint for the revision on Postgres. Add the tenant-local
+`unique_source` index and the all-tenant `unique_verified_enrollment`
+index. Authorize the enrollment create, renewal, pause and resume as
+administrative operations. Give the ingress actor access to
+`:read_inbound_source`, `:guard_verified_enrollment`, and the applicable ledger
+admission actions. The handler lease and recovery keep the existing ledger
+machine contract.
+
+A trusted Plug resolver or direct caller provides an
+`AshHooks.Inbound.RouteBinding` as `:route_binding`. Set the declaration and
+an immutable authority ID. Bind the route's tenant, scope and topic when it
+names a particular destination. The custody MFA receives this binding and
+returns one current handle and optionally one overlap handle. Use
+`"installation:" <> authority` as the installation namespace, or
+`{:tenant, custodian, kind}` with the prebound canonical Ash tenant. Provision
+each authority with its own signing material. Custody retains the material
+and verifies through opaque handles.
+
+For JWKS, set `verification_keys {:remote, profile_name}` in place of the
+custody options. Use the profile's authority ID in the route binding and
+specify its audience. The profile's URL supplies the key before any source
+lookup. A verification-first source has no per-source key URL.
+
+The provider declares coverage with `verification_coverage/0`. For example,
+`{:body, :account, "account_id", "topic"}` selects UTF-8 identifiers from
+signed JSON. A handwritten verifier can return the same shape with
+`:facts` for authenticated fact projections. Test the selected fields
+with independent signature vectors. A provider with independent ingress
+proof declares `{:independent, :account}` and implements
+`assert_source_binding/2`. The trusted ingress supplies a
+`BindingEvidence` in `:host_context`, containing the SHA-256 of the exact
+body, a subject, a topic and the independently authenticated full enrolled
+destination. Ingress exposes its subject and topic under
+`verified_facts["ash_hooks_binding"]` when verified event context is enabled.
+
+The source resolver gets the verified subject and route binding with the
+authenticated topic. Use a host-authorized index with a native unique
+identity for the authority and authenticated subject, including its topic
+where the protocol enrolls topics separately. Return an
+`AshHooks.Inbound.EnrollmentRef` with the immutable ID, revision, authority,
+pinned provider alias, tenant and cast scope values. The tenant row is
+authoritative. Pause it before revoking its index entry. Advance the source
+revision before publishing a renewed ref. Keep old enrollment IDs and
+ownership immutable. An authenticated request that races the revision
+change receives a retryable refusal.
+
+Network retries re-enter admission. A duplicate keeps the original payload
+and facts. Fenced redrive uses that receipt directly and does no source
+lookup, custody lookup or network work.

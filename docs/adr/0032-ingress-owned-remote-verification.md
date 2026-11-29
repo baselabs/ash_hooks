@@ -36,3 +36,12 @@ trust policy. Ingress owns retrieval so it can enforce destination, budget,
 algorithm and cache rules uniformly. A warm-only cache would leave a new
 publisher key unusable until the next scheduled refresh. The shared cache
 supports demand on cold start and rotation.
+
+## Verification-first authority and source binding
+
+A verification-first route selects its own enrolled JWKS profile or custody
+authority before verification. It resolves the authenticated subject after
+verification and freshness. The final source cannot select the signing key
+or its network location. The tenant source's guarded revision participates
+in the receipt transaction. A mixed-member envelope needs its own bounded
+admission contract.

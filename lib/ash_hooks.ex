@@ -34,6 +34,16 @@ defmodule AshHooks do
   explains the transition.
   """
 
+  @custody_kinds [
+    {:standard_webhooks, :v1},
+    {:standard_webhooks, :v1a},
+    {:legacy_hmac, :sha256},
+    {:sender_hmac, :sha1},
+    {:sender_hmac, :sha256},
+    {:sender_hmac, :sha384},
+    {:sender_hmac, :sha512}
+  ]
+
   @inbound %Spark.Dsl.Entity{
     name: :inbound,
     args: [:name],
@@ -63,10 +73,33 @@ defmodule AshHooks do
         """
       ],
       verification_keys: [
-        type: {:or, [{:literal, :local}, {:tuple, [{:literal, :remote}, :atom]}]},
+        type:
+          {:or,
+           [
+             {:literal, :local},
+             {:tuple, [{:literal, :remote}, :atom]},
+             {:tuple, [{:literal, :custody}, :mfa]}
+           ]},
         default: :local,
-        doc:
-          "Use local keys or {:remote, profile_name} for enrolled JWKS verification. Remote routes require protected replay policy and exclusively use the named profile."
+        doc: "Use local keys, an enrolled JWKS profile, or a route-authority custody MFA."
+      ],
+      custody_authority: [
+        type: {:tuple, [{:in, [:installation, :tenant]}, :module, {:in, @custody_kinds}]},
+        doc: "The custody namespace, custodian module and verification key kind for this route."
+      ],
+      source_resolution: [
+        type: {:or, [{:literal, :route}, {:tuple, [{:literal, :verified}, :mfa]}]},
+        default: :route,
+        doc: "Resolve a source from the trusted route or call an MFA after authentication."
+      ],
+      source_alias: [
+        type: :atom,
+        doc: "Provider alias pinned on a verified source route."
+      ],
+      event_context: [
+        type: {:in, [:legacy, :verified_facts]},
+        default: :legacy,
+        doc: "Expose the verified facts to initial event parsing and identity callbacks."
       ],
       body_format: [
         type: {:in, [:json, :form]},
@@ -156,7 +189,7 @@ defmodule AshHooks do
       source_binding: [
         type: {:in, [:authenticated]},
         doc:
-          "Declares that the current and overlap keys authenticate exactly this enrollment and its topic. The host provisions unique signing material across declarations, tenants and scopes."
+          "Requires authenticated enrollment and topic binding. For source-first local routes, provision unique current and overlap material across declarations, tenants and scopes."
       ],
       replay_window_seconds: [
         type: :pos_integer,
@@ -369,6 +402,7 @@ defmodule AshHooks do
       AshHooks.Verifiers.SignedTimestamp,
       AshHooks.Verifiers.DurableReplay,
       AshHooks.Verifiers.RemoteKeys,
+      AshHooks.Verifiers.VerifiedSource,
       AshHooks.Verifiers.OutboundReferences
     ]
 

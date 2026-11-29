@@ -6,6 +6,7 @@ defmodule AshHooks.VerificationKeys.Source do
   alias Ash.Resource.Builder
   alias Ash.Resource.Change.Builtins
   alias AshHooks.Errors.Unknown.KeyUnavailable
+  alias AshHooks.InboundSource.VerifiedEnrollment
   alias AshHooks.{Info, Phase, PrimaryKey, RemoteKeyProfile, Tenancy, VerificationKeys}
   alias AshHooks.KeyRegistry.Storage
   alias AshHooks.VerificationKeys.Cache
@@ -77,7 +78,7 @@ defmodule AshHooks.VerificationKeys.Source do
   end
 
   def query(source, tenant) do
-    if enabled?(source) do
+    if enabled?(source) or VerifiedEnrollment.enabled?(source) do
       source
       |> Phase.query()
       |> Ash.Query.for_read(:read_inbound_source, %{}, tenant: tenant)

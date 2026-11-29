@@ -95,3 +95,11 @@ occupy package transactions. Hosts must bind enclosing transactions correctly,
 configure the queue repository, preserve tenant serialization, and schedule
 tenant-specific maintenance. Unsupported data layers do not gain row-security
 guarantees from this decision.
+
+## Verification-first receipt transaction
+
+Authority key work and subject lookup finish outside the tenant receipt
+transaction. The source and ledger share the write repository. A conditional
+Ash update matches the enrollment snapshot and acquires the same write
+serialization used by pause and renewal. Receipt admission happens in that
+transaction. Handler recovery reads the receipt in a separate tenant phase.

@@ -210,8 +210,22 @@ defmodule AshHooks.Provider do
   source or topic selectors. Supply conformance vectors for that contract.
   Ingress derives coverage directly from a generated verifier's scheme.
   """
-  @callback verification_coverage() :: :body_only_mac
+  @callback verification_coverage() :: :body_only_mac | coverage()
   @optional_callbacks verification_coverage: 0
+
+  @doc """
+  Optionally checks authenticated source and topic evidence against an enrolled
+  destination. This callback is required for independent host proof. Coverage
+  declarations are `{:body, kind, subject_field, topic_field_or_nil}` for
+  covered JSON, `{:facts, kind, subject_field, topic_field_or_nil}` for a
+  handwritten verifier's protected projections, or `{:independent, kind}`.
+  Supply conformance vectors for protected projections and independent proof.
+  """
+  @callback assert_source_binding(
+              AshHooks.Inbound.BindingEvidence.t(),
+              AshHooks.Inbound.RouteBinding.t()
+            ) :: :ok | {:error, :mismatch}
+  @optional_callbacks assert_source_binding: 2
 
   @doc false
   def body_only_mac?(provider) do

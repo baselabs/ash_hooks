@@ -64,3 +64,12 @@ vectors, and returns a typed Unix millisecond projection from the successful
 verification run. Ingress checks its policy against the provider's bounds and
 uses the runtime clock for freshness. The legacy header-window contract still
 delegates freshness to the provider.
+
+## Authenticated single-delivery selectors
+
+Providers declare typed subject and topic selectors in the signed JSON or
+verified facts. A provider using independent ingress proof declares that
+mode and explicitly accepts the proof for the enrolled destination.
+Unsigned topic headers have no dispatch role. The optional verified event
+context gives initial parsing and identity callbacks the facts recorded on
+the first receipt.

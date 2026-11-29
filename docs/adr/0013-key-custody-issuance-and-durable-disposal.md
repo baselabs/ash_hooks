@@ -89,3 +89,11 @@ are recovered by replacing the current key, not reading stored secret material.
 
 Inbound source lifecycle uses the same issuance and disposal core; ADR-0014 owns
 its source identity, provider selection, and receipt recovery rules.
+
+## Authority custody
+
+A verification-first declaration may obtain opaque current and overlap
+handles from an authority MFA. The compiled route pins the custodian and
+kind. An installation key occupies an explicit per-authority namespace and
+a tenant key uses the prebound canonical tenant. The verification path uses
+the handles for verification and leaves source key lifecycle stamps alone.
