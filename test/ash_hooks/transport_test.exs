@@ -78,9 +78,11 @@ defmodule AshHooks.TransportTest do
     @moduledoc false
     @behaviour AshHooks.Transport
 
+    alias AshHooks.Http.Bounded
+
     @impl true
     def request(method, url, headers, body, opts) do
-      AshHooks.Http.Bounded.request(
+      Bounded.request(
         method,
         url,
         headers,

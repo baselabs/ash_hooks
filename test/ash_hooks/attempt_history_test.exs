@@ -132,6 +132,7 @@ defmodule AshHooks.AttemptHistoryTest do
 
   alias Ash.Resource.Info, as: ResourceInfo
   alias AshHooks.Delivery, as: DeliveryRuntime
+  alias AshHooks.Http.Bounded
   alias AshHooks.Test.{HttpReceiver, RealReceiver}
 
   @endpoints "attempt_history_endpoints"
@@ -319,17 +320,14 @@ defmodule AshHooks.AttemptHistoryTest do
     )
   end
 
+  # Model a consumer transport that decodes a typed header to a number.
+  defp typed_header({"x-count", count}), do: {"x-count", String.to_integer(count)}
+  defp typed_header(pair), do: pair
+
   defp run_with_typed_header_transport(endpoint, row) do
     transport = fn method, url, headers, body, opts ->
-      with {:ok, response} <- AshHooks.Http.Bounded.request(method, url, headers, body, opts) do
-        # Model a consumer transport that decodes a typed header to a number.
-        typed_headers =
-          Enum.map(response.headers, fn
-            {"x-count", count} -> {"x-count", String.to_integer(count)}
-            pair -> pair
-          end)
-
-        {:ok, %{response | headers: typed_headers}}
+      with {:ok, response} <- Bounded.request(method, url, headers, body, opts) do
+        {:ok, %{response | headers: Enum.map(response.headers, &typed_header/1)}}
       end
     end
 

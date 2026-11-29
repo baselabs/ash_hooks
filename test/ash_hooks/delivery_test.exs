@@ -126,6 +126,7 @@ defmodule AshHooks.DeliveryTest do
 
   alias AshHooks.Delivery, as: DeliveryRuntime
   alias AshHooks.{Dispatcher, Event}
+  alias AshHooks.Http.Bounded
   alias AshHooks.Test.{HttpReceiver, Repo}
 
   @endpoints "delivery_test_endpoints"
@@ -1718,7 +1719,7 @@ defmodule AshHooks.DeliveryTest do
 
       # A JSON-only consumer transport raises when the real receiver sends plain text.
       json_transport = fn method, url, headers, body, opts ->
-        {:ok, response} = AshHooks.Http.Bounded.request(method, url, headers, body, opts)
+        {:ok, response} = Bounded.request(method, url, headers, body, opts)
         {:ok, %{response | body: Jason.decode!(response.body)}}
       end
 
@@ -2313,7 +2314,7 @@ defmodule AshHooks.DeliveryTest do
       row = pending_row!(ep)
 
       status_only = fn method, url, headers, body, opts ->
-        with {:ok, response} <- AshHooks.Http.Bounded.request(method, url, headers, body, opts) do
+        with {:ok, response} <- Bounded.request(method, url, headers, body, opts) do
           {:ok, Map.take(response, [:status])}
         end
       end
