@@ -130,7 +130,8 @@ defmodule AshHooks.Endpoint.Transformers.AddEndpointFields do
       dsl_state |> Transformer.get_entities([:attributes]) |> Map.new(&{&1.name, &1})
 
     reserved =
-      (Enum.map(attributes_spec(), &elem(&1, 0)) -- [:status]) ++
+      (Enum.map(base_attributes_spec(Endpoint.destination_schemes(dsl_state)), &elem(&1, 0)) --
+         [:status]) ++
         Enum.map(capture_attributes_spec(), &elem(&1, 0)) ++
         Enum.flat_map([:standard, :legacy], fn slot ->
           Enum.map(lifecycle_attributes_spec(slot), &elem(&1, 0))
