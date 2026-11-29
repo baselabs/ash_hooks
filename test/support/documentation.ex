@@ -417,8 +417,8 @@ defmodule AshHooks.Test.Documentation do
     Enum.find(modules, &function_exported?(&1, :verify_signature, 3)) || namespace
   end
 
-  def eval(name, namespace, binding \\ []) do
-    ast = ast(name)
+  def eval(name, namespace, binding \\ [], transform \\ &Function.identity/1) do
+    ast = name |> ast() |> transform.()
 
     code =
       if String.contains?(block(name).code, "MyApp.") do

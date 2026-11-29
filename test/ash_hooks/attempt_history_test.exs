@@ -132,7 +132,7 @@ defmodule AshHooks.AttemptHistoryTest do
 
   alias Ash.Resource.Info, as: ResourceInfo
   alias AshHooks.Delivery, as: DeliveryRuntime
-  alias AshHooks.Test.RealReceiver
+  alias AshHooks.Test.{HttpReceiver, RealReceiver}
 
   @endpoints "attempt_history_endpoints"
   @deliveries "attempt_history_deliveries"
@@ -316,6 +316,30 @@ defmodule AshHooks.AttemptHistoryTest do
         secret_resolver: fn "hist-main" -> {:ok, @secret} end
       ],
       overrides
+    )
+  end
+
+  defp run_with_typed_header_transport(endpoint, row) do
+    transport = fn method, url, headers, body, opts ->
+      with {:ok, response} <- AshHooks.Http.Bounded.request(method, url, headers, body, opts) do
+        # Model a consumer transport that decodes a typed header to a number.
+        typed_headers =
+          Enum.map(response.headers, fn
+            {"x-count", count} -> {"x-count", String.to_integer(count)}
+            pair -> pair
+          end)
+
+        {:ok, %{response | headers: typed_headers}}
+      end
+    end
+
+    DeliveryRuntime.run(
+      %{"endpoint_id" => endpoint.id, "event_uuid" => row.event_uuid},
+      config(
+        http: transport,
+        destination_policy: fn _url, _ctx -> :allow end,
+        http_opts: [validate_destination: false]
+      )
     )
   end
 
@@ -733,30 +757,19 @@ defmodule AshHooks.AttemptHistoryTest do
       end
     end
 
-    test "a malformed response header entry is dropped, not fatal (unit contract)" do
-      # an inline adapter returning a malformed header tuple: the capture
-      # filter must drop it without breaking the send (the adapter contract
-      # says binary pairs; a custom adapter may violate it)
+    test "a malformed custom transport header is discarded after a real send" do
+      url = HttpReceiver.url(headers: [{"x-want", "yes"}, {"x-count", "123"}])
+
       endpoint =
-        receiver_endpoint!(0, response_capture: true, response_header_allowlist: ["x-want"])
+        endpoint!(
+          url: url,
+          response_capture: true,
+          response_header_allowlist: ["x-want", "x-count"]
+        )
 
       row = pending_row!(endpoint, "msg_hist_malformed_header")
-
-      assert :ok =
-               DeliveryRuntime.run(
-                 %{"endpoint_id" => endpoint.id, "event_uuid" => row.event_uuid},
-                 config(
-                   destination_policy: fn _url, _ctx -> :allow end,
-                   http: fn _method, _url, _headers, _body, _opts ->
-                     {:ok,
-                      %{
-                        status: 200,
-                        headers: [{"x-want", "yes"}, {123, :malformed}],
-                        body: "{}"
-                      }}
-                   end
-                 )
-               )
+      assert :ok = run_with_typed_header_transport(endpoint, row)
+      assert_received {:http_received, %{method: "POST", body: @payload}}
 
       [attempt] = attempts_for(row)
       assert attempt.response_headers == %{"x-want" => "yes"}
@@ -764,28 +777,12 @@ defmodule AshHooks.AttemptHistoryTest do
     end
 
     test "a 410 records the disable's terminal attempt with its stored summary" do
-      # a public-URL endpoint (castable for the durable disable filter) fed
-      # a 410 through an inline adapter: the receiver form cannot serve this
-      # arm because its loopback URL cannot re-cast through the endpoint
-      # type inside the disable write
-      endpoint = endpoint!()
+      url = HttpReceiver.url(status: 410, headers: [{"content-type", "application/json"}])
+      endpoint = endpoint!(url: url)
       row = pending_row!(endpoint, "msg_hist_410")
 
-      assert :ok =
-               DeliveryRuntime.run(
-                 %{"endpoint_id" => endpoint.id, "event_uuid" => row.event_uuid},
-                 config(
-                   destination_policy: fn _url, _ctx -> :allow end,
-                   http: fn _m, _u, _h, _b, _o ->
-                     {:ok,
-                      %{
-                        status: 410,
-                        headers: [{"content-type", "application/json"}],
-                        body: "gone"
-                      }}
-                   end
-                 )
-               )
+      assert :ok = run!(endpoint, row)
+      assert_received {:http_received, %{method: "POST", body: @payload}}
 
       final = Ash.get!(Delivery, row.id, authorize?: false)
       assert final.status == :dead_letter

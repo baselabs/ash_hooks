@@ -1,8 +1,7 @@
 defmodule AshHooks.DeliveryTest do
   @moduledoc """
-  The delivery runtime driver (Oban-free by construction — the driver is
-  pure functions over resource modules + an injected HTTP adapter; the
-  worker macro is tested separately under the Oban-gated module).
+  The delivery runtime driver over SQLite and local HTTP receivers. The
+  generated worker is exercised separately.
 
   Covers the classification table (design note A10), attempt-before-send
   ordering + durability, the Retry-After/backoff/ceiling transitions, the
@@ -107,51 +106,6 @@ defmodule AshHooks.DeliveryTest do
     end
   end
 
-  # HTTP adapter test double: pops queued responses (last one repeats),
-  # records every call, and runs an optional on_call hook (the ordering
-  # tripwire re-reads the row from inside the adapter).
-  defmodule HttpDouble do
-    @moduledoc false
-    @behaviour AshHooks.Http
-
-    def start_link(responses) do
-      Agent.start_link(fn -> {Enum.reverse(responses), [], nil} end, name: __MODULE__)
-    end
-
-    def set_responses(responses) do
-      Agent.update(__MODULE__, fn {_, calls, _} ->
-        {Enum.reverse(responses), calls, nil}
-      end)
-    end
-
-    def on_call(fun), do: Agent.update(__MODULE__, fn {r, c, _} -> {r, c, fun} end)
-
-    def calls, do: Agent.get(__MODULE__, fn {_, c, _} -> Enum.reverse(c) end)
-
-    @impl true
-    def request(method, url, headers, body, opts) do
-      # the hook runs in the CALLER (the delivery driver's process) — an
-      # on_call raise must surface to the driver's rescue, not kill the agent
-      on_call = Agent.get(__MODULE__, fn {_, _, on_call} -> on_call end)
-      if on_call, do: on_call.(), else: :ok
-
-      Agent.update(__MODULE__, fn
-        {[next | rest], calls, on_call} ->
-          rest = if rest == [], do: [next], else: rest
-
-          {rest, [%{method: method, url: url, headers: headers, body: body, opts: opts} | calls],
-           on_call}
-
-        {[], calls, on_call} ->
-          {[], [%{method: method, url: url, headers: headers, body: body, opts: opts} | calls],
-           on_call}
-      end)
-
-      {[next | _], _, _} = Agent.get(__MODULE__, fn state -> state end)
-      next
-    end
-  end
-
   # {m,f} redactor for the raw-body tripwire: tags its INPUT so the test can
   # prove the callback saw the pre-floor body
   defmodule RawShapeRedactor do
@@ -172,7 +126,7 @@ defmodule AshHooks.DeliveryTest do
 
   alias AshHooks.Delivery, as: DeliveryRuntime
   alias AshHooks.{Dispatcher, Event}
-  alias AshHooks.Test.Repo
+  alias AshHooks.Test.{HttpReceiver, Repo}
 
   @endpoints "delivery_test_endpoints"
   @subscriptions "delivery_test_subscriptions"
@@ -231,11 +185,14 @@ defmodule AshHooks.DeliveryTest do
     Repo.query!("DELETE FROM #{@deliveries}")
     Repo.query!("DELETE FROM #{@subscriptions}")
     Repo.query!("DELETE FROM #{@endpoints}")
-    {:ok, _} = HttpDouble.start_link([{:ok, %{status: 200, headers: [], body: ~s({"ok": true})}}])
     :ok
   end
 
-  defp endpoint!(url \\ "https://hooks.example.test/accept") do
+  defp endpoint!(destination \\ [])
+
+  defp endpoint!(response) when is_list(response), do: endpoint!(HttpReceiver.url(response))
+
+  defp endpoint!(url) do
     Ash.create!(Endpoint, %{url: url, secret_ref: "acme-main"}, authorize?: false)
   end
 
@@ -254,6 +211,12 @@ defmodule AshHooks.DeliveryTest do
       action: :dispatch,
       authorize?: false
     )
+  end
+
+  defp await_release(signal) do
+    receive do
+      ^signal -> :ok
+    end
   end
 
   defp args(row), do: %{"endpoint_id" => row.endpoint_id, "event_uuid" => row.event_uuid}
@@ -302,7 +265,7 @@ defmodule AshHooks.DeliveryTest do
       deliveries: Delivery,
       endpoints: Endpoint,
       secret_resolver: fn "acme-main" -> {:ok, @secret} end,
-      http: HttpDouble,
+      http_opts: [validate_destination: false],
       max_attempts: 3,
       base_backoff_seconds: 2,
       max_backoff_seconds: 3600,
@@ -324,9 +287,10 @@ defmodule AshHooks.DeliveryTest do
 
       assert :ok = DeliveryRuntime.run(args(row), config())
 
-      [call] = HttpDouble.calls()
-      assert call.method == :post
-      assert call.url == ep.url
+      assert_received {:http_received, call}
+      refute_received {:http_received, _}
+      assert call.method == "POST"
+      assert call.path == URI.parse(ep.url).path
       assert call.body == @payload
       assert %{"webhook-id" => id} = call.headers
       assert id == row.event_uuid
@@ -345,19 +309,22 @@ defmodule AshHooks.DeliveryTest do
       assert final.response_snippet == "200 other token=other"
     end
 
-    test "attempt row BEFORE send: the row is :sending with attempts bumped, durably, when the adapter fires" do
-      ep = endpoint!()
-      row = pending_row!(ep)
-      row_id = row.id
+    test "the receiver observes a durable sending row before it replies" do
       parent = self()
 
-      HttpDouble.on_call(fn ->
-        at_call = row!(row_id)
-        send(parent, {:row_at_call, at_call.status, at_call.attempts})
-      end)
+      ep =
+        endpoint!(
+          before_reply: fn ->
+            at_call = Ash.read_one!(Delivery, authorize?: false)
+            send(parent, {:row_at_call, at_call.status, at_call.attempts})
+          end
+        )
+
+      row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config())
 
+      assert_received {:http_received, %{body: @payload}}
       assert_received {:row_at_call, :sending, 1}
       assert row!(row.id).status == :succeeded
     end
@@ -368,14 +335,14 @@ defmodule AshHooks.DeliveryTest do
       DeliveryRuntime.run(args(row), config())
 
       assert :ok = DeliveryRuntime.run(args(row), config())
-      assert length(HttpDouble.calls()) == 1
+      assert_received {:http_received, _}
+      refute_received {:http_received, _}
     end
   end
 
   describe "410 — durable circuit-breaker" do
     test "disables the endpoint AND dead-letters the row" do
-      HttpDouble.set_responses([{:ok, %{status: 410, headers: [], body: "Gone"}}])
-      ep = endpoint!()
+      ep = endpoint!(status: 410, body: "Gone")
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config())
@@ -393,11 +360,7 @@ defmodule AshHooks.DeliveryTest do
       # clock-dependency finding; the 429 test below shares the fix).
       fixed_now = DateTime.utc_now() |> DateTime.truncate(:second)
 
-      HttpDouble.set_responses([
-        {:ok, %{status: 503, headers: [{"retry-after", "11"}], body: "overloaded"}}
-      ])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 503, headers: [{"retry-after", "11"}], body: "overloaded")
       row = pending_row!(ep)
 
       assert {:snooze, 11} = DeliveryRuntime.run(args(row), config(now: fn -> fixed_now end))
@@ -412,11 +375,7 @@ defmodule AshHooks.DeliveryTest do
     test "a 503 with NO Retry-After still backs off (unchanged)" do
       fixed_now = DateTime.utc_now() |> DateTime.truncate(:second)
 
-      HttpDouble.set_responses([
-        {:ok, %{status: 503, headers: [], body: "overloaded"}}
-      ])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 503, body: "overloaded")
       row = pending_row!(ep)
 
       # First retryable attempt, post-increment attempts=1: base 2s · 2^1 = 4s
@@ -433,11 +392,7 @@ defmodule AshHooks.DeliveryTest do
     end
 
     test "an integer Retry-After sets the schedule and snoozes exactly that long" do
-      HttpDouble.set_responses([
-        {:ok, %{status: 429, headers: [{"retry-after", "7"}], body: "slow"}}
-      ])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 429, headers: [{"retry-after", "7"}], body: "slow")
       row = pending_row!(ep)
 
       fixed_now = DateTime.utc_now() |> DateTime.truncate(:second)
@@ -456,33 +411,21 @@ defmodule AshHooks.DeliveryTest do
       future = DateTime.add(fixed_now, 30, :second)
       httpdate = Calendar.strftime(future, "%a, %d %b %Y %H:%M:%S GMT")
 
-      HttpDouble.set_responses([
-        {:ok, %{status: 429, headers: [{"Retry-After", httpdate}], body: ""}}
-      ])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 429, headers: [{"Retry-After", httpdate}])
       row = pending_row!(ep)
 
       assert {:snooze, 30} = DeliveryRuntime.run(args(row), config(now: fn -> fixed_now end))
     end
 
     test "an absurd Retry-After is capped" do
-      HttpDouble.set_responses([
-        {:ok, %{status: 429, headers: [{"retry-after", "99999999"}], body: ""}}
-      ])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 429, headers: [{"retry-after", "99999999"}])
       row = pending_row!(ep)
 
       assert {:snooze, 86_400} = DeliveryRuntime.run(args(row), config())
     end
 
     test "a malformed Retry-After falls back to backoff (not a crash)" do
-      HttpDouble.set_responses([
-        {:ok, %{status: 429, headers: [{"retry-after", "next tuesday"}], body: ""}}
-      ])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 429, headers: [{"retry-after", "next tuesday"}])
       row = pending_row!(ep)
 
       assert {:snooze, delay} = DeliveryRuntime.run(args(row), config())
@@ -490,12 +433,7 @@ defmodule AshHooks.DeliveryTest do
     end
 
     test "a GMT-shaped Retry-After with BAD NUMERICS falls back to backoff (review regression)" do
-      HttpDouble.set_responses([
-        {:ok,
-         %{status: 429, headers: [{"retry-after", "Mon, 32 Jan 2026 25:61:61 GMT"}], body: ""}}
-      ])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 429, headers: [{"retry-after", "Mon, 32 Jan 2026 25:61:61 GMT"}])
       row = pending_row!(ep)
 
       assert {:snooze, delay} = DeliveryRuntime.run(args(row), config())
@@ -512,11 +450,7 @@ defmodule AshHooks.DeliveryTest do
     # by mining a timed-out cross-vendor probe; the byte cap bounds the
     # snippet in every counting mode.
     test "a combining-character body still records its captured snippet" do
-      HttpDouble.set_responses([
-        {:ok, %{status: 200, headers: [], body: String.duplicate("à́", 3000)}}
-      ])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 200, body: String.duplicate("à́", 3000))
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config(snippet_capture: true))
@@ -531,16 +465,12 @@ defmodule AshHooks.DeliveryTest do
 
   describe "cross-vendor review regressions (2)" do
     test "a PERCENT-ENCODED secret disguise is redacted" do
-      HttpDouble.set_responses([
-        {:ok,
-         %{
-           status: 200,
-           headers: [],
-           body: ~s({"e": "%77hsec_) <> "dGVzdHNlY3JldDEyMzQ1Njc4OTA" <> ~s(", "ok": 1})
-         }}
-      ])
+      ep =
+        endpoint!(
+          status: 200,
+          body: ~s({"e": "%77hsec_) <> "dGVzdHNlY3JldDEyMzQ1Njc4OTA" <> ~s(", "ok": 1})
+        )
 
-      ep = endpoint!()
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config(snippet_capture: true))
@@ -556,9 +486,7 @@ defmodule AshHooks.DeliveryTest do
       with_escapes =
         "{\"e\": \"whsec_\\u0064\\u0054\\u0056\\u007a\\u0064\\u0048\\u004e\\u006c\\u0059\\u0033\\u004a\\u006c\\u0064\\u0044\\u0065\\u0079\\u004a\\u007a\\u0051\\u0033\\u004e\\u006a\\u0063\\u0034\\u004f\\u0054\\u0041\\u003d\", \"ok\": 1}"
 
-      HttpDouble.set_responses([{:ok, %{status: 200, headers: [], body: with_escapes}}])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 200, body: with_escapes)
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config(snippet_capture: true))
@@ -574,9 +502,7 @@ defmodule AshHooks.DeliveryTest do
       # "%2577hsec_..." decodes twice to "%77hsec_..." then to "whsec_..."
       body = ~s({"e": "%2577hsec_) <> "c2VjcmV0LXNoaW0tdGVzdC1rZXkxMg" <> ~s(})
 
-      HttpDouble.set_responses([{:ok, %{status: 200, headers: [], body: body}}])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 200, body: body)
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config(snippet_capture: true))
@@ -588,13 +514,11 @@ defmodule AshHooks.DeliveryTest do
     end
 
     test "an ADAPTER pin-time SSRF refusal dead-letters immediately (never burns the ceiling)" do
-      refusing = fn _method, _url, _headers, _body, _opts -> {:error, :unsafe_destination} end
-
       ep = endpoint!()
       row = pending_row!(ep)
 
-      assert :ok = DeliveryRuntime.run(args(row), config(http: refusing, max_attempts: 50))
-      assert HttpDouble.calls() == []
+      assert :ok = DeliveryRuntime.run(args(row), config(http_opts: [], max_attempts: 50))
+      refute_received {:http_received, _}
 
       final = row!(row.id)
       assert final.status == :dead_letter
@@ -608,7 +532,7 @@ defmodule AshHooks.DeliveryTest do
       Repo.query!("DROP TABLE #{@endpoints}")
 
       assert {:error, _reason} = DeliveryRuntime.run(args(row), config())
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
 
       Repo.query!("""
       CREATE TABLE #{@endpoints} (
@@ -646,8 +570,7 @@ defmodule AshHooks.DeliveryTest do
 
   describe "backoff, ceiling, dead-letter" do
     test "5xx retries with exponential jittered backoff within [delay, 2*delay]" do
-      HttpDouble.set_responses([{:ok, %{status: 500, headers: [], body: "oops"}}])
-      ep = endpoint!()
+      ep = endpoint!(status: 500, body: "oops")
       row = pending_row!(ep)
 
       assert {:snooze, delay} = DeliveryRuntime.run(args(row), config())
@@ -659,8 +582,7 @@ defmodule AshHooks.DeliveryTest do
     end
 
     test "the ceiling dead-letters and stops (run returns :ok — no infinite snooze)" do
-      HttpDouble.set_responses([{:ok, %{status: 500, headers: [], body: "oops"}}])
-      ep = endpoint!()
+      ep = endpoint!(status: 500, body: "oops")
       row = pending_row!(ep)
       max_2 = config(max_attempts: 2)
 
@@ -675,52 +597,46 @@ defmodule AshHooks.DeliveryTest do
     end
 
     test "a not-yet-due failed row snoozes to its slot without sending" do
-      HttpDouble.set_responses([
-        {:ok, %{status: 429, headers: [{"retry-after", "60"}], body: ""}}
-      ])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 429, headers: [{"retry-after", "60"}])
       row = pending_row!(ep)
-      {:snooze, 60} = DeliveryRuntime.run(args(row), config())
+      fixed_now = DateTime.utc_now() |> DateTime.truncate(:second)
+      cfg = config(now: fn -> fixed_now end)
+      assert {:snooze, 60} = DeliveryRuntime.run(args(row), cfg)
 
-      # still exactly ONE adapter call — the re-drive waits for its slot
-      # (60s or 59s if a second elapsed since the schedule was written)
-      assert {:snooze, remaining} = DeliveryRuntime.run(args(row), config())
-      assert remaining in 59..60
-      assert length(HttpDouble.calls()) == 1
+      assert {:snooze, 60} = DeliveryRuntime.run(args(row), cfg)
+      assert_received {:http_received, _}
+      refute_received {:http_received, _}
     end
 
-    test "transport errors retry with backoff" do
-      HttpDouble.set_responses([{:error, :econnrefused}])
-      ep = endpoint!()
+    test "a receiver that never replies retries with backoff" do
+      ep = endpoint!(HttpReceiver.stalled_url())
       row = pending_row!(ep)
+      cfg = config(http_opts: [timeout: 1_000, validate_destination: false])
 
-      assert {:snooze, delay} = DeliveryRuntime.run(args(row), config())
+      assert {:snooze, delay} = DeliveryRuntime.run(args(row), cfg)
+      assert_received {:http_received, %{body: @payload}}
       assert delay >= 4
       assert row!(row.id).status == :failed_retryable
-      assert row!(row.id).last_error =~ "econnrefused"
+      assert row!(row.id).last_error == "timeout"
     end
   end
 
   describe "redirect + client-error terminality" do
     test "a 302 is refused (never followed) and dead-letters immediately" do
-      HttpDouble.set_responses([
-        {:ok, %{status: 302, headers: [{"location", "https://evil.test/x"}], body: ""}}
-      ])
-
-      ep = endpoint!()
+      redirect = HttpReceiver.url()
+      ep = endpoint!(status: 302, headers: [{"location", redirect}])
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config())
 
-      assert length(HttpDouble.calls()) == 1
+      assert_received {:http_received, _}
+      refute_received {:http_received, _}
       assert row!(row.id).status == :dead_letter
       assert row!(row.id).last_error =~ "redirect"
     end
 
     test "a plain 404 dead-letters (client errors do not burn the retry ceiling)" do
-      HttpDouble.set_responses([{:ok, %{status: 404, headers: [], body: "nope"}}])
-      ep = endpoint!()
+      ep = endpoint!(status: 404, body: "nope")
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config())
@@ -737,35 +653,31 @@ defmodule AshHooks.DeliveryTest do
       Repo.query!("UPDATE #{@endpoints} SET url = 'http://127.0.0.1:8080/x' WHERE id = ?", [ep.id])
 
       assert :ok = DeliveryRuntime.run(args(row), config())
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
       assert row!(row.id).status == :dead_letter
       assert row!(row.id).last_error =~ "destination"
     end
 
-    # real DNS both ways: localhost always resolves to loopback through
-    # /etc/hosts and .invalid never resolves (RFC 6761) — no network
     @tag :ssrf_dns
     test "the default check dead-letters a hostname whose DNS answer is private" do
       ep = endpoint!("http://localhost:9/hook")
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config(ssrf_check: nil))
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
       assert row!(row.id).status == :dead_letter
       assert row!(row.id).last_error == "unsafe_destination"
     end
 
     @tag :ssrf_dns
     test "the default check passes a public resolution through to the send" do
-      # real DNS: example.com resolves public, so the tri-state resolver's
-      # {:ok, _} arm drives a real send through the double (the ssrf
-      # suite's example.com precedent)
-      ep = endpoint!("https://example.com/hook")
+      ep = endpoint!("https://public-receiver.test/hook")
       row = pending_row!(ep)
+      forward = HttpReceiver.forward_to(HttpReceiver.url())
 
-      assert :ok = DeliveryRuntime.run(args(row), config(ssrf_check: nil))
+      assert :ok = DeliveryRuntime.run(args(row), config(ssrf_check: nil, http: forward))
 
-      assert [%{url: "https://example.com/hook"}] = HttpDouble.calls()
+      assert_received {:http_received, %{body: @payload}}
       assert row!(row.id).status == :succeeded
     end
 
@@ -776,14 +688,11 @@ defmodule AshHooks.DeliveryTest do
 
       assert {:snooze, delay} = DeliveryRuntime.run(args(row), config(ssrf_check: nil))
       assert delay >= 1
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
 
       final = row!(row.id)
       assert final.status == :failed_retryable
-      # the live resolver's answer is environment-dependent: an
-      # authoritative negative is nxdomain, a blocked/slow resolver is
-      # resolve_timeout — the deterministic branches live in the ssrf suite
-      assert final.last_error in ["nxdomain", "resolve_timeout"]
+      assert final.last_error == "nxdomain"
     end
 
     @tag :ssrf_dns
@@ -795,7 +704,7 @@ defmodule AshHooks.DeliveryTest do
       ep = endpoint!("http://localhost:9/hook")
       row = pending_row!(ep)
 
-      assert :ok = DeliveryRuntime.run(args(row), config(http: AshHooks.Http.Bounded))
+      assert :ok = DeliveryRuntime.run(args(row), config(http_opts: []))
 
       final = row!(row.id)
       assert final.status == :dead_letter
@@ -813,7 +722,7 @@ defmodule AshHooks.DeliveryTest do
       assert {:snooze, delay} =
                DeliveryRuntime.run(
                  args(row),
-                 config(http: AshHooks.Http.Bounded, ssrf_check: fn _url -> true end)
+                 config(http_opts: [], ssrf_check: fn _url -> true end)
                )
 
       assert delay >= 1
@@ -831,7 +740,7 @@ defmodule AshHooks.DeliveryTest do
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config())
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
       assert row!(row.id).status == :dead_letter
     end
   end
@@ -857,7 +766,8 @@ defmodule AshHooks.DeliveryTest do
 
       assert :ok = DeliveryRuntime.run(args(row), cfg)
 
-      [call] = HttpDouble.calls()
+      assert_received {:http_received, call}
+      refute_received {:http_received, _}
       assert call.headers["webhook-signature"] =~ "v1,"
       assert call.headers["x-webhook-signature"] =~ "t="
 
@@ -877,7 +787,7 @@ defmodule AshHooks.DeliveryTest do
 
       assert {:snooze, _delay} = DeliveryRuntime.run(args(row), cfg)
       assert row!(row.id).status == :failed_retryable
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "a byte slot with no resolver anywhere is a permanent key_kind_mismatch" do
@@ -889,7 +799,7 @@ defmodule AshHooks.DeliveryTest do
       stored = row!(row.id)
       assert stored.status == :dead_letter
       assert stored.last_error == "key_kind_mismatch"
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
   end
 
@@ -901,8 +811,7 @@ defmodule AshHooks.DeliveryTest do
           ~s(", bearer": "Bearer abcdef1234567890abcdef", "b64": ") <>
           Base.encode64(:crypto.strong_rand_bytes(48)) <> ~s(", "ok": 1})
 
-      HttpDouble.set_responses([{:ok, %{status: 200, headers: [], body: leaky}}])
-      ep = endpoint!()
+      ep = endpoint!(status: 200, body: leaky)
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config(snippet_capture: true))
@@ -935,16 +844,13 @@ defmodule AshHooks.DeliveryTest do
 
       leaky = ~s({"leak": "whsec_) <> secret <> ~s(", "b64": ") <> secret <> ~s(", "ok": 1})
 
-      HttpDouble.set_responses([
-        {:ok,
-         %{
-           status: 200,
-           headers: [{"content-type", "application/json; charset=utf-8"}],
-           body: leaky
-         }}
-      ])
+      ep =
+        endpoint!(
+          status: 200,
+          headers: [{"content-type", "application/json; charset=utf-8"}],
+          body: leaky
+        )
 
-      ep = endpoint!()
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config())
@@ -953,16 +859,13 @@ defmodule AshHooks.DeliveryTest do
     end
 
     test "capture-off: a hostile content-type cannot smuggle material into the token" do
-      HttpDouble.set_responses([
-        {:ok,
-         %{
-           status: 200,
-           headers: [{"Content-Type", "text/whsec_SUPERSECRETTOKEN42"}],
-           body: "whatever"
-         }}
-      ])
+      ep =
+        endpoint!(
+          status: 200,
+          headers: [{"Content-Type", "text/whsec_SUPERSECRETTOKEN42"}],
+          body: "whatever"
+        )
 
-      ep = endpoint!()
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config())
@@ -975,16 +878,13 @@ defmodule AshHooks.DeliveryTest do
 
   describe "opt-in capture under the floor (#17)" do
     test "a captured snippet carries the marker with the floor-redacted body" do
-      HttpDouble.set_responses([
-        {:ok,
-         %{
-           status: 200,
-           headers: [{"content-type", "application/json"}],
-           body: ~s({"ok": true, "note": "diagnostic"})
-         }}
-      ])
+      ep =
+        endpoint!(
+          status: 200,
+          headers: [{"content-type", "application/json"}],
+          body: ~s({"ok": true, "note": "diagnostic"})
+        )
 
-      ep = endpoint!()
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config(snippet_capture: true))
@@ -998,9 +898,7 @@ defmodule AshHooks.DeliveryTest do
       base32 = "mfzwizltozsa2atofzw"
       body = ~s({"e": ") <> base32 <> ~s(", "ok": 1})
 
-      HttpDouble.set_responses([{:ok, %{status: 200, headers: [], body: body}}])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 200, body: body)
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config(snippet_capture: true))
@@ -1013,9 +911,7 @@ defmodule AshHooks.DeliveryTest do
     test "a fullwidth homoglyph marker dies (NFKC head)" do
       body = ~s({"e": "ｗｈｓｅｃ_) <> "dGVzdHNlY3Jl" <> ~s(", "ok": 1})
 
-      HttpDouble.set_responses([{:ok, %{status: 200, headers: [], body: body}}])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 200, body: body)
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config(snippet_capture: true))
@@ -1031,9 +927,7 @@ defmodule AshHooks.DeliveryTest do
       # normalization alone would leave the marker fullwidth
       body = "token=%EF%BD%97%EF%BD%88%EF%BD%93%EF%BD%85%EF%BD%83_dGVzdHNlY3Jl"
 
-      HttpDouble.set_responses([{:ok, %{status: 200, headers: [], body: body}}])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 200, body: body)
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config(snippet_capture: true))
@@ -1048,9 +942,7 @@ defmodule AshHooks.DeliveryTest do
       # fixpoint re-run decodes the resulting %77 to 'w'
       body = "{\"e\": \"\\u002577hsec_ab12cd\", \"ok\": 1}"
 
-      HttpDouble.set_responses([{:ok, %{status: 200, headers: [], body: body}}])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 200, body: body)
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config(snippet_capture: true))
@@ -1064,9 +956,7 @@ defmodule AshHooks.DeliveryTest do
     test "a +-bearing base64 token redacts WHOLE (no www-form +→space split)" do
       body = "{\"e\": \"whsec_abc+def+ghi+jkl\", \"ok\": 1}"
 
-      HttpDouble.set_responses([{:ok, %{status: 200, headers: [], body: body}}])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 200, body: body)
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config(snippet_capture: true))
@@ -1082,9 +972,7 @@ defmodule AshHooks.DeliveryTest do
       # property — a ≥16 union run would die to entropy regardless
       body = "x: whs-ec ab12cd, y: wh-sk 12ab34, z: whs.ec 98ba76"
 
-      HttpDouble.set_responses([{:ok, %{status: 200, headers: [], body: body}}])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 200, body: body)
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config(snippet_capture: true))
@@ -1101,9 +989,7 @@ defmodule AshHooks.DeliveryTest do
         ~s({"sk": "whsk_) <>
           "skmat12345" <> ~s(", "pk": "whpk_) <> "pkmat67890" <> ~s(", "ok": 1})
 
-      HttpDouble.set_responses([{:ok, %{status: 200, headers: [], body: body}}])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 200, body: body)
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config(snippet_capture: true))
@@ -1119,11 +1005,8 @@ defmodule AshHooks.DeliveryTest do
     test "a form-encoded Bearer+token dies (cross-vendor fix-pass regression)" do
       # 15 contiguous union chars — under the entropy floor; only the
       # marker's + separator tolerance catches it
-      HttpDouble.set_responses([
-        {:ok, %{status: 200, headers: [], body: "auth: Bearer+tok12345, ok"}}
-      ])
 
-      ep = endpoint!()
+      ep = endpoint!(status: 200, body: "auth: Bearer+tok12345, ok")
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config(snippet_capture: true))
@@ -1134,11 +1017,7 @@ defmodule AshHooks.DeliveryTest do
     end
 
     test "a %-escape that would materialize invalid UTF-8 never leaves the floor (cross-vendor fix-pass)" do
-      HttpDouble.set_responses([
-        {:ok, %{status: 200, headers: [], body: ~s({"x": "%FF%FE junk"})}}
-      ])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 200, body: ~s({"x": "%FF%FE junk"}))
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config(snippet_capture: true))
@@ -1152,9 +1031,7 @@ defmodule AshHooks.DeliveryTest do
     test "a ≥16 union run dies with no marker at all; a 15-char run survives" do
       body = ~s({"long": "abcdefghijklmnop", "short": "abcdefghijklmno", "ok": 1})
 
-      HttpDouble.set_responses([{:ok, %{status: 200, headers: [], body: body}}])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 200, body: body)
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config(snippet_capture: true))
@@ -1168,9 +1045,7 @@ defmodule AshHooks.DeliveryTest do
       prose = "Привет, мир! Это обычный текст без секретов."
       body = ~s({"note": ") <> prose <> ~s(", "ok": 1})
 
-      HttpDouble.set_responses([{:ok, %{status: 200, headers: [], body: body}}])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 200, body: body)
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config(snippet_capture: true))
@@ -1181,9 +1056,7 @@ defmodule AshHooks.DeliveryTest do
     test "invalid UTF-8 persists a binary placeholder, never the raw bytes" do
       body = <<0xFF, ?a, ?b, ?c, 0xFE, ?x>>
 
-      HttpDouble.set_responses([{:ok, %{status: 200, headers: [], body: body}}])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 200, body: body)
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config(snippet_capture: true))
@@ -1192,16 +1065,13 @@ defmodule AshHooks.DeliveryTest do
     end
 
     test "a CRASHING snippet_redactor degrades to the sanitized summary (fail-closed)" do
-      HttpDouble.set_responses([
-        {:ok,
-         %{
-           status: 200,
-           headers: [{"content-type", "application/json"}],
-           body: ~s({"e": "whsec_abcdef123456"})
-         }}
-      ])
+      ep =
+        endpoint!(
+          status: 200,
+          headers: [{"content-type", "application/json"}],
+          body: ~s({"e": "whsec_abcdef123456"})
+        )
 
-      ep = endpoint!()
       row = pending_row!(ep)
 
       assert :ok =
@@ -1218,11 +1088,7 @@ defmodule AshHooks.DeliveryTest do
     end
 
     test "an INVALID snippet_redactor return degrades to the sanitized summary" do
-      HttpDouble.set_responses([
-        {:ok, %{status: 200, headers: [{"content-type", "text/plain"}], body: "plain"}}
-      ])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 200, headers: [{"content-type", "text/plain"}], body: "plain")
       row = pending_row!(ep)
 
       assert :ok =
@@ -1235,11 +1101,7 @@ defmodule AshHooks.DeliveryTest do
     end
 
     test "a NIL snippet_redactor return degrades to the sanitized summary" do
-      HttpDouble.set_responses([
-        {:ok, %{status: 200, headers: [], body: "plain"}}
-      ])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 200, body: "plain")
       row = pending_row!(ep)
 
       assert :ok =
@@ -1252,11 +1114,7 @@ defmodule AshHooks.DeliveryTest do
     end
 
     test "an {m,f} snippet_redactor sees the RAW body; its output lands under the floor" do
-      HttpDouble.set_responses([
-        {:ok, %{status: 200, headers: [], body: ~s({"e": "whsec_abcdef12345"})}}
-      ])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 200, body: ~s({"e": "whsec_abcdef12345"}))
       row = pending_row!(ep)
 
       assert :ok =
@@ -1274,9 +1132,7 @@ defmodule AshHooks.DeliveryTest do
     end
 
     test "an oversized snippet_redactor output is floor-truncated within the 2048 cap" do
-      HttpDouble.set_responses([{:ok, %{status: 200, headers: [], body: "x"}}])
-
-      ep = endpoint!()
+      ep = endpoint!(status: 200, body: "x")
       row = pending_row!(ep)
 
       # dot-separated filler: oversized, but union runs of 1 — it must
@@ -1301,16 +1157,13 @@ defmodule AshHooks.DeliveryTest do
 
   describe "failure rows carry the summary (#17)" do
     test "a 4xx failure row records the status and the no-body summary" do
-      HttpDouble.set_responses([
-        {:ok,
-         %{
-           status: 404,
-           headers: [{"content-type", "text/plain"}],
-           body: "nope whsec_leakymaterial1"
-         }}
-      ])
+      ep =
+        endpoint!(
+          status: 404,
+          headers: [{"content-type", "text/plain"}],
+          body: "nope whsec_leakymaterial1"
+        )
 
-      ep = endpoint!()
       row = pending_row!(ep)
 
       assert :ok = DeliveryRuntime.run(args(row), config())
@@ -1322,51 +1175,22 @@ defmodule AshHooks.DeliveryTest do
     end
   end
 
-  describe "raw-miniserver e2e through the default adapter (#17)" do
+  describe "wire response capture through the default adapter (#17)" do
     test "a captured delivery through Bounded persists the marker + redacted body" do
       secret = "whsec_" <> Base.encode64(:crypto.strong_rand_bytes(16))
       body = ~s({"echo": ") <> secret <> ~s(", "ok": true})
 
-      response =
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: " <>
-          Integer.to_string(byte_size(body)) <> "\r\nconnection: close\r\n\r\n" <> body
-
-      parent = self()
-
-      {:ok, listen} = :gen_tcp.listen(0, [:binary, {:active, false}, {:ip, {127, 0, 0, 1}}])
-      {:ok, port} = :inet.port(listen)
-
-      spawn(fn ->
-        {:ok, socket} = :gen_tcp.accept(listen, 10_000)
-        {:ok, _request} = :gen_tcp.recv(socket, 0, 5_000)
-        :gen_tcp.send(socket, response)
-        :timer.sleep(200)
-        :gen_tcp.close(socket)
-        :gen_tcp.close(listen)
-        send(parent, :served)
-      end)
-
-      ep = endpoint!()
-
-      Repo.query!("UPDATE #{@endpoints} SET url = ? WHERE id = ?", [
-        "http://127.0.0.1:#{port}/hook",
-        ep.id
-      ])
+      ep = endpoint!(headers: [{"content-type", "application/json"}], body: body)
 
       row = pending_row!(ep)
 
       assert :ok =
                DeliveryRuntime.run(
                  args(row),
-                 config(
-                   snippet_capture: true,
-                   http: AshHooks.Http.Bounded,
-                   http_opts: [validate_destination: false],
-                   ssrf_check: fn _url -> true end
-                 )
+                 config(snippet_capture: true)
                )
 
-      assert_receive :served, 2_000
+      assert_received {:http_received, %{body: @payload}}
 
       final = row!(row.id)
       assert final.status == :succeeded
@@ -1399,7 +1223,7 @@ defmodule AshHooks.DeliveryTest do
   describe "row fetch arms" do
     test "args without ids cancel as invalid delivery identity" do
       assert {:cancel, :invalid_delivery_identity} = DeliveryRuntime.run(%{}, config())
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "ids matching no visible row cancel as missing delivery" do
@@ -1409,7 +1233,7 @@ defmodule AshHooks.DeliveryTest do
                  config()
                )
 
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "a row read that errors surfaces the error" do
@@ -1436,7 +1260,7 @@ defmodule AshHooks.DeliveryTest do
                DeliveryRuntime.run(%{"endpoint_id" => ep.id}, config())
 
       assert row!(row.id).status == :pending
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "complete job metadata is checked against the stored delivery before send" do
@@ -1468,7 +1292,7 @@ defmodule AshHooks.DeliveryTest do
                DeliveryRuntime.run(job, config(dispatch_route: "v1:route:wrong"))
 
       assert row!(row.id).status == :pending
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "a stored source bound to another endpoint resource fails closed" do
@@ -1489,7 +1313,7 @@ defmodule AshHooks.DeliveryTest do
                DeliveryRuntime.run(complete_args(row), config())
 
       assert row!(row.id).status == :pending
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "direct source binding reports a lost or rejected compare-and-set" do
@@ -1520,7 +1344,7 @@ defmodule AshHooks.DeliveryTest do
         assert row!(row.id).status == :pending
       end
 
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
   end
 
@@ -1535,7 +1359,7 @@ defmodule AshHooks.DeliveryTest do
       final = row!(row.id)
       assert final.status == :dead_letter
       assert final.last_error == "endpoint_gone"
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
   end
 
@@ -1555,7 +1379,8 @@ defmodule AshHooks.DeliveryTest do
 
       assert {:snooze, 1} = DeliveryRuntime.run(args(row), contending)
 
-      assert length(HttpDouble.calls()) == 1
+      assert_received {:http_received, _}
+      refute_received {:http_received, _}
       assert row!(row.id).status == :succeeded
     end
 
@@ -1587,7 +1412,7 @@ defmodule AshHooks.DeliveryTest do
         assert row!(row.id).status == :pending
       end
 
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "retry and dead-letter writes cannot overwrite a concurrent terminal state" do
@@ -1613,7 +1438,7 @@ defmodule AshHooks.DeliveryTest do
 
       assert {:snooze, 1} = DeliveryRuntime.run(args(dead_row), config(ssrf_check: check))
       assert row!(dead_row.id).status == :succeeded
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
   end
 
@@ -1625,7 +1450,7 @@ defmodule AshHooks.DeliveryTest do
 
       clock = fn ->
         send(parent, :clock_entered)
-        Process.sleep(500)
+        await_release(:release_clock)
         send(parent, :clock_finished)
         DateTime.utc_now()
       end
@@ -1639,7 +1464,7 @@ defmodule AshHooks.DeliveryTest do
       assert_received :clock_entered
       refute_receive :clock_finished, 100
       assert row!(row.id).status == :pending
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "an exhausted finalization allowance returns without waiting for process shutdown" do
@@ -1647,7 +1472,7 @@ defmodule AshHooks.DeliveryTest do
       row = pending_row!(ep)
 
       clock = fn ->
-        Process.sleep(500)
+        await_release(:release_clock)
         DateTime.utc_now()
       end
 
@@ -1661,7 +1486,7 @@ defmodule AshHooks.DeliveryTest do
 
       assert System.monotonic_time(:millisecond) - started < 250
       assert row!(row.id).status == :pending
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "the deadline bounds delivery-row preflight while the real SQLite pool is occupied" do
@@ -1670,10 +1495,10 @@ defmodule AshHooks.DeliveryTest do
       parent = self()
 
       holder =
-        spawn(fn ->
+        Task.async(fn ->
           Repo.transaction(fn ->
             send(parent, :preflight_pool_occupied)
-            Process.sleep(400)
+            await_release(:release_pool)
           end)
         end)
 
@@ -1688,10 +1513,10 @@ defmodule AshHooks.DeliveryTest do
 
       elapsed = System.monotonic_time(:millisecond) - started
       assert elapsed < 250
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
 
-      ref = Process.monitor(holder)
-      assert_receive {:DOWN, ^ref, :process, ^holder, :normal}, 1_000
+      send(holder.pid, :release_pool)
+      assert {:ok, :ok} = Task.await(holder)
     end
 
     test "timeout cleanup is bounded by the finalization allowance under SQLite write contention" do
@@ -1721,11 +1546,11 @@ defmodule AshHooks.DeliveryTest do
       assert_receive {:claimed_preflight, driver}, 1_000
 
       holder =
-        spawn(fn ->
+        Task.async(fn ->
           Repo.transaction(fn ->
             Repo.query!("UPDATE #{@deliveries} SET attempts = attempts WHERE id = ?", [row.id])
             send(parent, :finalization_write_locked)
-            Process.sleep(1_000)
+            await_release(:release_pool)
           end)
         end)
 
@@ -1737,14 +1562,15 @@ defmodule AshHooks.DeliveryTest do
       elapsed = System.monotonic_time(:millisecond) - started
       assert elapsed < 800
 
-      ref = Process.monitor(holder)
-      assert_receive {:DOWN, ^ref, :process, ^holder, :normal}, 2_000
+      send(holder.pid, :release_pool)
+      assert {:ok, :ok} = Task.await(holder)
 
       stranded = row!(row.id)
       assert stranded.status == :sending
       assert stranded.attempts == 1
       assert is_binary(stranded.attempt_token)
-      assert HttpDouble.calls() |> length() == 1
+      assert_received {:http_received, _}
+      refute_received {:http_received, _}
     end
 
     test "the monitored deadline includes secret-resolution preflight and kills late work" do
@@ -1754,7 +1580,7 @@ defmodule AshHooks.DeliveryTest do
 
       resolver = fn "acme-main" ->
         send(parent, :resolver_entered)
-        Process.sleep(1_500)
+        await_release(:release_resolver)
         send(parent, :resolver_finished)
         {:ok, @secret}
       end
@@ -1779,7 +1605,7 @@ defmodule AshHooks.DeliveryTest do
       assert final.attempts == 1
       assert final.last_error == "attempt_timeout"
       assert final.send_lease_expires_at == nil
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "an abnormal monitored-process exit after claim is fenced into retry state" do
@@ -1798,7 +1624,7 @@ defmodule AshHooks.DeliveryTest do
       assert final.attempts == 1
       assert final.last_error == "driver_crash"
       assert final.send_lease_expires_at == nil
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "a crashing bounded finalizer returns finalization_crash and leaves the claim recoverable" do
@@ -1830,7 +1656,7 @@ defmodule AshHooks.DeliveryTest do
       assert final.status == :sending
       assert final.attempts == 1
       assert is_binary(final.attempt_token)
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "application-clock lease expiry protects a live final attempt, then terminalizes it" do
@@ -1875,7 +1701,7 @@ defmodule AshHooks.DeliveryTest do
       assert final.status == :dead_letter
       assert final.attempts == 3
       assert final.last_error == "attempt_ceiling"
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
 
       assert_received {[:ash_hooks, :delivery, :result],
                        %{status: :dead_letter, reason: "attempt_ceiling"}}
@@ -1890,9 +1716,16 @@ defmodule AshHooks.DeliveryTest do
       ep = endpoint!()
       row = pending_row!(ep)
 
-      HttpDouble.on_call(fn -> raise ArgumentError, "adapter exploded" end)
+      # A JSON-only consumer transport raises when the real receiver sends plain text.
+      json_transport = fn method, url, headers, body, opts ->
+        {:ok, response} = AshHooks.Http.Bounded.request(method, url, headers, body, opts)
+        {:ok, %{response | body: Jason.decode!(response.body)}}
+      end
 
-      assert {:snooze, _delay} = DeliveryRuntime.run(args(row), config())
+      assert {:snooze, _delay} =
+               DeliveryRuntime.run(args(row), config(http: json_transport))
+
+      assert_received {:http_received, %{body: @payload}}
 
       final = row!(row.id)
       assert final.status == :failed_retryable
@@ -1902,11 +1735,12 @@ defmodule AshHooks.DeliveryTest do
 
   describe "reconcile failures surface (never swallowed)" do
     test "a failed mark_succeeded returns the error for a job retry" do
-      ep = endpoint!()
+      ep =
+        endpoint!(status: 200, before_reply: fn -> Repo.query!("DROP TABLE #{@deliveries}") end)
+
       row = pending_row!(ep)
 
       on_exit(fn -> create_tables!() end)
-      HttpDouble.on_call(fn -> Repo.query!("DROP TABLE #{@deliveries}") end)
 
       assert {:error, {:reconcile_failed, _reason}} =
                DeliveryRuntime.run(args(row), config())
@@ -1915,12 +1749,12 @@ defmodule AshHooks.DeliveryTest do
     end
 
     test "a failed mark_send_failed on the retry path returns the error" do
-      ep = endpoint!()
+      ep =
+        endpoint!(status: 429, before_reply: fn -> Repo.query!("DROP TABLE #{@deliveries}") end)
+
       row = pending_row!(ep)
 
-      HttpDouble.set_responses([{:ok, %{status: 429, headers: []}}])
       on_exit(fn -> create_tables!() end)
-      HttpDouble.on_call(fn -> Repo.query!("DROP TABLE #{@deliveries}") end)
 
       assert {:error, {:reconcile_failed, _reason}} = DeliveryRuntime.run(args(row), config())
 
@@ -1928,12 +1762,12 @@ defmodule AshHooks.DeliveryTest do
     end
 
     test "a failed dead-letter write returns the error" do
-      ep = endpoint!()
+      ep =
+        endpoint!(status: 404, before_reply: fn -> Repo.query!("DROP TABLE #{@deliveries}") end)
+
       row = pending_row!(ep)
 
-      HttpDouble.set_responses([{:ok, %{status: 404, headers: []}}])
       on_exit(fn -> create_tables!() end)
-      HttpDouble.on_call(fn -> Repo.query!("DROP TABLE #{@deliveries}") end)
 
       assert {:error, {:reconcile_failed, _reason}} = DeliveryRuntime.run(args(row), config())
 
@@ -1941,12 +1775,10 @@ defmodule AshHooks.DeliveryTest do
     end
 
     test "a failed durable disable on 410 surfaces :disable_failed" do
-      ep = endpoint!()
+      ep = endpoint!(status: 410, before_reply: fn -> Repo.query!("DROP TABLE #{@endpoints}") end)
       row = pending_row!(ep)
 
-      HttpDouble.set_responses([{:ok, %{status: 410, headers: []}}])
       on_exit(fn -> create_tables!() end)
-      HttpDouble.on_call(fn -> Repo.query!("DROP TABLE #{@endpoints}") end)
 
       assert {:error, {:disable_failed, _other}} = DeliveryRuntime.run(args(row), config())
 
@@ -1962,7 +1794,8 @@ defmodule AshHooks.DeliveryTest do
       assert :ok =
                DeliveryRuntime.run(args(row), config(secret_resolver: {TupleResolver, :call}))
 
-      [call] = HttpDouble.calls()
+      assert_received {:http_received, call}
+      refute_received {:http_received, _}
 
       assert {:ok, _} =
                AshHooks.Signing.verify(@payload, call.headers, TupleResolver.resolved(),
@@ -2002,7 +1835,7 @@ defmodule AshHooks.DeliveryTest do
         assert row!(row.id).last_error == "secret_resolution"
       end
 
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "an endpoint with an empty secret_ref fails :no_secret (retryable, fixable)" do
@@ -2029,7 +1862,7 @@ defmodule AshHooks.DeliveryTest do
       assert Ash.reload!(ep, authorize?: false).status == :disabled
       assert row!(row.id).status == :dead_letter
       assert row!(row.id).last_error == "gone_410"
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "gone, reconfigured, and already-disabled endpoints finalize without a send" do
@@ -2062,7 +1895,7 @@ defmodule AshHooks.DeliveryTest do
 
       assert :ok = DeliveryRuntime.run(args(disabled_row), config())
       assert row!(disabled_row.id).last_error == "gone_410_endpoint_already_disabled"
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "invalid snapshots and status mappings surface bounded recovery results" do
@@ -2081,7 +1914,7 @@ defmodule AshHooks.DeliveryTest do
 
       assert :ok = DeliveryRuntime.run(args(mapped_row), config())
       assert row!(mapped_row.id).last_error == "gone_410_endpoint_reconfigured"
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "a zero-match endpoint disable is reread and reported as changed" do
@@ -2104,7 +1937,7 @@ defmodule AshHooks.DeliveryTest do
 
       assert Ash.reload!(ep, authorize?: false).status == :enabled
       assert row!(row.id).status == :disable_pending
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "zero-match disable recovery observes a concurrently gone or reconfigured endpoint" do
@@ -2133,7 +1966,7 @@ defmodule AshHooks.DeliveryTest do
         Repo.query!("DROP TRIGGER delivery_change_endpoint_during_disable")
       end
 
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "all configured endpoint references participate in the conditional disable" do
@@ -2155,7 +1988,7 @@ defmodule AshHooks.DeliveryTest do
       assert :ok = DeliveryRuntime.run(args(row), config())
       assert Ash.reload!(ep, authorize?: false).status == :disabled
       assert row!(row.id).last_error == "gone_410"
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "a rejected endpoint disable preserves the recoverable obligation" do
@@ -2177,7 +2010,7 @@ defmodule AshHooks.DeliveryTest do
                DeliveryRuntime.run(args(row), config())
 
       assert row!(row.id).status == :disable_pending
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "a stale or rejected finalization keeps the disable obligation recoverable" do
@@ -2208,7 +2041,7 @@ defmodule AshHooks.DeliveryTest do
         assert row!(row.id).status == :disable_pending
       end
 
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
   end
 
@@ -2234,7 +2067,7 @@ defmodule AshHooks.DeliveryTest do
         assert row!(row.id).last_error == "attempt_ceiling"
       end
 
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "a lost or rejected terminal claim leaves the exhausted row recoverable" do
@@ -2266,7 +2099,7 @@ defmodule AshHooks.DeliveryTest do
         assert row!(row.id).status == :pending
       end
 
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
 
     test "an expired sending lease is reclaimed through the sending-state fence" do
@@ -2283,7 +2116,7 @@ defmodule AshHooks.DeliveryTest do
       assert :ok = DeliveryRuntime.run(args(row), config(ssrf_check: fn _url -> false end))
       assert row!(row.id).status == :dead_letter
       assert row!(row.id).attempts == 2
-      assert HttpDouble.calls() == []
+      refute_received {:http_received, _}
     end
   end
 
@@ -2300,7 +2133,8 @@ defmodule AshHooks.DeliveryTest do
                  config(secret_resolver: fn "acme-main" -> {:ok, whsk} end)
                )
 
-      [call] = HttpDouble.calls()
+      assert_received {:http_received, call}
+      refute_received {:http_received, _}
 
       assert {:ok, _} =
                AshHooks.Signing.verify(@payload, call.headers, whpk,
@@ -2314,7 +2148,7 @@ defmodule AshHooks.DeliveryTest do
           Ash.create!(
             Endpoint,
             %{
-              url: "https://hooks.example.test/accept",
+              url: HttpReceiver.url(),
               secret_ref: "acme-main",
               previous_secret_ref: "acme-prev"
             },
@@ -2349,7 +2183,7 @@ defmodule AshHooks.DeliveryTest do
         Ash.create!(
           Endpoint,
           %{
-            url: "https://hooks.example.test/accept",
+            url: HttpReceiver.url(),
             secret_ref: "acme-main",
             legacy_secret_ref: "acme-legacy",
             legacy_previous_secret_ref: "acme-legacy-prev"
@@ -2379,7 +2213,8 @@ defmodule AshHooks.DeliveryTest do
                  )
                )
 
-      [call] = HttpDouble.calls()
+      assert_received {:http_received, call}
+      refute_received {:http_received, _}
       assert call.headers["x-webhook-signature"]
       assert call.headers["webhook-signature"]
     end
@@ -2411,12 +2246,8 @@ defmodule AshHooks.DeliveryTest do
     @day 86_400
 
     defp retry_run(header_value) do
-      ep = endpoint!()
+      ep = endpoint!(status: 429, headers: [{"retry-after", header_value}])
       row = pending_row!(ep)
-
-      HttpDouble.set_responses([
-        {:ok, %{status: 429, headers: [{"retry-after", header_value}]}}
-      ])
 
       result =
         DeliveryRuntime.run(
@@ -2470,22 +2301,25 @@ defmodule AshHooks.DeliveryTest do
     end
 
     test "a 429 with NO retry-after header falls back to backoff" do
-      ep = endpoint!()
+      ep = endpoint!(status: 429, headers: [{"content-type", "text/plain"}])
       row = pending_row!(ep)
-
-      HttpDouble.set_responses([{:ok, %{status: 429, headers: [{"content-type", "text/plain"}]}}])
 
       assert {:snooze, delay} = DeliveryRuntime.run(args(row), config())
       assert delay in 4..7
     end
 
     test "a 429 response with no headers at all falls back to backoff" do
-      ep = endpoint!()
+      ep = endpoint!(status: 429)
       row = pending_row!(ep)
 
-      HttpDouble.set_responses([{:ok, %{status: 429}}])
+      status_only = fn method, url, headers, body, opts ->
+        with {:ok, response} <- AshHooks.Http.Bounded.request(method, url, headers, body, opts) do
+          {:ok, Map.take(response, [:status])}
+        end
+      end
 
-      assert {:snooze, delay} = DeliveryRuntime.run(args(row), config())
+      assert {:snooze, delay} = DeliveryRuntime.run(args(row), config(http: status_only))
+      assert_received {:http_received, %{body: @payload}}
       assert delay in 4..7
       assert row!(row.id).last_error == "http_429"
     end

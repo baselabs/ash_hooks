@@ -109,40 +109,12 @@ defmodule AshHooks.PayloadAttributeTest do
     end
   end
 
-  # HTTP adapter test double: pops queued responses (last one repeats) and
-  # records every call (the delivery suite's seam).
-  defmodule HttpDouble do
-    @moduledoc false
-    @behaviour AshHooks.Http
-
-    def start_link(responses) do
-      Agent.start_link(fn -> {Enum.reverse(responses), []} end, name: __MODULE__)
-    end
-
-    def calls, do: Agent.get(__MODULE__, fn {_, c} -> Enum.reverse(c) end)
-
-    @impl true
-    def request(method, url, headers, body, opts) do
-      Agent.update(__MODULE__, fn
-        {[next | rest], calls} ->
-          rest = if rest == [], do: [next], else: rest
-          {rest, [%{method: method, url: url, headers: headers, body: body, opts: opts} | calls]}
-
-        {[], calls} ->
-          {[], [%{method: method, url: url, headers: headers, body: body, opts: opts} | calls]}
-      end)
-
-      {[next | _], _} = Agent.get(__MODULE__, fn state -> state end)
-      next
-    end
-  end
-
   use ExUnit.Case, async: false
 
   alias Ash.Resource.Info, as: ResourceInfo
   alias AshHooks.Delivery, as: DeliveryRuntime
   alias AshHooks.{Dispatcher, Event}
-  alias AshHooks.Test.Repo
+  alias AshHooks.Test.{HttpReceiver, Repo}
 
   @endpoints "payload_attribute_test_endpoints"
   @subscriptions "payload_attribute_test_subscriptions"
@@ -166,7 +138,6 @@ defmodule AshHooks.PayloadAttributeTest do
     Repo.query!("DELETE FROM #{@deliveries}")
     Repo.query!("DELETE FROM #{@subscriptions}")
     Repo.query!("DELETE FROM #{@endpoints}")
-    {:ok, _} = HttpDouble.start_link([{:ok, %{status: 200, headers: [], body: ~s({"ok": true})}}])
     :ok
   end
 
@@ -222,7 +193,7 @@ defmodule AshHooks.PayloadAttributeTest do
     )
   end
 
-  defp endpoint!(url \\ "https://hooks.example.test/accept") do
+  defp endpoint!(url \\ HttpReceiver.url()) do
     Ash.create!(Endpoint, %{url: url, secret_ref: "acme-main"}, authorize?: false)
   end
 
@@ -248,7 +219,7 @@ defmodule AshHooks.PayloadAttributeTest do
       deliveries: Delivery,
       endpoints: Endpoint,
       secret_resolver: fn "acme-main" -> {:ok, @secret} end,
-      http: HttpDouble,
+      http_opts: [validate_destination: false],
       max_attempts: 3,
       base_backoff_seconds: 2,
       max_backoff_seconds: 3600,
@@ -297,7 +268,8 @@ defmodule AshHooks.PayloadAttributeTest do
                  config()
                )
 
-      [call] = HttpDouble.calls()
+      assert_received {:http_received, call}
+      refute_received {:http_received, _}
       assert call.body == @payload
       assert %{"webhook-id" => id} = call.headers
       assert id == row.event_uuid

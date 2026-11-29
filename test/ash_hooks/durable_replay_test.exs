@@ -643,14 +643,18 @@ defmodule AshHooks.DurableReplayTest.Cases do
           assert first.external_event_id == second.external_event_id
 
           role = "#{@table}_operator"
-          Repo.query!("CREATE ROLE #{role} NOLOGIN")
+          # Creating the temporary RLS role and granting membership require the admin.
+          admin = AshHooks.TestPostgres.AdminRepo
+          login = Keyword.fetch!(Repo.config(), :username)
+          admin.query!("CREATE ROLE #{role} NOLOGIN")
+          on_exit(fn -> admin.query!("DROP ROLE #{role}") end)
+          admin.query!("GRANT #{role} TO #{login}")
 
           on_exit(fn ->
             Repo.query!("ALTER TABLE #{@table} DISABLE ROW LEVEL SECURITY")
             Repo.query!("DROP POLICY IF EXISTS replay_scope ON #{@table}")
             Repo.query!("DROP POLICY IF EXISTS legacy_delete ON #{@table}")
             Repo.query!("REVOKE SELECT, UPDATE, DELETE ON #{@table} FROM #{role}")
-            Repo.query!("DROP ROLE #{role}")
           end)
 
           Repo.query!("GRANT SELECT, UPDATE, DELETE ON #{@table} TO #{role}")
@@ -658,12 +662,12 @@ defmodule AshHooks.DurableReplayTest.Cases do
           Repo.query!("ALTER TABLE #{@table} FORCE ROW LEVEL SECURITY")
 
           Repo.query!("""
-          CREATE POLICY replay_scope ON #{@table} AS RESTRICTIVE
+          CREATE POLICY replay_scope ON #{@table} AS RESTRICTIVE TO #{role}
           USING (tenant_slug = current_setting('ash_hooks.test_replay_tenant', true))
           """)
 
           Repo.query!("""
-          CREATE POLICY legacy_delete ON #{@table} AS RESTRICTIVE FOR DELETE
+          CREATE POLICY legacy_delete ON #{@table} AS RESTRICTIVE FOR DELETE TO #{role}
           USING (replay_identity IS NULL)
           """)
 

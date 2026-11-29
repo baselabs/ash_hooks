@@ -4,7 +4,8 @@ if Code.ensure_loaded?(Oban) do
 
     alias AshHooks.Event
     alias AshHooks.Test.HttpReceiver
-    alias AshHooks.TestPostgres.Repo, as: OwnerRepo
+    alias AshHooks.TestPostgres.{AdminRepo, RuntimeRole}
+    alias AshHooks.TestPostgres.Repo, as: RuntimeRepo
 
     @moduletag :postgres
     @binding_key "ash_hooks_binding"
@@ -355,16 +356,19 @@ if Code.ensure_loaded?(Oban) do
     ]
 
     setup_all do
+      [login, true, false, false] = RuntimeRole.identity(RuntimeRepo)
+
       for name <- ["a", "b"] do
         database = "ash_hooks_binding_" <> String.replace(Ecto.UUID.generate(), "-", "")
-        OwnerRepo.query!("CREATE DATABASE " <> database)
-        on_exit(fn -> OwnerRepo.query!("DROP DATABASE " <> database <> " WITH (FORCE)") end)
+        # Only fixture setup needs CREATEDB. Each product pool uses the suite runtime login.
+        AdminRepo.query!("CREATE DATABASE #{database} OWNER #{login}")
+        on_exit(fn -> AdminRepo.query!("DROP DATABASE #{database} WITH (FORCE)") end)
 
         instance = Binding.repo_instance(name)
         prefix = oban_prefix(name)
 
         options =
-          Keyword.merge(OwnerRepo.config(),
+          Keyword.merge(RuntimeRepo.config(),
             name: instance,
             database: database,
             telemetry_prefix: [:ash_hooks_binding_test, :ledger]

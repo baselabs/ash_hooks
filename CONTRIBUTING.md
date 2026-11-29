@@ -21,7 +21,13 @@ Ordinary tests use the repository's SQLite test application. PostgreSQL tests re
 real PostgreSQL 16 or later service and run only when `ASH_HOOKS_POSTGRES=1` is set. Configure the
 connection with `ASH_HOOKS_TEST_PG_HOST`, `ASH_HOOKS_TEST_PG_PORT`,
 `ASH_HOOKS_TEST_PG_USER`, `ASH_HOOKS_TEST_PG_PASSWORD`, and
-`ASH_HOOKS_TEST_PG_DATABASE`.
+`ASH_HOOKS_TEST_PG_DATABASE`. Point these variables at a disposable test database
+with a PostgreSQL superuser for fixture setup.
+Each run creates a separate login with `NOSUPERUSER` and `NOBYPASSRLS`. Test
+actions use that login, including the Oban job consumed in a fresh BEAM. The
+suite removes the login and its disposable fixtures on exit. Row-security
+cases create admin-owned tables, force row security, and grant each test
+login access through the fixture policies.
 
 The PostgreSQL delivery qualification also uses a real WebHook Tester receiver.
 For first-time setup, start the receiver from the repository root:
@@ -32,8 +38,9 @@ docker compose -f ops/local/webhook-tester.compose.yaml up -d
 curl -fsS http://127.0.0.1:52871/api/version
 ```
 
-For a different free loopback port, set `LOCAL_WEBHOOK_TESTER_PORT` on the Compose
-command and set `ASH_HOOKS_REAL_RECEIVER_PORT` to the same port for tests. Reuse
+Set `ASH_HOOKS_REAL_RECEIVER_PORT` to `52871` to include these tests. Set
+`LOCAL_WEBHOOK_TESTER_PORT` on the Compose command and match it in the test
+variable to use a different free loopback port. Reuse
 an existing receiver when available; do not restart another user's service or
 remove capture data. See the [receiver guide](https://github.com/baselabs/ash_hooks/blob/main/ops/local/README.md). CI provides
 the receiver alongside PostgreSQL. Its PostgreSQL job runs the public platform
@@ -98,28 +105,30 @@ on a cold build until the warmer next runs.
 CI's PostgreSQL job qualifies the full suite on exact Ash 3.38.1 and Spark 2.7.6 with its
 PostgreSQL service and real receiver. The job runs:
 
-<!-- not-run: This requires configured PostgreSQL and local receiver services and sends a request to a public HTTPS receiver. -->
+<!-- not-run: This requires configured PostgreSQL and local receiver services. -->
 ```sh
-ASH_HOOKS_POSTGRES=1 ASH_HOOKS_HTTPBUN=1 elixir scripts/check-ash-floor.exs
+ASH_HOOKS_POSTGRES=1 ASH_HOOKS_REAL_RECEIVER_PORT=52871 elixir scripts/check-ash-floor.exs
 ```
 
-This full-suite check includes a real HTTPS request using the endpoint configured in
-`test/ash_hooks/tenant_worker_postgres_test.exs` and consumes a persisted Oban.Basic
-job in a fresh BEAM process. It runs on the committed `test/floor/mix.lock`, fetched
+This full-suite check consumes a persisted Oban.Basic job in a fresh BEAM
+process and verifies its HTTPS delivery at a loopback receiver using the test
+CA. The tests use local services and resolve hostnames through a local hosts
+database. It runs on the committed `test/floor/mix.lock`, fetched
 with `--check-locked`, and keeps the main lock, dependencies, and build files
 unchanged by using `_build/ash-floor` for the minimum supported graph and removing it
 on exit. Ash requires Spark 2.7.6 or later; older Spark versions cannot resolve
-with the supported Ash floor. Opt-in
-public HTTPS checks run in CI qualification and are excluded from ordinary tests.
+with the supported Ash floor.
 
 CI runs Livebook changes through `scripts/run-livebook.sh` against the candidate Hex archive.
 
 ## Documentation and confidentiality checks
 
 The required documentation run is enabled with `ASH_HOOKS_DOCS_REQUIRED=1`.
-It needs PostgreSQL, the real receiver, and `ASH_HOOKS_HTTPBUN=1` for the public
-HTTPS examples. Without those flags, optional service tests and the final
-execution-completeness check are excluded. Static dispositions and consumer
+It needs PostgreSQL and the WebHook Tester receiver. The HTTPS examples start
+their own loopback receivers using the test CA. Fetch locked dependencies with
+`mix deps.get --check-locked` to fill the Hex cache before running the Livebook
+qualification. That test builds its SQLite NIF locally and serves the candidate
+archive and locked packages from a loopback registry. Static dispositions and consumer
 formatting remain part of the ordinary tests. Each block uses its dependencies'
 formatter exports. A lane without a block's dependency reports why its format
 check is skipped; full lanes must check every block.

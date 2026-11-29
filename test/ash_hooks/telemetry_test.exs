@@ -86,32 +86,11 @@ defmodule AshHooks.TelemetryTest do
     end
   end
 
-  # pops queued responses (last repeats), like delivery_test's double
-  defmodule HttpDouble do
-    @moduledoc false
-    @behaviour AshHooks.Http
-
-    def start_link(responses) do
-      Agent.start_link(fn -> Enum.reverse(responses) end, name: __MODULE__)
-    end
-
-    def set_responses(responses) do
-      Agent.update(__MODULE__, fn _ -> Enum.reverse(responses) end)
-    end
-
-    @impl true
-    def request(_method, _url, _headers, _body, _opts) do
-      [next | rest] = Agent.get(__MODULE__, & &1)
-      Agent.update(__MODULE__, fn _ -> if(rest == [], do: [next], else: rest) end)
-      next
-    end
-  end
-
   use ExUnit.Case, async: false
 
   alias AshHooks.Delivery, as: DeliveryRuntime
   alias AshHooks.Ingress
-  alias AshHooks.Test.Repo
+  alias AshHooks.Test.{HttpReceiver, Repo}
 
   @endpoints "telemetry_test_endpoints"
   @deliveries "telemetry_test_deliveries"
@@ -181,8 +160,6 @@ defmodule AshHooks.TelemetryTest do
     AshHooks.CountingProvider.put_outcome(:ok)
     on_exit(&AshHooks.CountingProvider.cleanup/0)
 
-    {:ok, _} = HttpDouble.start_link([{:ok, %{status: 200, headers: [], body: ~s({"ok": true})}}])
-
     parent = self()
     handler_id = "telemetry-test-#{System.unique_integer()}"
 
@@ -222,9 +199,9 @@ defmodule AshHooks.TelemetryTest do
     end
   end
 
-  defp endpoint!,
+  defp endpoint!(response \\ []),
     do:
-      Ash.create!(Endpoint, %{url: "https://hooks.example.test/accept", secret_ref: "acme"},
+      Ash.create!(Endpoint, %{url: HttpReceiver.url(response), secret_ref: "acme"},
         authorize?: false
       )
 
@@ -247,7 +224,7 @@ defmodule AshHooks.TelemetryTest do
       deliveries: Delivery,
       endpoints: Endpoint,
       secret_resolver: fn "acme" -> {:ok, @secret} end,
-      http: HttpDouble,
+      http_opts: [validate_destination: false],
       max_attempts: 2,
       base_backoff_seconds: 2,
       max_backoff_seconds: 3600,
@@ -269,6 +246,9 @@ defmodule AshHooks.TelemetryTest do
                  config()
                )
 
+      assert_received {:http_received, %{method: "POST", body: body}}
+      assert body == row.payload
+
       received = events()
       {attempt_md, _} = find(received, [:ash_hooks, :delivery, :attempt])
       {result_md, _} = find(received, [:ash_hooks, :delivery, :result])
@@ -284,8 +264,7 @@ defmodule AshHooks.TelemetryTest do
     end
 
     test "a retryable 5xx emits result + backoff with the classified reason" do
-      HttpDouble.set_responses([{:ok, %{status: 502, headers: [], body: "oops"}}])
-      ep = endpoint!()
+      ep = endpoint!(status: 502, body: "oops")
       row = row!(ep)
 
       assert {:snooze, _} =
@@ -293,6 +272,9 @@ defmodule AshHooks.TelemetryTest do
                  %{"endpoint_id" => row.endpoint_id, "event_uuid" => row.event_uuid},
                  config()
                )
+
+      assert_received {:http_received, %{method: "POST", body: body}}
+      assert body == row.payload
 
       received = events()
       {result_md, _} = find(received, [:ash_hooks, :delivery, :result])
@@ -306,8 +288,7 @@ defmodule AshHooks.TelemetryTest do
     end
 
     test "a 410 emits disable + dead_letter + result" do
-      HttpDouble.set_responses([{:ok, %{status: 410, headers: [], body: "Gone"}}])
-      ep = endpoint!()
+      ep = endpoint!(status: 410, body: "Gone")
       row = row!(ep)
 
       assert :ok =
@@ -315,6 +296,9 @@ defmodule AshHooks.TelemetryTest do
                  %{"endpoint_id" => row.endpoint_id, "event_uuid" => row.event_uuid},
                  config()
                )
+
+      assert_received {:http_received, %{method: "POST", body: body}}
+      assert body == row.payload
 
       received = events()
       {disable_md, _} = find(received, [:ash_hooks, :delivery, :disable])
@@ -332,7 +316,6 @@ defmodule AshHooks.TelemetryTest do
       # classify-without-contents floor must reduce it to a fixed class
       leak = "vault down, secret was " <> @secret
 
-      HttpDouble.set_responses([{:ok, %{status: 502, headers: [], body: "oops"}}])
       ep = endpoint!()
       row = row!(ep)
 
@@ -352,6 +335,7 @@ defmodule AshHooks.TelemetryTest do
       # the ledger last_error is the classified class, never the leak
       final = Ash.get!(Delivery, row.id, authorize?: false)
       assert final.last_error == "secret_resolution"
+      refute_received {:http_received, _}
       refute final.last_error =~ "whsec"
     end
   end

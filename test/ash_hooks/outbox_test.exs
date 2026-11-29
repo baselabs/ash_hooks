@@ -13,7 +13,8 @@ defmodule AshHooks.OutboxAcceptance do
         do: AshHooks.OutboxFixtures.SQLiteRepo,
         else: AshHooks.OutboxFixtures.Postgres.Repo
 
-    owner = if sqlite?, do: repo, else: AshHooks.TestPostgres.Repo
+    # The PostgreSQL fixture owns the tables and provisions the RLS roles.
+    owner = if sqlite?, do: repo, else: AshHooks.TestPostgres.AdminRepo
     database = Path.join(System.tmp_dir!(), "outbox_#{Ash.UUID.generate()}.sqlite3")
 
     if sqlite? do

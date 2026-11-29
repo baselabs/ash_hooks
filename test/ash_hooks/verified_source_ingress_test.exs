@@ -657,7 +657,7 @@ defmodule AshHooks.TestPostgres.VerifiedSourceRepo do
 
   use AshPostgres.Repo, otp_app: :ash_hooks, warn_on_missing_ash_functions?: false
 
-  alias AshHooks.TestPostgres.Repo
+  alias AshHooks.TestPostgres.{AdminRepo, Repo}
 
   @role "ash_hooks_verified_source"
 
@@ -685,7 +685,11 @@ defmodule AshHooks.TestPostgres.VerifiedSourceRepo do
   end
 
   def start_for_test(table) do
-    Repo.query!("CREATE ROLE #{@role} NOLOGIN NOSUPERUSER NOBYPASSRLS")
+    # Fixture role provisioning requires CREATEROLE. Ingress uses the
+    # restricted repo and assumes this further-constrained role in a transaction.
+    login = Keyword.fetch!(Repo.config(), :username)
+    AdminRepo.query!("CREATE ROLE #{@role} NOLOGIN NOSUPERUSER NOBYPASSRLS")
+    AdminRepo.query!("GRANT #{@role} TO #{login}")
     {:ok, pid} = start_link(Keyword.put(Repo.config(), :name, __MODULE__))
     Process.unlink(pid)
 
@@ -704,7 +708,7 @@ defmodule AshHooks.TestPostgres.VerifiedSourceRepo do
 
     fn ->
       Supervisor.stop(pid)
-      Repo.query!("DROP ROLE #{@role}")
+      AdminRepo.query!("DROP ROLE #{@role}")
     end
   end
 end

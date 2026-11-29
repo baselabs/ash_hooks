@@ -5,6 +5,62 @@ defmodule AshHooks.Test.HttpReceiver do
   require Record
   Record.defrecordp(:request, :mod, Record.extract(:mod, from_lib: "inets/include/httpd.hrl"))
 
+  alias AshHooks.Http.Bounded
+
+  @tls_dir "test/fixtures/tls/"
+
+  def url(response \\ []) do
+    "http://localhost:#{start_for_test(response: response)}/hook"
+  end
+
+  def stalled_url do
+    owner = self()
+
+    url(
+      before_reply: fn ->
+        ref = Process.monitor(owner)
+
+        receive do
+          {:DOWN, ^ref, :process, ^owner, _reason} -> :ok
+        end
+      end
+    )
+  end
+
+  def https_url do
+    port =
+      start_for_test(
+        response: [],
+        socket_type:
+          {:ssl,
+           [
+             certfile: String.to_charlist(@tls_dir <> "server-both-san.pem"),
+             keyfile: String.to_charlist(@tls_dir <> "server.key")
+           ]}
+      )
+
+    "https://localhost:#{port}/hook"
+  end
+
+  def tls_opts do
+    [{:Certificate, ca, _}] = :public_key.pem_decode(File.read!(@tls_dir <> "local-ca.pem"))
+    [validate_destination: false, cacerts: [ca]]
+  end
+
+  # A consumer transport forwarding to a specific local receiver. Used where
+  # the endpoint under test has a separate logical destination.
+  def forward_to(url) do
+    fn method, _destination, headers, body, opts ->
+      Bounded.request(method, url, headers, body, Keyword.put(opts, :validate_destination, false))
+    end
+  end
+
+  defp start_for_test(opts) do
+    {server, port} = start(opts)
+    ExUnit.Callbacks.on_exit(fn -> :inets.stop(:httpd, server) end)
+    port
+  end
+
   def start(opts \\ []) do
     config = [
       port: 0,
@@ -21,27 +77,52 @@ defmodule AshHooks.Test.HttpReceiver do
   end
 
   def unquote(:do)(info) do
-    owner = :httpd_util.lookup(request(info, :config_db), :server_name) |> :erlang.list_to_pid()
+    config = request(info, :config_db)
+    owner = :httpd_util.lookup(config, :server_name) |> :erlang.list_to_pid()
 
     headers =
       Map.new(request(info, :parsed_header), fn {k, v} -> {to_string(k), to_string(v)} end)
 
     path = to_string(request(info, :request_uri))
 
+    response = :httpd_util.lookup(config, :response, :status_path)
+    reply(owner, info, path, headers, response)
+  end
+
+  defp reply(owner, info, path, headers, response) do
     send(
       owner,
       {:http_received,
-       %{path: path, headers: headers, body: IO.iodata_to_binary(request(info, :entity_body))}}
+       %{
+         method: to_string(request(info, :method)),
+         path: path,
+         headers: headers,
+         body: IO.iodata_to_binary(request(info, :entity_body))
+       }}
     )
 
-    status = path |> String.split("/") |> List.last() |> String.to_integer()
+    response |> response_options(path) |> send_response()
+  end
 
-    {:proceed,
-     [
-       response:
-         {:response,
-          [code: status, content_length: ~c"2", content_type: ~c"text/plain", retry_after: ~c"7"],
-          "ok"}
-     ]}
+  defp response_options(:status_path, path) do
+    status = path |> String.split("/") |> List.last() |> String.to_integer()
+    [status: status, headers: [{"content-type", "text/plain"}, {"retry-after", "7"}]]
+  end
+
+  defp response_options(opts, _path), do: opts
+
+  defp send_response(opts) do
+    if before_reply = opts[:before_reply], do: before_reply.()
+
+    status = Keyword.get(opts, :status, 200)
+    body = Keyword.get(opts, :body, "ok")
+    headers = Enum.map(Keyword.get(opts, :headers, []), &header/1)
+    framing = [code: status, content_length: Integer.to_charlist(byte_size(body))]
+
+    {:proceed, [response: {:response, framing ++ headers, body}]}
+  end
+
+  defp header({name, value}) do
+    {String.to_charlist(name), String.to_charlist(value)}
   end
 end

@@ -74,29 +74,19 @@ defmodule AshHooks.TransportTest do
     end
   end
 
-  # the app's forwarder transport: captures the SIGNED request for the
-  # test and answers 200 — the adapter-shaped contract
   defmodule ForwarderTransport do
     @moduledoc false
     @behaviour AshHooks.Transport
 
-    def start_link, do: Agent.start_link(fn -> [] end, name: __MODULE__)
-    def calls, do: Agent.get(__MODULE__, &Enum.reverse/1)
-    def reset, do: Agent.update(__MODULE__, fn _ -> [] end)
-
     @impl true
     def request(method, url, headers, body, opts) do
-      Agent.update(
-        __MODULE__,
-        &[%{method: method, url: url, headers: headers, body: body, opts: opts} | &1]
+      AshHooks.Http.Bounded.request(
+        method,
+        url,
+        headers,
+        body,
+        Keyword.put(opts, :validate_destination, false)
       )
-
-      {:ok,
-       %{
-         status: 200,
-         headers: [{"content-type", "application/json"}],
-         body: ~s({"forwarded": true})
-       }}
     end
   end
 
@@ -105,15 +95,26 @@ defmodule AshHooks.TransportTest do
     @behaviour AshHooks.Transport
 
     @impl true
-    def request(_m, _u, _h, _b, _o), do: {:error, :forwarder_unreachable}
+    def request(method, url, headers, body, opts) do
+      case ForwarderTransport.request(method, url, headers, body, opts) do
+        {:error, :timeout} -> {:error, :forwarder_unreachable}
+        result -> result
+      end
+    end
   end
 
-  defmodule CrashingTransport do
+  defmodule JsonTransport do
     @moduledoc false
     @behaviour AshHooks.Transport
 
     @impl true
-    def request(_m, _u, _h, _b, _o), do: raise("transport crashed")
+    def request(method, url, headers, body, opts) do
+      with {:ok, response} <- ForwarderTransport.request(method, url, headers, body, opts) do
+        # A JSON-only consumer fails on the receiver's plain-text response.
+        _ = Jason.decode!(response.body)
+        {:ok, response}
+      end
+    end
   end
 
   use ExUnit.Case, async: false
@@ -189,16 +190,10 @@ defmodule AshHooks.TransportTest do
     Repo.query!("DELETE FROM #{@deliveries}")
     Repo.query!("DELETE FROM #{@endpoints}")
 
-    start_supervised!(%{
-      id: ForwarderTransport,
-      start: {ForwarderTransport, :start_link, []}
-    })
-
-    ForwarderTransport.reset()
     :ok
   end
 
-  defp endpoint!(url \\ "https://hooks.example.test/hook") do
+  defp endpoint!(url \\ HttpReceiver.url()) do
     Ash.create!(Endpoint, %{url: url, secret_ref: "tr-main"}, authorize?: false)
   end
 
@@ -242,11 +237,9 @@ defmodule AshHooks.TransportTest do
     assert final.status == :succeeded
     assert final.response_status == 200
 
-    # the transport received the SAME signed request the wire would:
-    # Standard Webhooks headers over the exact payload bytes
-    [call] = ForwarderTransport.calls()
-    assert call.method == :post
-    assert call.url == endpoint.url
+    assert_received {:http_received, call}
+    assert call.method == "POST"
+    assert call.path == URI.parse(endpoint.url).path
     assert call.body == @payload
     assert %{"webhook-signature" => sig, "webhook-id" => id} = call.headers
     assert String.starts_with?(sig, "v1,")
@@ -259,41 +252,43 @@ defmodule AshHooks.TransportTest do
     endpoint = endpoint!()
     row = row!(endpoint, "msg_transport_none")
 
-    assert {:snooze, _} =
+    assert :ok =
              DeliveryRuntime.run(
                %{"endpoint_id" => endpoint.id, "event_uuid" => row.event_uuid},
                config(fn _endpoint, _tenant -> nil end)
              )
 
-    # the resolver never routed it: no transport call, normal DNS transport
-    assert ForwarderTransport.calls() == []
-
-    assert Ash.get!(Delivery, row.id, authorize?: false).last_error in [
-             "nxdomain",
-             "resolve_timeout"
-           ]
+    # The default adapter path rejects the loopback destination.
+    refute_received {:http_received, _}
+    assert Ash.get!(Delivery, row.id, authorize?: false).last_error == "unsafe_destination"
   end
 
-  test "a transport error classifies as transport (retry), a crash is contained" do
+  test "a stalled forwarder maps the real timeout to its own error vocabulary" do
+    endpoint = endpoint!(HttpReceiver.stalled_url())
+    row = row!(endpoint, "msg_transport_fail")
+
+    assert {:snooze, _} =
+             DeliveryRuntime.run(
+               %{"endpoint_id" => endpoint.id, "event_uuid" => row.event_uuid},
+               config(fn _endpoint, _tenant -> FailingTransport end, http_opts: [timeout: 1_000])
+             )
+
+    assert_received {:http_received, %{body: @payload}}
+    assert Ash.get!(Delivery, row.id, authorize?: false).last_error == "unclassified"
+  end
+
+  test "a JSON transport crash after a real response is contained" do
     endpoint = endpoint!()
+    row = row!(endpoint, "msg_transport_crash")
 
-    # an app transport's own error atoms classify through the contents-free
-    # floor ("unclassified" — arbitrary terms can carry secret material);
-    # a raising transport is the adapter_crash class
-    for {module, uuid, expected} <- [
-          {FailingTransport, "msg_transport_fail", "unclassified"},
-          {CrashingTransport, "msg_transport_crash", "adapter_crash"}
-        ] do
-      row = row!(endpoint, uuid)
+    assert {:snooze, _} =
+             DeliveryRuntime.run(
+               %{"endpoint_id" => endpoint.id, "event_uuid" => row.event_uuid},
+               config(fn _endpoint, _tenant -> JsonTransport end)
+             )
 
-      assert {:snooze, _} =
-               DeliveryRuntime.run(
-                 %{"endpoint_id" => endpoint.id, "event_uuid" => row.event_uuid},
-                 config(fn _endpoint, _tenant -> module end, max_attempts: 2)
-               )
-
-      assert Ash.get!(Delivery, row.id, authorize?: false).last_error == expected
-    end
+    assert_received {:http_received, %{body: @payload}}
+    assert Ash.get!(Delivery, row.id, authorize?: false).last_error == "adapter_crash"
   end
 
   test "a test send can target the transport (the CLI listen trigger)" do
@@ -309,7 +304,7 @@ defmodule AshHooks.TransportTest do
                transport: {__MODULE__, :transport_for}
              )
 
-    assert [call] = ForwarderTransport.calls()
+    assert_received {:http_received, call}
     assert Jason.decode!(call.body)["test"] == true
     {:ok, %{id: id}} = AshHooks.Signing.verify(call.body, call.headers, @secret)
     assert id == row.event_uuid
@@ -326,7 +321,7 @@ defmodule AshHooks.TransportTest do
                transport: fn _endpoint, _tenant -> ForwarderTransport end
              )
 
-    assert [%{body: body}] = ForwarderTransport.calls()
+    assert_received {:http_received, %{body: body}}
     assert Jason.decode!(body)["test"] == true
   end
 

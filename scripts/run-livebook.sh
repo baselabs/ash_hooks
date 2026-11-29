@@ -11,9 +11,9 @@
 #   run-livebook.sh <notebook.livemd> --archive <package.tar>
 #       Resolves the notebook's unmodified Mix.install against a throwaway
 #       local Hex registry that serves the candidate archive and the exact
-#       hex.pm tarballs of its dependency graph, signed with a throwaway key.
-#       That graph is the committed development lock, fetched with
-#       --check-locked: qualification resolves nothing new.
+#       cached Hex tarballs from the committed development lock, signed with
+#       a throwaway key. Run mix deps.get --check-locked before qualification
+#       to populate the cache.
 #       Hex verifies each tarball's checksum against that registry, as it does
 #       for a published release. Everything is removed on exit.
 set -euo pipefail
@@ -33,7 +33,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-(cd "$root" && MIX_ENV=test mix run --no-start -e '
+(cd "$root" && MIX_ENV="test" mix run --no-start -e '
   [notebook, cells, install] = System.argv()
   alias AshHooks.Test.Documentation, as: Docs
   blocks = Docs.blocks(notebook)
@@ -73,7 +73,7 @@ print(name, version)
 PY
 )
 
-  # Fetch the notebook's own dependency list once, with the candidate supplied
+  # Load the notebook's own dependency list from cache, with the candidate supplied
   # from its unpacked contents, from the committed development lock. A
   # requirement that lock cannot satisfy fails here instead of resolving fresh.
   cat > "$work/probe.exs" <<'EXS'
@@ -98,7 +98,7 @@ end
 """)
 EXS
   cp "$root/mix.lock" "$work/probe/mix.lock"
-  (cd "$work/probe" && elixir "$work/probe.exs" "$work/install.exs" "$name" "$version" "$work/candidate" && mix deps.get --check-locked >/dev/null)
+  (cd "$work/probe" && elixir "$work/probe.exs" "$work/install.exs" "$name" "$version" "$work/candidate" && HEX_OFFLINE=1 mix deps.get --check-locked >/dev/null)
 
   # Every hex.pm tarball the probe fetched, then the candidate itself. The lock
   # also lists development packages the notebook never uses; they are left out.
@@ -108,7 +108,7 @@ EXS
     for {app, {:hex, pkg, ver, _, _, _, "hexpm", _}} <- lock, File.dir?(Path.join(deps, to_string(app))), do: IO.puts("#{pkg} #{ver}")
   ' "$work/probe/mix.lock" "$work/probe/deps" > "$work/graph.txt"
   [ -s "$work/graph.txt" ] || { echo "empty dependency graph" >&2; exit 1; }
-  (cd "$registry/tarballs" && while read -r pkg ver; do mix hex.package fetch "$pkg" "$ver" >/dev/null; done < "$work/graph.txt")
+  (cd "$registry/tarballs" && while read -r pkg ver; do HEX_OFFLINE=1 mix hex.package fetch "$pkg" "$ver" >/dev/null; done < "$work/graph.txt")
   cp "$archive" "$registry/tarballs/"
 
   # A registry named hexpm, so the cell's unqualified requirements resolve
@@ -128,7 +128,13 @@ fi
 
 mkdir -p "$work/tmp"
 export TMPDIR="$work/tmp"
-cd "$work" && elixir cells.exs
+cd "$work"
+if [ "$#" -gt 1 ]; then
+  # Build SQLite's NIF from the locked package instead of downloading it.
+  elixir -e 'Application.put_env(:exqlite, :force_build, true, persistent: true); Code.require_file("cells.exs")'
+else
+  elixir cells.exs
+fi
 
 if [ "$#" -gt 1 ]; then
   # The package Mix.install compiled is the candidate, byte for byte.

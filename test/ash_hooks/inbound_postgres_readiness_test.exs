@@ -98,10 +98,10 @@ defmodule AshHooks.InboundPostgresReadinessTest do
   @audit_function "pg_inbound_readiness_record_update"
   @secret "cfc68c0b-4b4e-4ef8-b764-95350e4ea479"
   @method "POST"
-  @uri "https://webhook.site/335453f5-94b3-49d9-b684-a55354d4b8df"
+  @uri "https://hooks.example.test/orders"
   @timestamp "1752613922216"
   @now_ms 1_752_613_922_216
-  @signature "gbj1XPRvUt0noT7i7fXfTzOD4sLzQmf0VT28ZYq0EYg="
+  @signature "HBTIBh4hq+Xq/hrCzq/nBLeZCaS70YwqDNa+R8SkTbE="
   @body ~s([{"eventId":531833541,"subscriptionId":3923621,"portalId":48807704,"appId":16111050,"occurredAt":1752613920733,"subscriptionType":"contact.creation","attemptNumber":0,"objectId":138017612137,"changeFlag":"CREATED","changeSource":"CRM_UI","sourceId":"userId:76023669"}])
 
   setup_all do
@@ -268,7 +268,7 @@ defmodule AshHooks.InboundPostgresReadinessTest do
     assert [[0]] = Repo.query!("SELECT count(*) FROM #{@table}").rows
   end
 
-  test "published method/URI/body/timestamp vector adopts legacy digest identity and terminal dedup cannot repeat handling" do
+  test "the method/URI/body/timestamp fixture adopts legacy digest identity and terminal dedup cannot repeat handling" do
     assert :ok =
              TestBatchProvider.verify_signature(
                @body,

@@ -114,44 +114,12 @@ defmodule AshHooks.EndpointStatusTest do
     end
   end
 
-  # HTTP adapter test double (the delivery suite's seam): pops queued
-  # responses (last one repeats), records every call.
-  defmodule HttpDouble do
-    @moduledoc false
-    @behaviour AshHooks.Http
-
-    def start_link(responses) do
-      Agent.start_link(fn -> {Enum.reverse(responses), []} end, name: __MODULE__)
-    end
-
-    def set_responses(responses) do
-      Agent.update(__MODULE__, fn {_, calls} -> {Enum.reverse(responses), calls} end)
-    end
-
-    def calls, do: Agent.get(__MODULE__, fn {_, c} -> Enum.reverse(c) end)
-
-    @impl true
-    def request(method, url, headers, body, opts) do
-      Agent.update(__MODULE__, fn
-        {[next | rest], calls} ->
-          rest = if rest == [], do: [next], else: rest
-          {rest, [%{method: method, url: url, headers: headers, body: body, opts: opts} | calls]}
-
-        {[], calls} ->
-          {[], [%{method: method, url: url, headers: headers, body: body, opts: opts} | calls]}
-      end)
-
-      {[next | _], _} = Agent.get(__MODULE__, fn state -> state end)
-      next
-    end
-  end
-
   use ExUnit.Case, async: false
 
   alias Ash.Resource.Info, as: ResourceInfo
   alias AshHooks.Delivery, as: DeliveryRuntime
   alias AshHooks.{Dispatcher, Event}
-  alias AshHooks.Test.Repo
+  alias AshHooks.Test.{HttpReceiver, Repo}
 
   @endpoints "endpoint_status_test_endpoints"
   @subscriptions "endpoint_status_test_subscriptions"
@@ -221,14 +189,13 @@ defmodule AshHooks.EndpointStatusTest do
     Repo.query!("DELETE FROM #{@deliveries}")
     Repo.query!("DELETE FROM #{@subscriptions}")
     Repo.query!("DELETE FROM #{@endpoints}")
-    {:ok, _} = HttpDouble.start_link([{:ok, %{status: 200, headers: [], body: ~s({"ok": true})}}])
     :ok
   end
 
-  defp endpoint!(active \\ true) do
+  defp endpoint!(active \\ true, response \\ []) do
     Ash.create!(
       Endpoint,
-      %{url: "https://hooks.example.test/accept", secret_ref: "acme-main", active: active},
+      %{url: HttpReceiver.url(response), secret_ref: "acme-main", active: active},
       authorize?: false
     )
   end
@@ -242,7 +209,7 @@ defmodule AshHooks.EndpointStatusTest do
       deliveries: Delivery,
       endpoints: Endpoint,
       secret_resolver: fn "acme-main" -> {:ok, @secret} end,
-      http: HttpDouble,
+      http_opts: [validate_destination: false],
       max_attempts: 3,
       base_backoff_seconds: 2,
       max_backoff_seconds: 3600,
@@ -392,7 +359,7 @@ defmodule AshHooks.EndpointStatusTest do
     end
 
     test "a 410 disables through the consumer's switch (the durable circuit breaker)" do
-      ep = endpoint!()
+      ep = endpoint!(true, status: 410)
 
       Ash.create!(Subscription, %{endpoint_id: ep.id, event_types: ["order_paid"]},
         authorize?: false
@@ -403,14 +370,13 @@ defmodule AshHooks.EndpointStatusTest do
 
       row = Ash.read!(Delivery, authorize?: false) |> hd()
 
-      HttpDouble.set_responses([{:ok, %{status: 410, headers: [], body: ""}}])
-
       assert :ok =
                DeliveryRuntime.run(
                  %{"endpoint_id" => row.endpoint_id, "event_uuid" => row.event_uuid},
                  config()
                )
 
+      assert_received {:http_received, %{method: "POST", body: @payload}}
       final = Ash.get!(Delivery, row.id, authorize?: false)
       assert final.status == :dead_letter
 

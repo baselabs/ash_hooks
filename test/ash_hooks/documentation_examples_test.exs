@@ -22,6 +22,7 @@ if Code.ensure_loaded?(Phoenix.Endpoint) do
     alias AshHooks.Test.Repo
 
     alias AshHooks.Test.Documentation, as: Docs
+    alias AshHooks.Test.HttpReceiver
 
     setup context do
       Docs.track_test(context)
@@ -945,7 +946,7 @@ defmodule AshHooks.DocumentationContentTest do
 
     previous_url = System.get_env("PUBLIC_WEBHOOK_TEST_URL")
     previous_secret = System.get_env("OUTBOUND_WEBHOOK_SECRET")
-    System.put_env("PUBLIC_WEBHOOK_TEST_URL", "http://localhost:52871/documentation-example")
+    System.put_env("PUBLIC_WEBHOOK_TEST_URL", HttpReceiver.url())
     System.put_env("OUTBOUND_WEBHOOK_SECRET", AshHooks.Signing.generate_secret())
 
     on_exit(fn ->
@@ -971,7 +972,6 @@ defmodule AshHooks.DocumentationContentTest do
   end
 
   @tag :postgres
-  @tag :httpbun
   test "advanced outbound guides migrate, filter, replay, send, and observe real deliveries" do
     namespace = Docs.namespace("advanced-outbound-application")
     repo = Module.concat([namespace, MyApp, Repo])
@@ -1089,7 +1089,8 @@ defmodule AshHooks.DocumentationContentTest do
 
     previous_url = System.get_env("PUBLIC_WEBHOOK_TEST_URL")
     previous_secret = System.get_env("OUTBOUND_WEBHOOK_SECRET")
-    System.put_env("PUBLIC_WEBHOOK_TEST_URL", "https://httpbun.com/post")
+    receiver_url = HttpReceiver.https_url()
+    System.put_env("PUBLIC_WEBHOOK_TEST_URL", receiver_url)
     System.put_env("OUTBOUND_WEBHOOK_SECRET", AshHooks.Signing.generate_secret())
 
     on_exit(fn ->
@@ -1100,11 +1101,15 @@ defmodule AshHooks.DocumentationContentTest do
     {_, binding} = Docs.eval("contracts-dispatch", namespace)
     assert binding[:catalog_entry].version == 2
     assert Jason.decode!(binding[:delivery].payload) == %{"order_id" => "order-1"}
-    {_, binding} = Docs.eval("operations-send", namespace, binding)
+    {_, binding} = send_to_documentation_receiver(namespace, binding, receiver_url)
+    assert_received {:http_received, %{method: "POST", body: body}}
+    assert body == binding[:delivery].payload
     assert binding[:sent_delivery].status == :succeeded
     {_, binding} = Docs.eval("recovery-replay", namespace, binding)
     assert binding[:replay_counts] == %{created: 0, re_sent: 1, skipped: 0, errors: []}
-    {_, binding} = Docs.eval("operations-send", namespace, binding)
+    {_, binding} = send_to_documentation_receiver(namespace, binding, receiver_url)
+    assert_received {:http_received, %{method: "POST", body: body}}
+    assert body == binding[:delivery].payload
     assert binding[:sent_delivery].status == :succeeded
     assert binding[:sent_delivery].response_status == 200
     {_, binding} = Docs.eval("operations-health", namespace, binding)
@@ -1146,6 +1151,29 @@ defmodule AshHooks.DocumentationContentTest do
              Config.Reader.eval!("config.exs", code)
 
     Docs.completed!(["get-started-dependencies-in-project", "get-started-config-in-application"])
+  end
+
+  defp send_to_documentation_receiver(namespace, binding, url) do
+    # Run the guide's real transport against the test CA. Its public-address
+    # policy is overridden only for this specific receiver.
+    policy = fn destination, _context -> if destination == url, do: :allow, else: :deny end
+    binding = Keyword.merge(binding, local_policy: policy, local_tls: HttpReceiver.tls_opts())
+
+    Docs.eval("operations-send", namespace, binding, fn ast ->
+      Macro.prewalk(ast, fn
+        {:=, meta, [{:run_config, _, _} = var, opts]} when is_list(opts) ->
+          opts =
+            Keyword.merge(opts,
+              destination_policy: Macro.var(:local_policy, nil),
+              http_opts: Macro.var(:local_tls, nil)
+            )
+
+          {:=, meta, [var, opts]}
+
+        node ->
+          node
+      end)
+    end)
   end
 
   defp restore_env(key, nil), do: Application.delete_env(:my_app, key)

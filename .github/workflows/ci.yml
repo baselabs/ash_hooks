@@ -88,7 +88,7 @@ jobs:
   test:
     needs: toolchain
     runs-on: ubuntu-24.04
-    timeout-minutes: 12 # twice the slowest cold green, 334s on run 44211163274
+    timeout-minutes: 12 # Separate build and offline test steps. Cold baseline: 334s on run 44211163274.
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.toolchain.outputs.test_matrix) }}
@@ -110,6 +110,7 @@ jobs:
             _build
           key: test-${{ matrix.elixir }}-${{ matrix.otp }}-noopt-${{ matrix.no_optional }}-${{ hashFiles('mix.lock') }}
       - run: mix deps.get --check-locked
+      - run: mix compile --warnings-as-errors
       - run: mix test
       - name: Assert optional deps never loaded (no-optional leg)
         if: matrix.no_optional == '1'
@@ -154,7 +155,7 @@ jobs:
     name: postgres (${{ matrix.lane }})
     needs: toolchain
     runs-on: ubuntu-24.04
-    timeout-minutes: 62 # twice the slowest green, 1841s on run 44211072814
+    timeout-minutes: 62 # Full qualification, including local TLS and the exact Ash floor. Baseline: 1841s on run 44211072814.
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.toolchain.outputs.postgres_matrix) }}
@@ -196,18 +197,23 @@ jobs:
         with:
           lane: ${{ matrix.lane }}
           mode: start
-      - run: mix deps.get --check-locked
+      - name: Fetch locked dependencies and warm the Hex cache for offline tests
+        run: |
+          scratch="$(mktemp -d)"
+          trap 'rm -rf -- "$scratch"' EXIT
+          MIX_DEPS_PATH="$scratch" mix deps.get --check-locked
+          HEX_OFFLINE=1 mix deps.get --check-locked
       - run: mix compile --warnings-as-errors
       - name: Wait for the real receiver
         run: curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:52871/api/version
       - name: Required documentation execution
-        run: env ASH_HOOKS_DOCS_REQUIRED=1 ASH_HOOKS_HTTPBUN=1 mix test test/ash_hooks/documentation_examples_test.exs test/ash_hooks/documentation_contract_test.exs test/ash_hooks/confidentiality_test.exs
+        run: env ASH_HOOKS_DOCS_REQUIRED=1 mix test test/ash_hooks/documentation_examples_test.exs test/ash_hooks/documentation_contract_test.exs test/ash_hooks/confidentiality_test.exs
       - name: Contributor qualification
         run: mix precommit
       - name: Coverage gate (100% of the declared Mix surface)
         run: mix test --cover
       - name: Qualify the exact Ash and Spark floor
-        run: env ASH_HOOKS_HTTPBUN=1 elixir scripts/check-ash-floor.exs
+        run: elixir scripts/check-ash-floor.exs
       - name: Upload coverage HTML on a gate miss
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -302,7 +308,7 @@ jobs:
   livebook:
     needs: [toolchain, package]
     runs-on: ubuntu-24.04
-    timeout-minutes: 9 # twice the slowest green, 259s on run 43689655434
+    timeout-minutes: 9 # Includes building the notebook SQLite NIF. Baseline: 259s on run 43689655434.
     services:
       receiver:
         image: ghcr.io/tarampampam/webhook-tester:2.3.0@sha256:85818267b450d3d386cad6510c561e09b974183ed2832c373bc83b125fc1b221

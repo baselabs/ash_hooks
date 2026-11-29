@@ -1,5 +1,5 @@
-# Run from this checkout with the real PostgreSQL and public Httpbun gates enabled:
-# ASH_HOOKS_POSTGRES=1 ASH_HOOKS_HTTPBUN=1 elixir scripts/check-ash-floor.exs
+# Run from this checkout with PostgreSQL and a local WebHook Tester:
+# ASH_HOOKS_POSTGRES=1 ASH_HOOKS_REAL_RECEIVER_PORT=52871 elixir scripts/check-ash-floor.exs
 # PostgreSQL connection environment is the same as test/test_helper.exs.
 #
 # After a floor or requirement change, refresh the committed floor graph
@@ -16,8 +16,12 @@ Mix.env(:test)
     _ -> raise("usage: check-ash-floor.exs [--update-lock [PACKAGE ...]]")
   end
 
-for flag <- ["ASH_HOOKS_POSTGRES", "ASH_HOOKS_HTTPBUN"], not update_lock? do
-  unless System.get_env(flag) == "1", do: raise("#{flag}=1 is required for real qualification")
+if not update_lock? do
+  unless System.get_env("ASH_HOOKS_POSTGRES") == "1",
+    do: raise("ASH_HOOKS_POSTGRES=1 is required for real qualification")
+
+  if System.get_env("ASH_HOOKS_REAL_RECEIVER_PORT") in [nil, ""],
+    do: raise("ASH_HOOKS_REAL_RECEIVER_PORT is required for real qualification")
 end
 
 for override <- ["MIX_DEPS_PATH", "MIX_BUILD_PATH", "MIX_BUILD_ROOT", "ASH_HOOKS_NO_OPTIONAL"] do

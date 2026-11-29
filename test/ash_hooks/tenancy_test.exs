@@ -685,7 +685,7 @@ defmodule AshHooks.TenancyTest do
   require Ash.Query
 
   alias AshHooks.{Dispatcher, Event, Ingress}
-  alias AshHooks.Test.{Dsl, Repo}
+  alias AshHooks.Test.{Dsl, HttpReceiver, Repo}
 
   @endpoints "tenancy_test_endpoints"
   @subscriptions "tenancy_test_subscriptions"
@@ -884,7 +884,7 @@ defmodule AshHooks.TenancyTest do
 
   # Seed attacker rows first so a query missing its tenant filter sees them.
   # Isolation must hold even when another tenant already owns matching rows.
-  defp two_tenant_fixture!(event_types \\ ["*"]) do
+  defp two_tenant_fixture!(event_types \\ ["*"], response \\ []) do
     attack_endpoint =
       Ash.create!(Endpoint, %{url: "https://attacker.test/hook", secret_ref: "attacker-ref"},
         tenant: "org_b",
@@ -898,7 +898,7 @@ defmodule AshHooks.TenancyTest do
       )
 
     victim_endpoint =
-      Ash.create!(Endpoint, %{url: "https://victim.test/hook", secret_ref: "victim-ref"},
+      Ash.create!(Endpoint, %{url: HttpReceiver.url(response), secret_ref: "victim-ref"},
         tenant: "org_a",
         authorize?: false
       )
@@ -1161,7 +1161,8 @@ defmodule AshHooks.TenancyTest do
   end
 
   test "an in-tenant 410 disables the endpoint under the row's tenant and dead-letters as gone_410" do
-    {_attack_endpoint, _attack_sub, victim_endpoint, _victim_sub} = two_tenant_fixture!()
+    {_attack_endpoint, _attack_sub, victim_endpoint, _victim_sub} =
+      two_tenant_fixture!(["*"], status: 410)
 
     Ash.create!(
       AshHooks.TenancyTest.Delivery,
@@ -1177,12 +1178,6 @@ defmodule AshHooks.TenancyTest do
       authorize?: false
     )
 
-    four_oh_four =
-      delivery_config()
-      |> Keyword.put(:http, fn _m, _u, _h, _b, _o ->
-        {:ok, %{status: 410, headers: [], body: ""}}
-      end)
-
     assert :ok =
              AshHooks.Delivery.run(
                %{
@@ -1190,7 +1185,7 @@ defmodule AshHooks.TenancyTest do
                  "event_uuid" => "evt-410-ours",
                  "tenant" => "org_a"
                },
-               four_oh_four
+               delivery_config()
              )
 
     # the disable LANDED (in-tenant, matched) and the row dead-lettered
@@ -1204,10 +1199,17 @@ defmodule AshHooks.TenancyTest do
 
     assert dead.status == :dead_letter
     assert dead.last_error == "gone_410"
+    assert_received {:http_received, %{method: "POST", body: @payload}}
   end
 
   test "a 410 whose endpoint is authoritatively gone completes the pending obligation" do
-    {_attack_endpoint, _attack_sub, victim_endpoint, _victim_sub} = two_tenant_fixture!()
+    delete_before_reply = fn ->
+      # The receiver has the request and the disable has yet to run.
+      Repo.query!("DELETE FROM #{@endpoints} WHERE org_id = ?", ["org_a"])
+    end
+
+    {_attack_endpoint, _attack_sub, victim_endpoint, _victim_sub} =
+      two_tenant_fixture!(["*"], status: 410, before_reply: delete_before_reply)
 
     assert [[1]] =
              Repo.query!("SELECT COUNT(*) FROM #{@endpoints} WHERE id = ? AND org_id = ?", [
@@ -1229,15 +1231,6 @@ defmodule AshHooks.TenancyTest do
       authorize?: false
     )
 
-    vanishing =
-      delivery_config()
-      |> Keyword.put(:http, fn _m, _u, _h, _b, _o ->
-        # the endpoint was fetched (attempt) but not yet disabled (record)
-        # — deleting it here makes the disable a ZERO-match "success"
-        Repo.query!("DELETE FROM #{@endpoints} WHERE id = ?", [victim_endpoint.id])
-        {:ok, %{status: 410, headers: [], body: ""}}
-      end)
-
     assert :ok =
              AshHooks.Delivery.run(
                %{
@@ -1245,7 +1238,7 @@ defmodule AshHooks.TenancyTest do
                  "event_uuid" => "evt-410-vanish",
                  "tenant" => "org_a"
                },
-               vanishing
+               delivery_config()
              )
 
     assert [[0]] =
@@ -1262,6 +1255,7 @@ defmodule AshHooks.TenancyTest do
     assert row.status == :dead_letter
     assert row.last_error == "gone_410_endpoint_gone"
     assert row.attempts == 1
+    assert_received {:http_received, %{method: "POST", body: @payload}}
   end
 
   # ────────────────────────── proof 4: sweeps ──────────────────────────
@@ -1537,6 +1531,7 @@ defmodule AshHooks.TenancyTest do
       |> Ash.read_one!(authorize?: false, tenant: "org_a")
 
     assert sent.status == :succeeded
+    assert_received {:http_received, %{method: "POST", body: @payload}}
   end
 
   test "pre-tenancy job args (no tenant key) fail closed against multitenant resources" do
@@ -1861,6 +1856,7 @@ defmodule AshHooks.TenancyTest do
              )
 
     assert_received {:resolver, "org_a"}
+    assert_received {:http_received, %{method: "POST", body: @payload}}
   end
 
   test "a resolver whose arity contradicts the declared contract classifies as a retryable secret_resolution failure" do
@@ -2172,11 +2168,8 @@ defmodule AshHooks.TenancyTest do
       base_backoff_seconds: 1,
       max_backoff_seconds: 2,
       retry_after_cap_seconds: 2,
-      # deterministic test sends: literal-only check + a 200 adapter
-      ssrf_check: fn _url -> true end,
-      http: fn _method, _url, _headers, _body, _opts ->
-        {:ok, %{status: 200, headers: [], body: ""}}
-      end
+      ssrf_check: &AshHooks.Ssrf.registration_safe?/1,
+      http_opts: [validate_destination: false]
     ]
   end
 end

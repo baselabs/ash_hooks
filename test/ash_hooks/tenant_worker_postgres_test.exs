@@ -2,7 +2,7 @@ if Code.ensure_loaded?(Oban) do
   defmodule AshHooks.TenantWorkerPostgresTest do
     @moduledoc """
     Opt-in qualification of the generated worker on a real PostgreSQL ledger,
-    Oban.Basic, and Httpbun's public HTTPS POST endpoint.
+    Oban.Basic, and a loopback HTTPS receiver with a test CA.
     The persisted trigger is consumed in a fresh BEAM using the same checkout.
     """
 
@@ -85,14 +85,21 @@ if Code.ensure_loaded?(Oban) do
     defmodule Runtime do
       @moduledoc false
       alias AshHooks.TenantWorkerPostgresTest.Worker
-      alias AshHooks.TestPostgres.Repo
+      alias AshHooks.Test.HttpReceiver
+      alias AshHooks.TestPostgres.{Repo, RuntimeRole}
 
       def secret(reference, tenant) do
         Application.fetch_env!(:ash_hooks, :tenant_worker_qualification_secrets)
         |> Map.fetch({reference, tenant})
       end
 
-      def http_opts, do: [timeout: 10_000, max_body_bytes: 1_024]
+      def http_opts, do: [timeout: 10_000, max_body_bytes: 1_024] ++ HttpReceiver.tls_opts()
+
+      def destination_policy(url, _context) do
+        if url == Application.fetch_env!(:ash_hooks, :tenant_worker_qualification_url),
+          do: :allow,
+          else: :deny
+      end
 
       def oban_options do
         [
@@ -106,8 +113,9 @@ if Code.ensure_loaded?(Oban) do
         ]
       end
 
-      def consume(repo_config, secrets, foreign_args) do
+      def consume(repo_config, secrets, foreign_args, receiver_url) do
         Application.put_env(:ash_hooks, Repo, repo_config)
+        Application.put_env(:ash_hooks, :tenant_worker_qualification_url, receiver_url)
         Application.put_env(:ash_hooks, :tenant_worker_qualification_secrets, secrets)
         {:ok, _} = Application.ensure_all_started(:ash_hooks)
         {:ok, _} = Application.ensure_all_started(:ash_postgres)
@@ -132,6 +140,7 @@ if Code.ensure_loaded?(Oban) do
             )
 
           %{
+            role: RuntimeRole.identity(Repo),
             foreign_result: foreign_result,
             foreign_rows: foreign_rows,
             drained: drained,
@@ -156,6 +165,7 @@ if Code.ensure_loaded?(Oban) do
         secret_resolver: {Runtime, :secret},
         tenant_aware_secrets: true,
         http_opts: {Runtime, :http_opts, []},
+        destination_policy: {Runtime, :destination_policy},
         oban: AshHooks.TenantWorkerPostgresTest.Oban,
         queue: :tenant_worker_qualification
     end
@@ -168,10 +178,10 @@ if Code.ensure_loaded?(Oban) do
 
     use ExUnit.Case, async: false
     alias AshHooks.{Event, PrimaryKey}
-    alias AshHooks.TestPostgres.Repo
+    alias AshHooks.Test.HttpReceiver
+    alias AshHooks.TestPostgres.{Repo, RuntimeRole}
 
     @moduletag :postgres
-    @moduletag :httpbun
     @moduletag timeout: 120_000
 
     setup_all do
@@ -229,11 +239,13 @@ if Code.ensure_loaded?(Oban) do
           payload: Jason.encode!(%{at: DateTime.utc_now(), run: Ash.UUID.generate()})
         )
 
+      receiver_url = HttpReceiver.https_url()
+
       # The attacker is seeded first. A foreign job cannot resolve the victim
       # ledger, even though both tenants carry the same event UUID.
-      attacker_endpoint = endpoint!("AtTaCkEr", "attacker-key")
+      attacker_endpoint = endpoint!("AtTaCkEr", "attacker-key", receiver_url)
       attacker = delivery!(attacker_endpoint, event, "AtTaCkEr")
-      victim_endpoint = endpoint!("ViCtIm", "victim-key")
+      victim_endpoint = endpoint!("ViCtIm", "victim-key", receiver_url)
       victim = delivery!(victim_endpoint, event, "ViCtIm")
       assert attacker.org_id == "ATTACKER"
       assert victim.org_id == "VICTIM"
@@ -260,36 +272,14 @@ if Code.ensure_loaded?(Oban) do
       assert args["endpoint_id"] == victim_endpoint.id
       foreign_args = Map.put(args, "tenant", "attacker")
 
-      {:ok, peer, _node} =
-        :peer.start_link(%{
-          connection: :standard_io,
-          args: [~c"+S", ~c"2", ~c"-pa" | :code.get_path()],
-          wait_boot: 30_000
-        })
+      secrets = %{
+        {"attacker-key", "attacker"} => AshHooks.Signing.generate_secret(),
+        {"victim-key", "victim"} => AshHooks.Signing.generate_secret()
+      }
 
-      result =
-        try do
-          :ok =
-            :peer.call(peer, Application, :put_env, [
-              :ash,
-              :default_string_length_count,
-              :codepoints
-            ])
-
-          {:ok, _} = :peer.call(peer, Application, :ensure_all_started, [:ex_unit])
-          :ok = :peer.call(peer, ExUnit, :start, [[autorun: false]])
-          :peer.call(peer, Mix, :start, [])
-          :peer.call(peer, Code, :compile_file, [__ENV__.file], 30_000)
-
-          secrets = %{
-            {"attacker-key", "attacker"} => AshHooks.Signing.generate_secret(),
-            {"victim-key", "victim"} => AshHooks.Signing.generate_secret()
-          }
-
-          :peer.call(peer, Runtime, :consume, [Repo.config(), secrets, foreign_args], 60_000)
-        after
-          :peer.stop(peer)
-        end
+      result = consume_in_peer(secrets, foreign_args, receiver_url)
+      assert [login, true, false, false] = RuntimeRole.identity(Repo)
+      assert result.role == [login, true, false, false]
 
       refute result.os_pid == System.pid()
       assert result.ash == to_string(Application.spec(:ash, :vsn))
@@ -307,23 +297,62 @@ if Code.ensure_loaded?(Oban) do
       assert delivered.status == :succeeded
       assert delivered.response_status == 200
       assert delivered.attempts == 1
+
+      assert_received {:http_received,
+                       %{method: "POST", path: "/hook", body: body, headers: headers}}
+
+      refute_received {:http_received, _}
+      assert body == event.payload
+
+      assert {:ok, %{id: id}} =
+               AshHooks.Signing.verify(body, headers, secrets[{"victim-key", "victim"}])
+
+      assert id == event.id
+
       assert Ash.get!(Delivery, attacker.id, tenant: "attacker", authorize?: false).attempts == 0
 
       IO.puts(
         "TENANT WORKER OK: Ash #{result.ash}; parent #{System.pid()}; peer #{result.os_pid}; " <>
-          "Basic job completed; tenant victim -> VICTIM; attacker-first foreign args made zero attempts; " <>
-          "alias MFA HTTP options resolved; default Bounded POST https://httpbun.com/post reached 200; #{result.ash_info_path}" <>
-          " (the hosted service now rejects 1xx on /status — interim-103 consumption is qualified" <>
-          " against a local scripted listener in bounded_http_test)"
+          "restricted login; Basic job completed; foreign args made zero attempts; " <>
+          "default Bounded HTTPS POST reached the local receiver; #{result.ash_info_path}"
       )
     end
 
-    # /post, not the former /status/103: the hosted httpbun build now
-    # answers 400 "invalid status code ... must be between 200 and 599"
-    # for 1xx codes — the interim-response dance stays qualified against
-    # the local scripted server (bounded_http_test's 103 tests)
-    defp endpoint!(tenant, reference) do
-      Ash.create!(Endpoint, %{url: "https://httpbun.com/post", secret_ref: reference},
+    defp consume_in_peer(secrets, foreign_args, receiver_url) do
+      {:ok, peer, _node} =
+        :peer.start_link(%{
+          connection: :standard_io,
+          args: [~c"+S", ~c"2", ~c"-pa" | :code.get_path()],
+          wait_boot: 30_000
+        })
+
+      try do
+        :ok =
+          :peer.call(peer, Application, :put_env, [
+            :ash,
+            :default_string_length_count,
+            :codepoints
+          ])
+
+        {:ok, _} = :peer.call(peer, Application, :ensure_all_started, [:ex_unit])
+        :ok = :peer.call(peer, ExUnit, :start, [[autorun: false]])
+        :peer.call(peer, Mix, :start, [])
+        :peer.call(peer, Code, :compile_file, [__ENV__.file], 30_000)
+
+        :peer.call(
+          peer,
+          Runtime,
+          :consume,
+          [Repo.config(), secrets, foreign_args, receiver_url],
+          60_000
+        )
+      after
+        :peer.stop(peer)
+      end
+    end
+
+    defp endpoint!(tenant, reference, url) do
+      Ash.create!(Endpoint, %{url: url, secret_ref: reference},
         tenant: tenant,
         authorize?: false
       )

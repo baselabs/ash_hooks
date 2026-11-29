@@ -87,7 +87,8 @@ defmodule AshHooks.Test.RowSecurityCases do
   alias Spark.Dsl.Transformer
 
   def setup_postgres(namespace, repo, read_repo, shape \\ :string) do
-    owner = AshHooks.TestPostgres.Repo
+    # This fixture owns the tables and creates the two restricted logins.
+    owner = AshHooks.TestPostgres.AdminRepo
     suffix = Integer.to_string(System.unique_integer([:positive]))
     role = "row_security_" <> suffix
     engine_role = "row_security_engine_" <> suffix

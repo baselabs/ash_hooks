@@ -115,11 +115,11 @@ defmodule AshHooks.SsrfTest do
 
     @tag :ssrf_dns
     test "a public DNS name accepts a trailing dot and returns every system resolver address" do
-      for host <- ["example.com", "EXAMPLE.COM."] do
+      for host <- ["public-receiver.test", "PUBLIC-RECEIVER.TEST."] do
         expected =
           for family <- [:inet, :inet6],
               {:ok, {:hostent, _, _, _, _, addresses}} <- [
-                :inet.gethostbyname(String.to_charlist(host), family)
+                :inet.gethostbyname(~c"public-receiver.test", family)
               ],
               ip <- addresses,
               do: ip
@@ -163,8 +163,8 @@ defmodule AshHooks.SsrfTest do
 
   describe "scheme" do
     test "accepts http and https" do
-      assert Ssrf.safe_url?("http://example.com/hook")
-      assert Ssrf.safe_url?("https://example.com/hook")
+      assert Ssrf.safe_url?("http://public-receiver.test/hook")
+      assert Ssrf.safe_url?("https://public-receiver.test/hook")
     end
 
     test "rejects every other scheme" do
@@ -256,7 +256,7 @@ defmodule AshHooks.SsrfTest do
   describe "DNS resolution (every answer must be public)" do
     @tag :ssrf_dns
     test "a public hostname resolves and is accepted" do
-      assert Ssrf.safe_url?("https://example.com/hook")
+      assert Ssrf.safe_url?("https://public-receiver.test/hook")
     end
 
     @tag :ssrf_dns

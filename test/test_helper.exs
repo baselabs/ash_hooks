@@ -30,24 +30,23 @@ Application.put_env(:ash_hooks, AshHooks.Test.Repo,
 # at by the env below). Without the flag the suite is
 # excluded and ordinary dev/test runs need no Postgres at all.
 postgres? = System.get_env("ASH_HOOKS_POSTGRES") == "1"
-httpbun? = System.get_env("ASH_HOOKS_HTTPBUN") == "1"
 confidentiality? = System.get_env("PUBLIC_DOCS_DENYLIST") not in [nil, ""]
 
 # The real webhook receiver (CI's postgres job runs it as a service and sets
 # ASH_HOOKS_REAL_RECEIVER_PORT): :real_receiver tests run only where one is.
 real_receiver? = System.get_env("ASH_HOOKS_REAL_RECEIVER_PORT") not in [nil, ""]
 
-if postgres? do
-  Application.put_env(:ash_hooks, AshHooks.TestPostgres.Repo,
-    hostname: System.get_env("ASH_HOOKS_TEST_PG_HOST", "localhost"),
-    port: String.to_integer(System.get_env("ASH_HOOKS_TEST_PG_PORT", "5432")),
-    username: System.get_env("ASH_HOOKS_TEST_PG_USER", "postgres"),
-    password: System.get_env("ASH_HOOKS_TEST_PG_PASSWORD", "postgres"),
-    database: System.get_env("ASH_HOOKS_TEST_PG_DATABASE", "ash_hooks_test"),
-    pool_size: 5
-  )
+stop_postgres = if postgres?, do: AshHooks.TestPostgres.RuntimeRole.start!()
 
-  {:ok, _} = AshHooks.TestPostgres.Repo.start_link()
+# Use the local hosts database for all OTP lookups. The SSRF suite exercises a
+# public-address answer from this fixture without querying external DNS.
+lookup = :inet_db.res_option(:lookup)
+:ok = :inet_db.set_lookup([:file])
+public_ipv4 = {93, 184, 216, 34}
+public_ipv6 = {0x2606, 0x2800, 0x220, 1, 0x248, 0x1893, 0x25C8, 0x1946}
+
+for ip <- [public_ipv4, public_ipv6] do
+  :ok = :inet_db.add_host(ip, [~c"public-receiver.test", ~c"public-receiver.test."])
 end
 
 {:ok, documentation_runs} = AshHooks.Test.DocumentationRuns.start_link([])
@@ -56,11 +55,13 @@ ExUnit.start(
   formatters: [ExUnit.CLIFormatter, AshHooks.Test.DocumentationFormatter],
   exclude:
     if(postgres?, do: [], else: [:postgres]) ++
-      if(httpbun?, do: [], else: [:httpbun]) ++
       if(confidentiality?, do: [], else: [:confidentiality]) ++
       if(real_receiver?, do: [], else: [:real_receiver]),
   after_suite: [
     fn _stats ->
+      if stop_postgres, do: stop_postgres.()
+      for ip <- [public_ipv4, public_ipv6], do: :inet_db.del_host(ip)
+      :ok = :inet_db.set_lookup(lookup)
       if repo_pid = Process.whereis(AshHooks.Test.Repo), do: Supervisor.stop(repo_pid)
       for suffix <- ["", "-shm", "-wal"], do: File.rm(db_path <> suffix)
     end
