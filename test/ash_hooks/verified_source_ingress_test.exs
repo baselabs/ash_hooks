@@ -1176,6 +1176,7 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
       unquote(member_store_cases())
       unquote(member_projection_cases())
       unquote(member_plug_cases())
+      unquote(member_worker_cases())
       unquote(member_helpers())
       unquote(member_request_helpers())
       unquote(member_plug_helpers())
@@ -1893,6 +1894,32 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
         Ingress.ingest_batch(ctx.ledger, :nested_member, signed, %{
           route_binding: route(:nested_member, nil, nil)
         })
+      end
+    end
+  end
+
+  defp member_worker_cases do
+    quote do
+      alias AshHooks.Inbound.MemberDelivery, as: MemberWorker
+
+      describe "verified member worker" do
+        test "a member worker stops when its caller exits", ctx do
+          test_pid = self()
+          deadline = System.monotonic_time(:millisecond) + 5_000
+
+          caller =
+            spawn(fn ->
+              MemberWorker.run([ctx.ledger], deadline, fn _progress ->
+                send(test_pid, {:member_worker, self()})
+                Process.sleep(:infinity)
+              end)
+            end)
+
+          assert_receive {:member_worker, worker}
+          worker_ref = Process.monitor(worker)
+          Process.exit(caller, :kill)
+          assert_receive {:DOWN, ^worker_ref, :process, ^worker, :killed}
+        end
       end
     end
   end
