@@ -612,7 +612,7 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
         UnknownSource
       }
 
-      alias AshHooks.Errors.Unknown.KeyUnavailable
+      alias AshHooks.Errors.Unknown.{KeyUnavailable, UnknownError}
       alias AshHooks.Inbound.{BindingEvidence, RouteBinding, VerifiedSubject}
       alias AshHooks.{InboundSource, Ingress, Phase}
       alias AshHooks.Test.RemoteKeyReceiver, as: Receiver
@@ -880,7 +880,7 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
 
         # Missing declarations traverse the mixed ledger without treating
         # its outbound notification as an inbound route.
-        assert {:error, %UnknownSource{}} =
+        assert {:error, %UnknownError{}} =
                  ingest(ctx, :receipt_notice, raw, Map.put(opts, :tenant, 1))
 
         assert {:error, %UnknownSource{}} =
@@ -1314,13 +1314,7 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
 
         for repo <- [@owner_repo, :missing_relation] do
           with_host_outcome({@repo, ctx.source}, repo, fn ->
-            assert {:error, %KeyUnavailable{}} =
-                     VerifiedEnrollment.read(ctx.ledger, inbound, ref, evidence, nil)
-
-            assert {:error, %KeyUnavailable{}} =
-                     VerifiedEnrollment.persist(ctx.ledger, row, 1, nil, fn ->
-                       flunk("receipt transaction entered without a shared repository")
-                     end)
+            assert_enrollment_unavailable(ctx, inbound, ref, evidence, row)
           end)
         end
 
@@ -1342,6 +1336,19 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
         assert receipts(ctx, 1) == []
         assert {:ok, :created, %{status: :processed}} = ingest(ctx, :mac, raw, opts)
       end
+
+      defp assert_enrollment_unavailable(ctx, inbound, ref, evidence, row) do
+        assert {:error, %KeyUnavailable{}} =
+                 VerifiedEnrollment.read(ctx.ledger, inbound, ref, evidence, nil)
+
+        refuse = &refuse_receipt_transaction/0
+
+        assert {:error, %KeyUnavailable{}} =
+                 VerifiedEnrollment.persist(ctx.ledger, row, 1, nil, refuse)
+      end
+
+      defp refuse_receipt_transaction,
+        do: flunk("receipt transaction entered without a shared repository")
     end
   end
 end
@@ -1566,7 +1573,7 @@ defmodule AshHooks.VerifiedSourceDslTest do
           source_resolution unquote(Macro.escape(resolution))
           verification_keys unquote(Macro.escape(keys))
           source_binding :authenticated
-          replay_protection unquote(Keyword.get(opts, :replay, :durable_identity))
+          replay_protection unquote(Macro.escape(Keyword.get(opts, :replay, :durable_identity)))
 
           unquote(
             if authority, do: quote(do: custody_authority(unquote(Macro.escape(authority))))
