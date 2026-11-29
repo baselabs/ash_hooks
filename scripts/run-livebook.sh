@@ -12,8 +12,8 @@
 #       Resolves the notebook's unmodified Mix.install against a throwaway
 #       local Hex registry that serves the candidate archive and the exact
 #       cached Hex tarballs from the committed development lock, signed with
-#       a throwaway key. Run mix deps.get --check-locked before qualification
-#       to populate the cache.
+#       a throwaway key. The script fills that cache itself from the lock
+#       through a throwaway deps path.
 #       Hex verifies each tarball's checksum against that registry, as it does
 #       for a published release. Everything is removed on exit.
 set -euo pipefail
@@ -50,7 +50,12 @@ if [ "$#" -gt 1 ]; then
   [ "$#" -eq 3 ] && [ "$2" = "--archive" ] || { echo "invalid notebook arguments" >&2; exit 1; }
   archive="$(cd "$(dirname "$3")" && pwd)/$(basename "$3")"
   registry="$work/registry"
-  mkdir -p "$work/candidate" "$work/probe" "$registry/tarballs"
+  mkdir -p "$work/candidate" "$work/probe" "$registry/tarballs" "$work/locked-deps"
+
+  # Fill the Hex package cache from the committed lock into a throwaway deps
+  # path, so the offline steps below never depend on whether this checkout's
+  # deps directory was restored from a cache. The path is removed on exit.
+  (cd "$root" && MIX_DEPS_PATH="$work/locked-deps" mix deps.get --check-locked >/dev/null)
 
   # The candidate's name and version, and its unpacked contents for the probe.
   read -r name version < <(python3 - "$archive" "$work/candidate" <<'PY'
