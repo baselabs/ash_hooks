@@ -1430,12 +1430,14 @@ defmodule AshHooks.VerifiedSourceDslTest do
       assert_refusal(ledger, @base, declaration(source, options), message)
     end
 
-    assert_refusal(
-      ledger,
-      %{@base | repo: RegistryOtherRepo},
-      declaration(source, []),
-      "require the same transactional repository"
-    )
+    for options <- [%{@base | repo: RegistryOtherRepo}, Map.put(@base, :tenant?, false)] do
+      assert_refusal(
+        ledger,
+        options,
+        declaration(source, []),
+        "require the same transactional repository"
+      )
+    end
   end
 
   test "legacy and generated method-only coverage cannot route by an unsigned body" do

@@ -551,7 +551,7 @@ defmodule AshHooks.Ingress do
   end
 
   defp persist_verified(resource, %{verified_record: %_{}} = env),
-    do: ingest_delivery!(resource, env, env.tenant)
+    do: replay_storage(fn -> ingest_delivery!(resource, env, env.tenant) end)
 
   defp persist_verified(resource, env), do: ingest_delivery(resource, env)
 
