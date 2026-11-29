@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+<a id="upgrade-3-11"></a>
+
+## 3.10.0 → 3.11.0
+
 ### Per-connection signing keys
 
 Before upgrading, remove `secret` from inbound declarations whose provider
