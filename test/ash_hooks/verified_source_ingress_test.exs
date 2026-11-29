@@ -1413,6 +1413,11 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
           :ok
         end
 
+        test "a route-custody member provider exposes no shared signing secret" do
+          assert {:error, :no_webhook_secret} =
+                   AshHooks.Provider.webhook_signing_secret(Members, nil, nil)
+        end
+
         test "checks independent v3 vectors for the exact method, URI, body and timestamp" do
           body =
             ~s([{"appId":71,"portalId":10,"subscriptionId":2,"eventId":9,"objectId":20,"occurredAt":1700000000000,"subscriptionType":"contact.propertyChange","attemptNumber":0}])
