@@ -289,7 +289,19 @@ defmodule AshHooks.Test.VerifiedSourceResources do
         end
 
         actions do
-          defaults [:destroy, create: :*]
+          defaults [
+            :destroy,
+            create: [
+              :authority,
+              :subject,
+              :topic,
+              :enrollment,
+              :revision,
+              :provider_alias,
+              :tenant_id
+            ]
+          ]
+
           read :lookup do
             primary? true
           end
