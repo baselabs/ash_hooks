@@ -130,11 +130,11 @@ for health and incident investigation.
 
 ## Scope history and health to a reader
 
-On the host's delivery and attempt resources, enable `Ash.Policy.Authorizer`
-and declare a read policy. For example, if both resources have a host-managed
+Enable `Ash.Policy.Authorizer` and declare a read policy on each history resource
+whose rows readers can access. For example, if the resource has a host-managed
 `owner_id`, this policy admits rows owned by the current reader.
 
-<!-- not-run: This fragment requires host delivery and attempt resources with an owner_id attribute. -->
+<!-- not-run: This fragment requires a host history resource with an owner_id attribute. -->
 ```elixir
 policies do
   policy action_type(:read) do
@@ -143,7 +143,8 @@ policies do
 end
 ```
 
-Pass `actor: current_user` to `AshHooks.Delivery.list/2`,
+Pass `actor: current_user` to `AshHooks.Ingress.list/2`,
+`AshHooks.OutboundEvent.list/2`, `AshHooks.Delivery.list/2`,
 `AshHooks.OutboundAttempt.list/2`, or `AshHooks.EndpointHealth.stats/2`. On
 multitenant resources, also pass `tenant:`. The primary read action is the
 default. To select another read action, pass `action: :your_read_action`.

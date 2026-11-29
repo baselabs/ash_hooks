@@ -340,6 +340,8 @@ defmodule AshHooks.Test.RowSecurityCases do
       ctx.event_log,
       [AshHooks.OutboundEvent],
       quote do
+        unquote(history_reader(quote(do: event_type == "selected-history")))
+
         outbound_event do
           replay_context :on
         end
@@ -351,6 +353,8 @@ defmodule AshHooks.Test.RowSecurityCases do
       ctx.inbound,
       [AshHooks, AshHooks.InboundDelivery],
       quote do
+        unquote(history_reader(quote(do: external_event_type == "selected-history")))
+
         inbound_delivery do
           ingress_tracking(:on)
         end
@@ -486,15 +490,15 @@ defmodule AshHooks.Test.RowSecurityCases do
     end
   end
 
-  defp history_reader do
+  defp history_reader(predicate \\ quote(do: test == true)) do
     quote do
       attributes do
         attribute(:reader_id, :string)
       end
 
       actions do
-        read :test_history do
-          filter(expr(test == true))
+        read :filtered_history do
+          filter(expr(unquote(predicate)))
 
           pagination do
             offset?(true)
@@ -540,7 +544,10 @@ defmodule AshHooks.Test.RowSecurityCases do
     timestamps =
       if AshHooks.KeyRegistry in extensions, do: quote(do: nil), else: quote(do: timestamps())
 
-    authorizers = if module in [ctx.delivery, ctx.attempt], do: [Ash.Policy.Authorizer], else: []
+    authorizers =
+      if module in [ctx.delivery, ctx.attempt, ctx.event_log, ctx.inbound],
+        do: [Ash.Policy.Authorizer],
+        else: []
 
     defaults =
       if module == ctx.subscription,
@@ -964,27 +971,31 @@ defmodule AshHooks.Test.RowSecurityCases do
 
   def policy_scoped_history(ctx) do
     {opts, newest, oldest} = seed_policy_history(ctx)
+    list_opts = Keyword.take(opts, [:tenant, :actor])
 
-    assert_reader_pages(&Delivery.list(ctx.delivery, &1), :inserted_at, opts, newest, oldest)
-
-    assert_reader_pages(
-      &OutboundAttempt.list(ctx.attempt, &1),
-      :attempted_at,
-      opts,
-      newest,
-      oldest
-    )
+    for {api, resource, fields} <- history_lists(ctx) do
+      assert_reader_pages(&api.list(resource, &1), fields, list_opts, newest, oldest)
+    end
 
     assert {:ok, %{attempts: 2, succeeded: 2, failed: 0, latency_p99_ms: 40}} =
              EndpointHealth.stats(ctx.attempt, opts)
 
     assert {:ok, %{attempts: 1, succeeded: 1, failed: 0, latency_p99_ms: 10}} =
-             EndpointHealth.stats(ctx.attempt, Keyword.put(opts, :action, :test_history))
+             EndpointHealth.stats(ctx.attempt, Keyword.put(opts, :action, :filtered_history))
   end
 
-  defp assert_reader_pages(list, time_field, opts, newest, oldest) do
+  defp history_lists(ctx) do
+    [
+      {Delivery, ctx.delivery, {:inserted_at, :event_uuid}},
+      {Ingress, ctx.inbound, {:inserted_at, :external_event_id}},
+      {OutboundAttempt, ctx.attempt, {:attempted_at, :event_uuid}},
+      {OutboundEvent, ctx.event_log, {:inserted_at, :event_uuid}}
+    ]
+  end
+
+  defp assert_reader_pages(list, {time_field, event_field}, opts, newest, oldest) do
     assert {:ok, %{records: [first], next_cursor: first_cursor}} = list.(opts ++ [limit: 1])
-    assert first.event_uuid == newest
+    assert Map.fetch!(first, event_field) == newest
     assert first.tenant_id == opts[:tenant]
 
     assert Keyset.decode_cursor(first_cursor) ==
@@ -993,7 +1004,7 @@ defmodule AshHooks.Test.RowSecurityCases do
     assert {:ok, %{records: [last], next_cursor: last_cursor}} =
              list.(opts ++ [limit: 1, after: first_cursor])
 
-    assert last.event_uuid == oldest
+    assert Map.fetch!(last, event_field) == oldest
     assert {:ok, %{records: [], next_cursor: nil}} = list.(opts ++ [limit: 1, after: last_cursor])
 
     first_id = first.id
@@ -1003,28 +1014,26 @@ defmodule AshHooks.Test.RowSecurityCases do
              list.(opts ++ [limit: 3])
 
     assert {:ok, %{records: [%{id: ^last_id}], next_cursor: nil}} =
-             list.(opts ++ [action: :test_history])
+             list.(opts ++ [action: :filtered_history])
   end
 
   def policy_history_options(ctx) do
     {opts, _, _} = seed_policy_history(ctx)
+    list_opts = Keyword.take(opts, [:tenant, :actor])
     system_opts = Keyword.delete(opts, :actor)
 
-    assert_history_options(&Delivery.list(ctx.delivery, &1), opts)
-    assert_history_options(&OutboundAttempt.list(ctx.attempt, &1), opts)
-    assert_history_options(&EndpointHealth.stats(ctx.attempt, &1), opts)
+    for {api, resource, _fields} <- history_lists(ctx) do
+      assert_history_options(&api.list(resource, &1), list_opts)
+      assert {:ok, %{records: [_, _, _, _, _]}} = api.list(resource, tenant: opts[:tenant])
 
-    assert {:ok, %{records: [_, _, _, _, _]}} = Delivery.list(ctx.delivery, system_opts)
-    assert {:ok, %{records: [_, _, _, _, _]}} = OutboundAttempt.list(ctx.attempt, system_opts)
+      assert {:ok, %{records: [_, _, _, _, _]}} =
+               api.list(resource, list_opts ++ [authorize?: false])
+    end
+
+    assert_history_options(&EndpointHealth.stats(ctx.attempt, &1), opts)
 
     assert {:ok, %{attempts: 5, succeeded: 2, failed: 3, latency_p99_ms: 50}} =
              EndpointHealth.stats(ctx.attempt, system_opts)
-
-    assert {:ok, %{records: [_, _, _, _, _]}} =
-             Delivery.list(ctx.delivery, opts ++ [authorize?: false])
-
-    assert {:ok, %{records: [_, _, _, _, _]}} =
-             OutboundAttempt.list(ctx.attempt, opts ++ [authorize?: false])
 
     assert {:ok, %{attempts: 5}} = EndpointHealth.stats(ctx.attempt, opts ++ [authorize?: false])
   end
@@ -1039,15 +1048,19 @@ defmodule AshHooks.Test.RowSecurityCases do
   end
 
   def policy_history_validation(ctx) do
-    opts = [tenant: "tenant_a", endpoint_id: Ash.UUID.generate(), actor: %{id: "reader"}]
+    opts = [tenant: "tenant_a", actor: %{id: "reader"}]
 
-    temporarily_unavailable(ctx, ctx.delivery, fn ->
-      assert_invalid_history_options(&Delivery.list(ctx.delivery, &1), opts)
-    end)
+    for {api, resource, _fields} <- history_lists(ctx) do
+      temporarily_unavailable(ctx, resource, fn ->
+        assert_invalid_history_options(&api.list(resource, &1), opts)
+      end)
+    end
 
     temporarily_unavailable(ctx, ctx.attempt, fn ->
-      assert_invalid_history_options(&OutboundAttempt.list(ctx.attempt, &1), opts)
-      assert_invalid_history_options(&EndpointHealth.stats(ctx.attempt, &1), opts)
+      assert_invalid_history_options(
+        &EndpointHealth.stats(ctx.attempt, &1),
+        opts ++ [endpoint_id: Ash.UUID.generate()]
+      )
     end)
   end
 
@@ -1088,12 +1101,19 @@ defmodule AshHooks.Test.RowSecurityCases do
     newest = "visible-newest"
     oldest = "visible-oldest"
 
-    seed_history_row(ctx, endpoint, "tenant_b", newest, "reader", 6)
-    seed_history_row(ctx, endpoint, tenant, "hidden-newest", "other", 5)
-    seed_history_row(ctx, endpoint, tenant, newest, "reader", 4)
-    seed_history_row(ctx, endpoint, tenant, "hidden-between", "other", 3)
-    seed_history_row(ctx, endpoint, tenant, oldest, "reader", 1)
-    seed_history_row(ctx, endpoint, tenant, "hidden-oldest", "other", 0)
+    rows = [
+      {"tenant_b", newest, "reader", 6},
+      {tenant, "hidden-newest", "other", 5},
+      {tenant, newest, "reader", 4},
+      {tenant, "hidden-between", "other", 3},
+      {tenant, oldest, "reader", 1},
+      {tenant, "hidden-oldest", "other", 0}
+    ]
+
+    for {row_tenant, event_uuid, reader_id, second} <- rows do
+      seed_history_row(ctx, endpoint, row_tenant, event_uuid, reader_id, second)
+      seed_event_history(ctx, row_tenant, event_uuid, reader_id, second)
+    end
 
     opts = [
       tenant: tenant,
@@ -1106,7 +1126,7 @@ defmodule AshHooks.Test.RowSecurityCases do
   end
 
   defp seed_history_row(ctx, endpoint, tenant, event_uuid, reader_id, second) do
-    time = DateTime.add(~U[2026-10-01 12:00:00.000000Z], second, :second)
+    time = history_time(second)
     test? = rem(second, 2) == 1
     delivery_input = Map.put(delivery_input(endpoint, event_uuid), :test, test?)
 
@@ -1130,6 +1150,26 @@ defmodule AshHooks.Test.RowSecurityCases do
 
     insert_history_row(ctx.attempt, tenant, :record, attempt, %{reader_id: reader_id})
   end
+
+  defp seed_event_history(ctx, tenant, event_uuid, reader_id, second) do
+    event_type = if rem(second, 2) == 1, do: "selected-history", else: "event"
+    attrs = %{reader_id: reader_id, inserted_at: history_time(second)}
+
+    event = %{event_uuid: event_uuid, event_type: event_type, payload: "{}"}
+    insert_history_row(ctx.event_log, tenant, :record, event, attrs)
+
+    receipt = %{
+      provider: :event,
+      external_event_id: event_uuid,
+      external_event_type: event_type,
+      payload: %{},
+      payload_digest: "fixture-digest"
+    }
+
+    insert_history_row(ctx.inbound, tenant, :ingest, receipt, attrs)
+  end
+
+  defp history_time(second), do: DateTime.add(~U[2026-10-01 12:00:00.000000Z], second, :second)
 
   defp insert_history_row(resource, tenant, action, input, attrs) do
     Phase.run(resource, tenant, fn ->

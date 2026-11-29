@@ -143,6 +143,21 @@ defmodule AshHooks.Ingress do
 
   # ────────────────────────── sync pipeline ──────────────────────────
 
+  @typedoc "Filters, pagination, and Ash read options for inbound delivery history."
+  @type list_options :: [
+          source: atom(),
+          status: [atom()],
+          event_type: String.t(),
+          from: DateTime.t(),
+          to: DateTime.t(),
+          limit: pos_integer(),
+          after: String.t(),
+          tenant: term(),
+          actor: term(),
+          action: atom(),
+          authorize?: boolean()
+        ]
+
   @doc """
   Lists inbound deliveries by filter with keyset pagination (newest
   first), providing the inbound delivery log.
@@ -152,18 +167,26 @@ defmodule AshHooks.Ingress do
   `:event_type`, `:from` / `:to` (`DateTime` bounds on `inserted_at`),
   `:limit` (default 50, max 500), `:after` (the previous page's cursor),
   and `:tenant`. The resource needs `timestamps()` and an `:id`.
+
+  `:actor` is passed to Ash and enables authorization by default when supplied.
+  `:action` names a read action (default: the primary read). An unknown name or
+  a non-read action returns `{:error, :invalid_action}`. `:authorize?` overrides
+  the default (`false` when `:actor` is omitted) and must be a boolean, or the
+  function returns `{:error, :invalid_authorize?}`.
+
   Returns `{:ok, %{records:, next_cursor:}}`.
+  A full page's cursor comes from its last returned row. Rows filtered by
+  policies do not affect the cursor. A policy refusal returns the Ash
+  forbidden error.
   """
-  @spec list(module(), keyword()) ::
+  @spec list(module(), list_options()) ::
           {:ok, %{records: [struct()], next_cursor: binary() | nil}} | {:error, term()}
   def list(resource, opts \\ []) do
-    alias AshHooks.{Keyset, Tenancy}
+    alias AshHooks.Keyset
 
     with {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
          :ok <- require_list_columns(resource) do
-      Keyset.read_page(resource, opts, :inserted_at, &list_filters(&1, opts), tenant,
-        authorize?: false
-      )
+      Keyset.read_page(resource, opts, :inserted_at, &list_filters(&1, opts), tenant, opts)
     end
   end
 

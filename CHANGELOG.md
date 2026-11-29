@@ -8,9 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- Delivery and attempt history lists and endpoint health statistics can use a
-  host's Ash read action and reader policies through `:action`, `:actor`, and
-  `:authorize?`. Pages and statistics reflect the rows the reader can access.
+- Inbound receipt, outbound event, delivery, and attempt history lists and
+  endpoint health statistics can use a host's Ash read action and reader
+  policies through `:action`, `:actor`, and `:authorize?`. Pages and statistics
+  reflect the rows the reader can access.
 
 ## [3.11.0] - 2026-11-29
 
