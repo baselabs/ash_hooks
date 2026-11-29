@@ -96,20 +96,13 @@ defmodule AshHooks.InboundSource.VerifiedEnrollment do
         :verified_topic => evidence.topic
       })
 
-    if Storage.same_repo?(ledger, source) do
-      Phase.run([ledger, source], ref.tenant, fn ->
-        source
-        |> query(ref.tenant, actor)
-        |> Ash.Query.do_filter(filter)
-        |> Ash.read_one(access(ref.tenant, actor))
-      end)
-      |> check_snapshot(ref.revision)
-    else
-      unavailable()
-    end
-  rescue
-    _error in [Ash.Error.Unknown, DBConnection.ConnectionError, Exqlite.Error, Postgrex.Error] ->
-      unavailable()
+    on_source_repo(ledger, source, ref.tenant, fn ->
+      source
+      |> query(ref.tenant, actor)
+      |> Ash.Query.do_filter(filter)
+      |> Ash.read_one(access(ref.tenant, actor))
+    end)
+    |> check_snapshot(ref.revision)
   end
 
   defp check_snapshot({:ok, nil}, _revision), do: {:error, UnknownSource.exception([])}
@@ -120,12 +113,14 @@ defmodule AshHooks.InboundSource.VerifiedEnrollment do
   defp check_snapshot(_result, _revision), do: unavailable()
 
   def persist(ledger, %source{} = row, tenant, actor, operation) do
-    if Storage.same_repo?(ledger, source) do
-      Phase.run([ledger, source], tenant, fn -> guarded(row, tenant, actor, operation) end)
-      |> admission_result()
-    else
-      unavailable()
-    end
+    on_source_repo(ledger, source, tenant, fn -> guarded(row, tenant, actor, operation) end)
+    |> admission_result()
+  end
+
+  defp on_source_repo(ledger, source, tenant, operation) do
+    if Storage.same_repo?(ledger, source),
+      do: Phase.run([ledger, source], tenant, operation),
+      else: unavailable()
   rescue
     _error in [Ash.Error.Unknown, DBConnection.ConnectionError, Exqlite.Error, Postgrex.Error] ->
       unavailable()

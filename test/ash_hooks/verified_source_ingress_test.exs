@@ -3,26 +3,46 @@ defmodule AshHooks.Test.VerifiedRoutingHost do
 
   alias AshHooks.Custody.Key
   alias AshHooks.Inbound.{BindingEvidence, EnrollmentRef, RouteBinding}
-  alias AshHooks.Phase
+  alias AshHooks.{InboundSource, Phase, PrimaryKey}
+
   @kind {:sender_hmac, :sha256}
 
-  def keys(%RouteBinding{authority: authority}, custodian) do
+  def keys(%RouteBinding{} = route, custodian) do
     send(self(), :custody_lookup)
+    outcome(:authority_keys, fn -> {:ok, authority_keys(route, custodian)} end)
+  end
 
-    {:ok,
-     [
-       %Key{
-         custodian: custodian,
-         ref: "current",
-         tenant: "installation:" <> authority,
-         kind: @kind
-       }
-     ]}
+  defp authority_keys(%RouteBinding{declaration: :tenant_mac, tenant: tenant}, custodian) do
+    [key(custodian, "tenant-current", to_string(tenant))]
+  end
+
+  defp authority_keys(%RouteBinding{authority: authority}, custodian) do
+    namespace = "installation:" <> authority
+    current = key(custodian, "current", namespace)
+
+    if Process.get(:include_overlap),
+      do: [current, key(custodian, "overlap", namespace)],
+      else: [current]
+  end
+
+  defp key(custodian, ref, namespace),
+    do: %Key{custodian: custodian, ref: ref, tenant: namespace, kind: @kind}
+
+  def outcome(slot, operation) do
+    case Process.get(slot) do
+      nil -> operation.()
+      :raise -> raise "host callback failed"
+      :throw -> throw(:host_callback_failed)
+      result -> result
+    end
   end
 
   def resolve(subject, route, index) do
     report({:lookup, subject.id, route.topic})
+    outcome(:source_lookup, fn -> lookup(subject, route, index) end)
+  end
 
+  defp lookup(subject, route, index) do
     query =
       index
       |> Ash.Query.for_read(:lookup, %{})
@@ -50,17 +70,43 @@ defmodule AshHooks.Test.VerifiedRoutingHost do
 
   def plug_route(_conn, route), do: {:ok, Map.put(route, :signature_header, "x-signature")}
 
-  def accept_binding(%BindingEvidence{destination: %RouteBinding{}}, _destination), do: :ok
+  def accept_binding(%BindingEvidence{destination: %RouteBinding{}}, _destination) do
+    outcome(:binding_assertion, fn -> :ok end)
+  end
 
-  def apply_mutation(_event, _time, %{outcome: :ok}, {owner, source}) when owner == self() do
-    if action = Process.get(:enrollment_change) do
-      Phase.run(source.__struct__, source.tenant_id, fn _ ->
-        Ash.update!(source, %{}, action: action, tenant: source.tenant_id)
-      end)
-    end
+  def apply_mutation(_event, _time, %{outcome: :ok}, {owner, source, action})
+      when owner == self() do
+    send(owner, {:enrollment_mutated, mutate_enrollment(source, action)})
   end
 
   def apply_mutation(_event, _time, _metadata, _config), do: :ok
+
+  defp mutate_enrollment(source, :pause),
+    do: InboundSource.pause(source, tenant: source.tenant_id)
+
+  defp mutate_enrollment(source, :renew_verified_enrollment) do
+    tenant = source.tenant_id
+
+    query =
+      source.__struct__
+      |> Phase.query()
+      |> Ash.Query.for_read(:read_inbound_source, %{}, tenant: tenant)
+      |> Ash.Query.do_filter(PrimaryKey.filter(source))
+
+    Phase.bulk(query, tenant, fn scoped ->
+      Ash.bulk_update(scoped, :renew_verified_enrollment, %{},
+        authorize?: false,
+        tenant: tenant,
+        strategy: [:atomic],
+        return_records?: true,
+        return_errors?: true
+      )
+    end)
+    |> case do
+      %Ash.BulkResult{status: :success, records: [renewed]} -> {:ok, renewed}
+      result -> {:error, result}
+    end
+  end
 
   def report(message), do: send(Process.get(:verification_observer, self()), message)
 
@@ -114,6 +160,14 @@ defmodule AshHooks.Test.IndependentMac do
   defdelegate assert_source_binding(evidence, destination),
     to: VerifiedRoutingHost,
     as: :accept_binding
+
+  @impl true
+  def verify_signature(body, context, key) do
+    with :ok <- super(body, context, key),
+         {:ok, %{} = payload} <- context.json_decoder.(body) do
+      {:ok, Map.take(payload, ["metadata"])}
+    end
+  end
 
   @impl true
   def parse_event_type(_payload, %{verified_facts: %{"ash_hooks_binding" => %{"topic" => topic}}}) do
@@ -177,10 +231,36 @@ defmodule AshHooks.Test.VerifiedJws do
   end
 end
 
+defmodule AshHooks.Test.CoveredFactMac do
+  @moduledoc false
+  use AshHooks.Provider,
+    verify: [algorithm: :hmac_sha256, signature: {:header, "x-signature"}, encoding: :hex]
+
+  alias AshHooks.Test.{VerifiedMac, VerifiedRoutingHost}
+
+  @impl true
+  def verification_coverage, do: {:facts, :portal, "portal", "type"}
+
+  @impl true
+  def verify_signature(body, context, key) do
+    with :ok <- super(body, context, key),
+         {:ok, %{} = payload} <- context.json_decoder.(body) do
+      {:ok, Map.take(payload, ["portal", "type"])}
+    end
+  end
+
+  @impl true
+  defdelegate parse_event_type(payload), to: VerifiedRoutingHost, as: :parse
+
+  @impl true
+  defdelegate handle_event(type, payload), to: VerifiedMac
+end
+
 defmodule AshHooks.Test.VerifiedSourceResources do
   @moduledoc false
 
   alias AshHooks.Test.{
+    CoveredFactMac,
     IndependentMac,
     RemoteKeyDomain,
     RemoteKeyReceiver,
@@ -191,14 +271,14 @@ defmodule AshHooks.Test.VerifiedSourceResources do
   }
 
   def compile(ledger, source, index, options) do
-    compile_ledger(ledger, source, options, nil)
+    compile_ledger(ledger, options, nil)
     compile_source(source, ledger, options)
     compile_index(index, options)
     RemoteKeyResources.drop(ledger)
-    compile_ledger(ledger, source, options, webhooks(source, index, options))
+    compile_ledger(ledger, options, webhooks(source, index, options))
   end
 
-  defp compile_ledger(ledger, _source, options, webhooks) do
+  def compile_ledger(ledger, options, webhooks) do
     extensions =
       if webhooks, do: [AshHooks, AshHooks.InboundDelivery], else: [AshHooks.InboundDelivery]
 
@@ -212,7 +292,7 @@ defmodule AshHooks.Test.VerifiedSourceResources do
           extensions: unquote(extensions)
 
         unquote(storage(options, "ledger"))
-        unquote(tenancy())
+        unquote(tenancy(options))
 
         attributes do
           timestamps()
@@ -239,7 +319,15 @@ defmodule AshHooks.Test.VerifiedSourceResources do
     )
   end
 
-  defp compile_source(source, ledger, options) do
+  def compile_source(source, ledger, options) do
+    providers =
+      Map.get(options, :providers,
+        mac: VerifiedMac,
+        independent: IndependentMac,
+        jws: VerifiedJws,
+        facts: CoveredFactMac
+      )
+
     compile_module(
       source,
       quote do
@@ -250,14 +338,17 @@ defmodule AshHooks.Test.VerifiedSourceResources do
           extensions: [AshHooks.InboundSource]
 
         unquote(storage(options, "source"))
-        unquote(tenancy())
+        unquote(tenancy(options))
 
         inbound_source do
           ledger unquote(ledger)
           scope [{:topic, :string, [max_length: 256]}]
-          providers mac: VerifiedMac, independent: IndependentMac, jws: VerifiedJws
+          providers unquote(providers)
           verified_enrollment :on
+          unquote(options[:source_settings])
         end
+
+        unquote(options[:source_attributes])
       end
     )
   end
@@ -281,7 +372,7 @@ defmodule AshHooks.Test.VerifiedSourceResources do
           attribute :enrollment, :string, allow_nil?: false, constraints: [max_length: 128]
           attribute :revision, :integer, allow_nil?: false
           attribute :provider_alias, :atom, allow_nil?: false
-          attribute :tenant_id, :integer, allow_nil?: false
+          attribute :tenant_id, :integer, allow_nil?: unquote(not tenant?(options))
         end
 
         identities do
@@ -289,7 +380,7 @@ defmodule AshHooks.Test.VerifiedSourceResources do
         end
 
         actions do
-          defaults [
+          defaults([
             :destroy,
             create: [
               :authority,
@@ -300,7 +391,7 @@ defmodule AshHooks.Test.VerifiedSourceResources do
               :provider_alias,
               :tenant_id
             ]
-          ]
+          ])
 
           read :lookup do
             primary? true
@@ -328,6 +419,8 @@ defmodule AshHooks.Test.VerifiedSourceResources do
           tls_cacerts unquote([RemoteKeyReceiver.ca()])
         end
 
+        outbound :receipt_notice
+
         inbound :mac do
           provider VerifiedMac
           source_record unquote(source)
@@ -351,6 +444,22 @@ defmodule AshHooks.Test.VerifiedSourceResources do
           replay_protection :durable_identity
         end
 
+        inbound :facts do
+          provider CoveredFactMac
+          source_record unquote(source)
+          source_alias :facts
+          source_resolution {:verified, unquote(Macro.escape(resolver))}
+          verification_keys {:custody, unquote(Macro.escape(keys))}
+          custody_authority unquote(Macro.escape(authority))
+          source_binding :authenticated
+          event_context :verified_facts
+          replay_protection :durable_identity
+        end
+
+        unquote(
+          if tenant?(options), do: tenant_webhook(source, resolver, keys, options.custodian)
+        )
+
         inbound :jws do
           provider VerifiedJws
           source_record unquote(source)
@@ -364,6 +473,20 @@ defmodule AshHooks.Test.VerifiedSourceResources do
     end
   end
 
+  defp tenant_webhook(source, resolver, keys, custodian) do
+    quote do
+      inbound :tenant_mac do
+        provider VerifiedMac
+        source_record unquote(source)
+        source_alias :mac
+        source_resolution {:verified, unquote(Macro.escape(resolver))}
+        verification_keys {:custody, unquote(Macro.escape(keys))}
+        custody_authority {:tenant, unquote(custodian), {:sender_hmac, :sha256}}
+        source_binding :authenticated
+      end
+    end
+  end
+
   defp storage(options, suffix) do
     section = if options.layer == AshSqlite.DataLayer, do: :sqlite, else: :postgres
 
@@ -373,13 +496,19 @@ defmodule AshHooks.Test.VerifiedSourceResources do
          do:
            quote do
              table unquote(options.table <> "_" <> suffix)
-             repo(unquote(options.repo))
+             repo(unquote(Macro.escape(options.repo)))
            end
        ]
      ]}
   end
 
-  defp tenancy do
+  defp tenant?(options), do: Map.get(options, :tenant?, true)
+
+  defp tenancy(options) do
+    if tenant?(options), do: attribute_tenancy()
+  end
+
+  defp attribute_tenancy do
     quote do
       attributes do
         attribute :tenant_id, :integer, allow_nil?: false
@@ -422,6 +551,13 @@ defmodule AshHooks.TestPostgres.VerifiedSourceRepo do
     :ok
   end
 
+  def select(resource, _operation) do
+    case Process.get({__MODULE__, resource}) do
+      :missing_relation -> Repo.query!("SELECT id FROM verified_source_unavailable_relation")
+      repo -> repo || __MODULE__
+    end
+  end
+
   def start_for_test(table) do
     Repo.query!("CREATE ROLE #{@role} NOLOGIN NOSUPERUSER NOBYPASSRLS")
     {:ok, pid} = start_link(Keyword.put(Repo.config(), :name, __MODULE__))
@@ -458,13 +594,24 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
     owner_repo = Keyword.get(options, :owner_repo, repo)
     postgres? = Keyword.has_key?(options, :owner_repo)
 
+    selected_repo =
+      if postgres?, do: quote(do: Function.capture(@repo, :select, 2)), else: repo
+
     # Emit the same fixtures and cases for both real data layers.
     # credo:disable-for-next-line Credo.Check.Refactor.LongQuoteBlocks
     quote do
       use ExUnit.Case, async: false
       unquote(if postgres?, do: quote(do: @moduletag(:postgres)))
 
-      alias AshHooks.Errors.Invalid.{InvalidSignature, StaleTimestamp, UnknownSource}
+      alias AshHooks.Custody.Key
+
+      alias AshHooks.Errors.Invalid.{
+        InvalidSignature,
+        MalformedPayload,
+        StaleTimestamp,
+        UnknownSource
+      }
+
       alias AshHooks.Errors.Unknown.KeyUnavailable
       alias AshHooks.Inbound.{BindingEvidence, RouteBinding, VerifiedSubject}
       alias AshHooks.{InboundSource, Ingress, Phase}
@@ -489,13 +636,13 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
 
         VerifiedSourceResources.compile(ledger, source, index, %{
           layer: @layer,
-          repo: @repo,
+          repo: unquote(selected_repo),
           table: @table,
           custodian: @custodian,
           origin: receiver.origin
         })
 
-        create_tables()
+        create_tables(@table, true)
 
         unquote(if postgres?, do: quote(do: on_exit(@repo.start_for_test(@table))))
 
@@ -509,6 +656,16 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
 
         material = :crypto.strong_rand_bytes(32)
         :ok = @custodian.store("current", material, "installation:custody", @kind)
+        :ok = @custodian.store("tenant-current", material, "1", @kind)
+
+        :ok =
+          @custodian.store(
+            "overlap",
+            :crypto.hash(:sha256, material),
+            "installation:custody",
+            @kind
+          )
+
         %{receiver: receiver, ledger: ledger, source: source, index: index, material: material}
       end
 
@@ -615,34 +772,154 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
         assert receipts(ctx, 1) == []
       end
 
+      test "tenant custody requires a prebound tenant and uses its canonical namespace", ctx do
+        enroll(ctx, :tenant_mac, 1, "portal", "orders", :mac)
+        bytes = body("portal", "orders")
+        unbound = route(:tenant_mac, nil, "orders")
+
+        assert {:error, %KeyUnavailable{}} =
+                 ingest(ctx, :tenant_mac, bytes, request(ctx, bytes, unbound))
+
+        refute_received :custody_lookup
+        refute_received {:lookup, _, _}
+
+        assert {:error, :protected_admission_required} =
+                 Ingress.ingest_delivery(ctx.ledger, %{name: :tenant_mac, tenant: 1})
+
+        bound = %{unbound | tenant: 1}
+
+        assert {:ok, :created, %{tenant_id: 1, status: :processed}} =
+                 ingest(ctx, :tenant_mac, bytes, request(ctx, bytes, bound))
+
+        assert_received :custody_lookup
+      end
+
+      test "authority custody contains faulty callbacks and uses opaque overlap handles", ctx do
+        enroll(ctx, :mac, 1, "portal", "orders")
+        raw = body("portal", "orders")
+        opts = request(ctx, raw, route(:mac, 1, "orders"))
+
+        wrong_scope = %Key{
+          custodian: @custodian,
+          ref: "current",
+          tenant: "elsewhere",
+          kind: @kind
+        }
+
+        for outcome <- [{:error, :unavailable}, {:ok, [wrong_scope]}, :raise, :throw] do
+          assert {:error, %KeyUnavailable{}} =
+                   with_host_outcome(:authority_keys, outcome, fn ->
+                     ingest(ctx, :mac, raw, opts)
+                   end)
+        end
+
+        refute_received {:lookup, _, _}
+        assert receipts(ctx, 1) == []
+
+        Process.put(:include_overlap, true)
+
+        overlap =
+          request(%{ctx | material: :crypto.hash(:sha256, ctx.material)}, raw, opts.route_binding)
+
+        assert {:ok, :created, %{status: :processed}} = ingest(ctx, :mac, raw, overlap)
+      end
+
+      test "authenticated routing distinguishes missing indexes, missing rows and resolver faults",
+           ctx do
+        raw = body("portal", "orders")
+        opts = request(ctx, raw, route(:mac, 1, "orders"))
+        assert {:error, %UnknownSource{}} = ingest(ctx, :mac, raw, opts)
+        assert_received {:lookup, "portal", "orders"}
+
+        enroll(ctx, :mac, 1, "portal", "orders")
+        @owner_repo.query!("DELETE FROM #{@table}_source")
+        assert {:error, %UnknownSource{}} = ingest(ctx, :mac, raw, opts)
+        assert_received {:lookup, "portal", "orders"}
+
+        for outcome <- [{:error, :invalid}, {:error, :unavailable}, :raise, :throw] do
+          expected = if outcome == {:error, :invalid}, do: UnknownSource, else: KeyUnavailable
+
+          assert {:error, %{__struct__: ^expected}} =
+                   with_host_outcome(:source_lookup, outcome, fn ->
+                     ingest(ctx, :mac, raw, opts)
+                   end)
+        end
+
+        assert receipts(ctx, 1) == []
+      end
+
+      test "binding refusals and oversized persisted facts stop receipt admission", ctx do
+        enroll(ctx, :independent, 1, "portal", "orders")
+        raw = Jason.encode!(%{"event_id" => "first"})
+        bound = route(:independent, 1, "orders")
+        opts = Map.put(request(ctx, raw, bound), :host_context, proof(raw, bound))
+
+        for outcome <- [{:error, :mismatch}, :raise, :throw] do
+          assert {:error, %InvalidSignature{}} =
+                   with_host_outcome(:binding_assertion, outcome, fn ->
+                     ingest(ctx, :independent, raw, opts)
+                   end)
+
+          assert_received {:lookup, "portal", "orders"}
+        end
+
+        oversized = Jason.encode!(%{"metadata" => String.duplicate("a", 8_160)})
+        request = Map.put(request(ctx, oversized, bound), :host_context, proof(oversized, bound))
+
+        assert {:error, %MalformedPayload{}} = ingest(ctx, :independent, oversized, request)
+        refute_received {:lookup, _, _}
+        assert receipts(ctx, 1) == []
+      end
+
+      test "covered facts select a source and malformed verified input never reaches lookup",
+           ctx do
+        enroll(ctx, :facts, 1, "portal", "orders")
+        bound = route(:facts, 1, "orders")
+        raw = body("portal", "orders")
+        opts = request(ctx, raw, bound)
+
+        # Missing declarations traverse the mixed ledger without treating
+        # its outbound notification as an inbound route.
+        assert {:error, %UnknownSource{}} =
+                 ingest(ctx, :receipt_notice, raw, Map.put(opts, :tenant, 1))
+
+        assert {:error, %UnknownSource{}} =
+                 ingest(ctx, :facts, raw, Map.delete(opts, :route_binding))
+
+        assert {:error, %MalformedPayload{}} = ingest(ctx, :facts, nil, opts)
+
+        assert {:error, %MalformedPayload{}} =
+                 ingest(ctx, :mac, "[]", request(ctx, "[]", route(:mac, 1, "orders")))
+
+        refute_received {:lookup, _, _}
+
+        assert {:error, :protected_admission_required} =
+                 Ingress.resolve_source(ctx.ledger, :facts, tenant: 1, scope: %{topic: "orders"})
+
+        assert {:ok, :created, %{status: :processed, verified_facts: facts}} =
+                 ingest(ctx, :facts, raw, opts)
+
+        assert facts == %{"portal" => "portal", "type" => "orders"}
+      end
+
       test "pause and re-enrollment serialize with the receipt after the source read", ctx do
         source = enroll(ctx, :mac, 1, "portal", "orders")
         bytes = body("portal", "orders")
         opts = request(ctx, bytes, route(:mac, 1, "orders"))
 
-        for mutation <- [:pause, :renew_verified_enrollment] do
-          id = {__MODULE__, mutation}
-          Process.put(:enrollment_change, mutation)
+        assert {:ok, paused} = refuse_racing_ingest(ctx, source, :pause, bytes, opts)
+        assert paused.paused
+        assert paused.verified_revision == source.verified_revision + 1
+        assert {:error, %KeyUnavailable{}} = ingest(ctx, :mac, bytes, opts)
+        assert {:ok, unpaused} = InboundSource.unpause(paused, tenant: 1)
+        refresh_index_revision(unpaused)
 
-          :ok =
-            :telemetry.attach(
-              id,
-              [:ash_hooks, :ingress, :verify],
-              &VerifiedRoutingHost.apply_mutation/4,
-              {self(), source}
-            )
+        assert {:ok, renewed} =
+                 refuse_racing_ingest(ctx, unpaused, :renew_verified_enrollment, bytes, opts)
 
-          try do
-            assert {:error, %KeyUnavailable{}} = ingest(ctx, :mac, bytes, opts)
-            assert receipts(ctx, 1) == []
-          after
-            :ok = :telemetry.detach(id)
-            Process.delete(:enrollment_change)
-          end
-
-          if mutation == :pause, do: assert({:ok, _} = InboundSource.unpause(source, tenant: 1))
-          refresh_index_revision(ctx, source)
-        end
+        assert renewed.verified_revision == unpaused.verified_revision + 1
+        assert {:error, %KeyUnavailable{}} = ingest(ctx, :mac, bytes, opts)
+        refresh_index_revision(renewed)
 
         assert {:ok, :created, %{status: :processed}} = ingest(ctx, :mac, bytes, opts)
       end
@@ -732,7 +1009,12 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
         assert_received {:lookup, "portal", "orders"}
         refute_received {:jwks_request, _, _}
 
-        assert {:ok, _, claimed} = Ingress.claim_delivery(ctx.ledger, row.id, tenant: 1)
+        assert {:ok, fence, claimed} = Ingress.claim_delivery(ctx.ledger, row.id, tenant: 1)
+
+        redactor = fn _ -> flunk("redaction ran") end
+
+        assert {:error, :protected_receipt} =
+                 Ingress.redact_payload(ctx.ledger, row.id, fence, redactor, tenant: 1)
 
         Phase.run(ctx.ledger, 1, fn _ ->
           Ash.update!(claimed, %{lease_expires_at: DateTime.add(DateTime.utc_now(), -5, :second)},
@@ -754,16 +1036,41 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
         refute_received {:jwks_request, _, _}
       end
 
-      defp refresh_index_revision(ctx, source) do
-        current =
-          Phase.run(ctx.source, source.tenant_id, fn query ->
-            Ash.get!(query.resource, source.id,
-              tenant: source.tenant_id,
-              action: :read_inbound_source
-            )
-          end)
+      unquote(if postgres?, do: postgres_storage_cases(), else: tenantless_case())
 
-        @owner_repo.query!("UPDATE #{@table}_index SET revision = #{current.verified_revision}")
+      defp with_host_outcome(slot, outcome, operation) do
+        Process.put(slot, outcome)
+
+        try do
+          operation.()
+        after
+          Process.delete(slot)
+        end
+      end
+
+      defp refuse_racing_ingest(ctx, source, mutation, bytes, opts) do
+        id = {__MODULE__, mutation}
+
+        :ok =
+          :telemetry.attach(
+            id,
+            [:ash_hooks, :ingress, :verify],
+            &VerifiedRoutingHost.apply_mutation/4,
+            {self(), source, mutation}
+          )
+
+        try do
+          assert {:error, %KeyUnavailable{}} = ingest(ctx, :mac, bytes, opts)
+          assert_received {:enrollment_mutated, result}
+          assert receipts(ctx, 1) == []
+          result
+        after
+          :telemetry.detach(id)
+        end
+      end
+
+      defp refresh_index_revision(source) do
+        @owner_repo.query!("UPDATE #{@table}_index SET revision = #{source.verified_revision}")
       end
 
       defp enroll(ctx, name, tenant, subject, topic, provider_alias \\ nil) do
@@ -894,16 +1201,18 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
         |> WebhookPlug.call(options)
       end
 
-      defp create_tables do
+      defp create_tables(prefix, tenant?) do
         {id, json, timestamp} =
           if @layer == AshPostgres.DataLayer,
             do: {"UUID", "JSONB", "TIMESTAMP(6)"},
             else: {"TEXT", "TEXT", "TEXT"}
 
+        tenant_column = if tenant?, do: "INTEGER NOT NULL", else: "INTEGER"
+
         @owner_repo.query!("""
-        CREATE TABLE #{@table}_ledger (
+        CREATE TABLE #{prefix}_ledger (
           id #{id} PRIMARY KEY NOT NULL,
-          tenant_id INTEGER NOT NULL, topic TEXT NOT NULL,
+          tenant_id #{tenant_column}, topic TEXT NOT NULL,
           provider TEXT NOT NULL, provider_alias TEXT, external_event_id TEXT NOT NULL,
           external_event_type TEXT, replay_identity TEXT, verified_facts #{json},
           payload #{json} NOT NULL, payload_digest TEXT NOT NULL,
@@ -914,9 +1223,9 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
         """)
 
         @owner_repo.query!("""
-        CREATE TABLE #{@table}_source (
+        CREATE TABLE #{prefix}_source (
           id #{id} PRIMARY KEY NOT NULL,
-          source TEXT NOT NULL, tenant_id INTEGER NOT NULL, topic TEXT NOT NULL,
+          source TEXT NOT NULL, tenant_id #{tenant_column}, topic TEXT NOT NULL,
           provider TEXT NOT NULL, paused BOOLEAN NOT NULL,
           verified_enrollment_id TEXT, verified_authority TEXT, verified_subject_kind TEXT,
           verified_subject_id TEXT, verified_topic TEXT, verified_revision BIGINT NOT NULL
@@ -924,23 +1233,114 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
         """)
 
         @owner_repo.query!("""
-        CREATE TABLE #{@table}_index (
+        CREATE TABLE #{prefix}_index (
           id #{id} PRIMARY KEY NOT NULL,
           authority TEXT NOT NULL, subject TEXT NOT NULL, topic TEXT NOT NULL, enrollment TEXT NOT NULL,
-          revision BIGINT NOT NULL, provider_alias TEXT NOT NULL, tenant_id INTEGER NOT NULL
+          revision BIGINT NOT NULL, provider_alias TEXT NOT NULL, tenant_id #{tenant_column}
         )
         """)
 
+        tenant_index = if tenant?, do: "tenant_id, ", else: ""
+
         for {table, name, fields} <- [
-              {"ledger", "unique_ingest", "tenant_id, provider, external_event_id, topic"},
-              {"source", "unique_source", "tenant_id, source, topic"},
+              {"ledger", "unique_ingest", "#{tenant_index}provider, external_event_id, topic"},
+              {"source", "unique_source", "#{tenant_index}source, topic"},
               {"source", "unique_verified_enrollment", "verified_enrollment_id"},
               {"index", "unique_subject", "authority, subject, topic"}
             ] do
           @owner_repo.query!(
-            "CREATE UNIQUE INDEX #{@table}_#{table}_#{name}_index ON #{@table}_#{table} (#{fields})"
+            "CREATE UNIQUE INDEX #{prefix}_#{table}_#{name}_index ON #{prefix}_#{table} (#{fields})"
           )
         end
+      end
+    end
+  end
+
+  defp tenantless_case do
+    quote do
+      test "a tenantless ledger accepts a tenantless enrollment and refuses a tenant route",
+           ctx do
+        ledger = Module.concat(__MODULE__, TenantlessLedger)
+        source = Module.concat(__MODULE__, TenantlessSource)
+        index = Module.concat(__MODULE__, TenantlessIndex)
+        prefix = @table <> "_tenantless"
+        create_tables(prefix, false)
+
+        on_exit(fn ->
+          Enum.each(@tables, &@owner_repo.query!("DROP TABLE #{prefix}_#{&1}"))
+          Enum.each([ledger, source, index], &RemoteKeyResources.drop/1)
+        end)
+
+        VerifiedSourceResources.compile(ledger, source, index, %{
+          layer: @layer,
+          repo: @repo,
+          table: prefix,
+          custodian: @custodian,
+          origin: ctx.receiver.origin,
+          tenant?: false
+        })
+
+        ctx = %{ctx | ledger: ledger, source: source, index: index}
+        enroll(ctx, :mac, nil, "portal", "orders")
+        raw = body("portal", "orders")
+        route = route(:mac, nil, "orders")
+
+        assert {:error, %UnknownSource{}} =
+                 ingest(ctx, :mac, raw, request(ctx, raw, %{route | tenant: 1}))
+
+        assert receipts(ctx, nil) == []
+
+        assert {:ok, :created, %{status: :processed}} =
+                 ingest(ctx, :mac, raw, request(ctx, raw, route))
+      end
+    end
+  end
+
+  defp postgres_storage_cases do
+    quote do
+      alias AshHooks.Errors.Unknown.ReplayStoreUnavailable
+      alias AshHooks.InboundSource.VerifiedEnrollment
+      alias AshHooks.Info
+
+      test "the enrollment boundary rejects split repositories and contains real database exceptions",
+           ctx do
+        row = enroll(ctx, :mac, 1, "portal", "orders")
+        route = route(:mac, 1, "orders")
+        evidence = proof(body("portal", "orders"), route)
+        assert {:ok, ref} = VerifiedRoutingHost.resolve(evidence.subject, route, ctx.index)
+        inbound = Info.inbound(ctx.ledger, :mac)
+        assert {:ok, %{id: id}} = VerifiedEnrollment.read(ctx.ledger, inbound, ref, evidence, nil)
+        assert id == row.id
+
+        for repo <- [@owner_repo, :missing_relation] do
+          with_host_outcome({@repo, ctx.source}, repo, fn ->
+            assert {:error, %KeyUnavailable{}} =
+                     VerifiedEnrollment.read(ctx.ledger, inbound, ref, evidence, nil)
+
+            assert {:error, %KeyUnavailable{}} =
+                     VerifiedEnrollment.persist(ctx.ledger, row, 1, nil, fn ->
+                       flunk("receipt transaction entered without a shared repository")
+                     end)
+          end)
+        end
+
+        assert receipts(ctx, 1) == []
+      end
+
+      test "a real receipt store failure preserves the retryable replay-store error", ctx do
+        enroll(ctx, :mac, 1, "portal", "orders")
+        raw = body("portal", "orders")
+        opts = request(ctx, raw, route(:mac, 1, "orders"))
+        @owner_repo.query!("ALTER TABLE #{@table}_ledger RENAME TO #{@table}_ledger_offline")
+
+        try do
+          assert {:error, %ReplayStoreUnavailable{}} = ingest(ctx, :mac, raw, opts)
+        after
+          @owner_repo.query!("ALTER TABLE #{@table}_ledger_offline RENAME TO #{@table}_ledger")
+        end
+
+        assert receipts(ctx, 1) == []
+        assert {:ok, :created, %{status: :processed}} = ingest(ctx, :mac, raw, opts)
       end
     end
   end
@@ -961,4 +1361,218 @@ defmodule AshHooks.VerifiedSourceIngressPostgresTest do
     owner_repo: AshHooks.TestPostgres.Repo,
     custodian: AshHooks.TestPostgres.Custodian,
     table: "pg_verified_source"
+end
+
+defmodule AshHooks.VerifiedSourceDslTest do
+  use ExUnit.Case, async: false
+
+  alias AshHooks.Info
+  alias AshHooks.Test.{Custodian, Dsl, RegistryOtherRepo, RegistryRepo}
+  alias AshHooks.Test.RemoteKeyResources
+  alias AshHooks.Test.{VerifiedMac, VerifiedRoutingHost, VerifiedSourceResources}
+  alias Spark.Error.DslError
+
+  defmodule LegacyCoverage do
+    use AshHooks.Provider, verify: [algorithm: :hmac_sha256, signature: {:header, "x-signature"}]
+    @impl true
+    def verification_coverage, do: :body_only_mac
+  end
+
+  defmodule MethodCoverage do
+    use AshHooks.Provider,
+      verify: [
+        algorithm: :hmac_sha256,
+        signature: {:header, "x-signature"},
+        signed_input: [:method]
+      ]
+
+    @impl true
+    def verification_coverage, do: {:body, :portal, "portal", "type"}
+  end
+
+  defmodule GeneratedJws do
+    use AshHooks.Provider,
+      verify: [
+        algorithm: :ed25519,
+        signature: :jws_body,
+        signed_timestamp: {{:body_field, "sent_at"}, 120, 10, 0}
+      ]
+
+    @impl true
+    def verification_coverage, do: {:body, :portal, "portal", "type"}
+  end
+
+  @base %{layer: AshSqlite.DataLayer, repo: RegistryRepo, table: "verified_refusal"}
+  @custody {:custody, {VerifiedRoutingHost, :keys, [Custodian]}}
+  @installation {:installation, Custodian, {:sender_hmac, :sha256}}
+  @tenant {:tenant, Custodian, {:sender_hmac, :sha256}}
+  @remote {:remote, :publisher}
+  @signed {:signed_timestamp, 30, 10, 40}
+
+  test "verified declarations require exclusive key modes, an allowed pinned alias and the same repository" do
+    {ledger, source} = compile_pair()
+
+    cases = [
+      {[resolution: :route], "route-authority custody requires verified source resolution"},
+      {[source_alias: :unknown], "requires a provider and its pinned source_alias"},
+      {[keys: :local], "requires route-authority custody or a remote profile"},
+      {[authority: nil], "requires a declared installation or prebound tenant custody_authority"}
+    ]
+
+    for {options, message} <- cases do
+      assert_refusal(ledger, @base, declaration(source, options), message)
+    end
+
+    assert_refusal(
+      ledger,
+      %{@base | repo: RegistryOtherRepo},
+      declaration(source, []),
+      "require the same transactional repository"
+    )
+  end
+
+  test "legacy and generated method-only coverage cannot route by an unsigned body" do
+    for provider <- [LegacyCoverage, MethodCoverage] do
+      {ledger, source} = compile_pair(%{@base | table: "coverage"}, providers: [mac: provider])
+
+      assert_refusal(
+        ledger,
+        @base,
+        declaration(source, provider: provider),
+        "requires declared source and topic coverage"
+      )
+    end
+  end
+
+  test "generated JWS coverage is accepted with its remote profile and refuses custody options" do
+    {ledger, source} = compile_pair(@base, providers: [mac: GeneratedJws])
+    route = [provider: GeneratedJws, keys: @remote, replay: @signed]
+
+    assert_refusal(
+      ledger,
+      @base,
+      declaration(source, route),
+      "remote verification refuses custody_authority"
+    )
+
+    config = declaration(source, Keyword.put(route, :authority, nil))
+
+    assert Dsl.errors(fn -> VerifiedSourceResources.compile_ledger(ledger, @base, config) end) ==
+             []
+
+    assert %{verification_keys: @remote} = Info.inbound(ledger, :verified)
+  end
+
+  test "tenant custody requires an attribute-tenant ledger at compile time" do
+    options = Map.put(@base, :tenant?, false)
+    {ledger, source} = compile_pair(options)
+
+    assert_refusal(
+      ledger,
+      options,
+      declaration(source, authority: @tenant),
+      "requires a declared installation or prebound tenant custody_authority"
+    )
+  end
+
+  test "a verified enrollment cannot also manage per-source remote keys" do
+    {ledger, source} = base_modules()
+    VerifiedSourceResources.compile_ledger(ledger, @base, nil)
+    options = Map.put(@base, :source_settings, quote(do: remote_verification(:on)))
+
+    errors = Dsl.errors(fn -> VerifiedSourceResources.compile_source(source, ledger, options) end)
+    assert_dsl_error(errors, source, "verified_enrollment and remote_verification are exclusive")
+  end
+
+  test "a host cannot make the enrolled pause field directly writable" do
+    {ledger, source} = base_modules()
+    VerifiedSourceResources.compile_ledger(ledger, @base, nil)
+
+    attributes =
+      quote do
+        attributes do
+          attribute :paused, :boolean, writable?: true, allow_nil?: false, default: false
+        end
+      end
+
+    assert_raise DslError, ~r/verified enrollment attributes are writable only/, fn ->
+      VerifiedSourceResources.compile_source(
+        source,
+        ledger,
+        Map.put(@base, :source_attributes, attributes)
+      )
+    end
+  end
+
+  defp compile_pair(options \\ @base, source_options \\ []) do
+    {ledger, source} = base_modules()
+    VerifiedSourceResources.compile_ledger(ledger, options, nil)
+
+    VerifiedSourceResources.compile_source(
+      source,
+      ledger,
+      Map.merge(options, Map.new(source_options))
+    )
+
+    RemoteKeyResources.drop(ledger)
+    {ledger, source}
+  end
+
+  defp base_modules do
+    suffix = Integer.to_string(System.unique_integer([:positive]))
+    ledger = Module.concat(__MODULE__, "Ledger" <> suffix)
+    source = Module.concat(__MODULE__, "Source" <> suffix)
+    on_exit(fn -> Enum.each([ledger, source], &RemoteKeyResources.drop/1) end)
+    {ledger, source}
+  end
+
+  defp assert_refusal(ledger, options, declaration, expected) do
+    errors =
+      Dsl.errors(fn -> VerifiedSourceResources.compile_ledger(ledger, options, declaration) end)
+
+    assert_dsl_error(errors, ledger, expected)
+    RemoteKeyResources.drop(ledger)
+  end
+
+  defp assert_dsl_error(errors, module, expected) do
+    assert [{^module, errors}] = errors
+    assert Enum.any?(errors, fn %DslError{message: message} -> message =~ expected end)
+  end
+
+  defp declaration(source, opts) do
+    provider = Keyword.get(opts, :provider, VerifiedMac)
+
+    resolution =
+      Keyword.get(opts, :resolution, {:verified, {VerifiedRoutingHost, :resolve, [__MODULE__]}})
+
+    keys = Keyword.get(opts, :keys, @custody)
+    authority = Keyword.get(opts, :authority, @installation)
+
+    quote do
+      webhooks do
+        remote_key_profile :publisher do
+          url "https://example.org/keys"
+          issuer "publisher"
+          audience "deployment"
+          authority "publisher"
+          trust_revision 1
+          algorithms [:ed25519]
+        end
+
+        inbound :verified do
+          provider unquote(provider)
+          source_record unquote(source)
+          source_alias unquote(Keyword.get(opts, :source_alias, :mac))
+          source_resolution unquote(Macro.escape(resolution))
+          verification_keys unquote(Macro.escape(keys))
+          source_binding :authenticated
+          replay_protection unquote(Keyword.get(opts, :replay, :durable_identity))
+
+          unquote(
+            if authority, do: quote(do: custody_authority(unquote(Macro.escape(authority))))
+          )
+        end
+      end
+    end
+  end
 end

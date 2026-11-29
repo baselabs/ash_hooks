@@ -550,6 +550,9 @@ defmodule AshHooks.Ingress do
     end
   end
 
+  defp persist_verified(resource, %{verified_record: %_{}} = env),
+    do: ingest_delivery!(resource, env, env.tenant)
+
   defp persist_verified(resource, env), do: ingest_delivery(resource, env)
 
   defp protected_declaration?(resource, name) do
