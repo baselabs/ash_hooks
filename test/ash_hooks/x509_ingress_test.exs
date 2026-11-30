@@ -107,930 +107,975 @@ defmodule AshHooks.X509IngressTest.Domain do
   end
 end
 
-defmodule AshHooks.X509IngressTest.Cases do
-  @moduledoc false
-
-  defmacro __using__(opts) do
-    postgres? = Keyword.fetch!(opts, :postgres?)
-    repo = if postgres?, do: AshHooks.TestPostgres.Repo, else: AshHooks.Test.RegistryRepo
-    layer = if postgres?, do: AshPostgres.DataLayer, else: AshSqlite.DataLayer
-    table = if postgres?, do: "pg_x509_inbound", else: "x509_inbound"
-
-    quote do
-      use ExUnit.Case, async: false
-      unquote(if postgres?, do: quote(do: @moduletag(:postgres)))
-
-      import ExUnit.CaptureLog
-
-      alias AshHooks.{Info, Ingress, Phase}
-      alias AshHooks.Errors.Invalid.{InvalidSignature, StaleTimestamp, UnknownSource}
-      alias AshHooks.Errors.Unknown.KeyUnavailable
-      alias AshHooks.Inbound.RouteBinding
-      alias AshHooks.Test.HttpReceiver
-      alias AshHooks.VerificationKeys.Cache
-      alias AshHooks.X509IngressTest.{Domain, Host, Sender}
-      alias unquote(repo), as: Repo
-
-      @fixtures "test/fixtures/sns_v2"
-      @tls "test/fixtures/tls"
-      @instant DateTime.to_unix(~U[2026-11-30 01:48:00Z], :millisecond)
-      @files ~w(01-SubscriptionConfirmation 02-Notification 03-Notification
-        04-SubscriptionConfirmation 05-Notification 06-UnsubscribeConfirmation)
-      @host "sns.us-east-2.amazonaws.com"
-      @west "sns.us-west-2.amazonaws.com"
-      @table unquote(table)
-      @layer unquote(layer)
-
-      setup_all do
-        unquote(
-          unless postgres? do
-            quote do
-              config = Application.fetch_env!(:ash_hooks, AshHooks.Test.Repo)
-              {:ok, pid} = Repo.start_link(config)
-              Process.unlink(pid)
-              on_exit(fn -> Supervisor.stop(pid) end)
-            end
-          end
-        )
-
-        :ok
-      end
-
-      setup context do
-        Process.put(:x509_test_vault_key, :crypto.strong_rand_bytes(32))
-        start_supervised!({Cache, []})
-        original = fixture_json("01-SubscriptionConfirmation")
-        cert_path = URI.new!(original["SigningCertURL"]).path
-        root = Keyword.fetch!(HttpReceiver.tls_opts(), :cacerts)
-        names = Enum.map([@host, @west], &String.to_charlist/1)
-        address = {127, 0, 0, 1}
-        :ok = :inet_db.add_host(address, names)
-
-        on_exit(fn -> :inet_db.del_host(address) end)
-
-        {server, port} =
-          HttpReceiver.start(
-            socket_type:
-              {:ssl,
-               [
-                 certfile: String.to_charlist(Path.join(@tls, "server-sns-san.pem")),
-                 keyfile: String.to_charlist(Path.join(@tls, "server.key"))
-               ]},
-            response: receiver_response(context, cert_path)
-          )
-
-        on_exit(fn -> :inets.stop(:httpd, server) end)
-
-        ledger = Module.concat(__MODULE__, Ledger)
-        storage = Module.concat(__MODULE__, Subscription)
-        west_topic = String.replace(original["TopicArn"], "us-east-2", "us-west-2")
-        tenant? = Map.get(context, :tenant_fixture, false)
-        source = if tenant?, do: Module.concat(__MODULE__, Enrollment)
-
-        on_exit(fn ->
-          Enum.each(Enum.reject([ledger, storage, source], &is_nil/1), &unload/1)
-
-          Repo.query!("DROP TABLE IF EXISTS #{@table}_receipts")
-          Repo.query!("DROP TABLE IF EXISTS #{@table}_subscriptions")
-          if tenant?, do: Repo.query!("DROP TABLE IF EXISTS #{@table}_sources")
-        end)
-
-        if tenant?, do: compile_tenant_source(ledger, source)
-        compile_storage(storage, tenant?)
-
-        compile_ledger(
-          ledger,
-          storage,
-          port,
-          root,
-          original["TopicArn"],
-          west_topic,
-          context,
-          source
-        )
-
-        create_tables(tenant?)
-
-        if tenant?, do: enroll_topic(source, original["TopicArn"])
-
-        %{ledger: ledger, original: original, cert_path: cert_path, west_topic: west_topic}
-      end
-
-      test "all six captured bodies run through direct and Plug ingress with one live leaf",
-           ctx do
-        assert {:error, :key_unavailable} =
-                 ctx.ledger |> Info.remote_key_profile(:publisher) |> Cache.warm()
-
-        for file <- @files do
-          expected = fixture_json(file)["Type"]
-
-          assert {:ok, :created, %{status: :processed, payload: %{"Type" => ^expected} = payload}} =
-                   Ingress.ingest(ctx.ledger, :events, fixture(file <> ".body"), %{})
-
-          assert conn(ctx, file).status == 200
-          refute Map.has_key?(payload, "UnsubscribeURL")
-          refute Map.has_key?(payload, "SubscribeURL")
-          refute Map.has_key?(payload, "Token")
-        end
-
-        path = ctx.cert_path
-
-        assert_receive {:http_received,
-                        %{method: "GET", path: ^path, headers: %{"host" => @host}}}
-
-        refute_receive {:http_received, _}, 50
-      end
-
-      test "version, signature, exact topic and raw locator refusals perform zero DNS or HTTP",
-           ctx do
-        details = fixture_json("03-Notification")
-        url = details["SigningCertURL"]
-        trace_dns()
-
-        for mutated <- [
-              String.replace(url, @host, String.upcase(@host)),
-              String.replace(url, @host, @host <> "."),
-              String.replace(url, @host, @host <> ":443"),
-              String.replace(url, @host, @host <> ":8443"),
-              url <> "?foo=bar",
-              url <> "#anchor",
-              String.replace(url, @host, "user@" <> @host),
-              String.replace(url, "Simple", "%53imple"),
-              String.replace(url, "Simple", "%2553imple"),
-              String.replace(url, "Simple", "sub/../Simple"),
-              String.replace(url, @host, @west)
-            ] do
-          bad = Map.put(details, "SigningCertURL", mutated)
-          assert {:error, %InvalidSignature{}} = ingest(ctx, bad)
-          assert conn(ctx, Jason.encode!(bad), :events).status == 400
-        end
-
-        for {field, value} <- [
-              {"SignatureVersion", "1"},
-              {"SignatureVersion", "3"},
-              {"Signature", "%%%"},
-              {"Signature", String.duplicate("%", 344)}
-            ] do
-          assert {:error, %InvalidSignature{}} = ingest(ctx, Map.put(details, field, value))
-        end
-
-        assert {:error, %UnknownSource{}} =
-                 ingest(ctx, Map.update!(details, "TopicArn", &(&1 <> "-outside")))
-
-        refute_receive {:trace, _, :call, {:inet, :getaddr, _}}, 50
-        refute_receive {:http_received, _}, 50
-
-        assert {:ok, :created, _} = ingest(ctx, details)
-
-        assert_receive {:trace, _, :call,
-                        {:inet, :getaddr, [~c"sns.us-east-2.amazonaws.com", :inet, _]}}
-
-        assert_receive {:http_received, %{method: "GET"}}
-      end
-
-      @tag at: @instant + 86_400_000
-      test "freshness runs after the cryptographic verdict and rejects signed staleness", ctx do
-        bytes = fixture("03-Notification.body")
-        assert {:error, %StaleTimestamp{}} = Ingress.ingest(ctx.ledger, :events, bytes, %{})
-
-        details = Jason.decode!(bytes)
-        assert {:error, %InvalidSignature{}} = ingest(ctx, Map.put(details, "Message", "forged"))
-        assert conn(ctx, "03-Notification").status == 400
-        assert [[0]] == Repo.query!("SELECT count(*) FROM #{@table}_receipts").rows
-      end
-
-      @tag rollover: true
-      test "rollover by construction validates a new leaf's key at a different admitted URL",
-           ctx do
-        {new_leaf, new_signer} = rollover_leaf()
-        old_signer = private_key("server.key")
-        first = fixture_json("03-Notification")
-        next_url = "https://" <> @west <> "/SimpleNotificationService-02.pem"
-
-        first = signed(first, old_signer)
-
-        second =
-          first
-          |> Map.put("TopicArn", ctx.west_topic)
-          |> Map.put("SigningCertURL", next_url)
-          |> signed(new_signer)
-
-        # Responses are served by the same TLS listener, with the CA enrolled
-        # up front and the second leaf first learned at its new resource.
-        put_second_leaf(new_leaf)
-
-        foreign =
-          second
-          |> Map.update!("TopicArn", &(&1 <> "-outside"))
-          |> signed(new_signer)
-
-        assert {:error, %UnknownSource{}} = ingest(ctx, foreign)
-        refute_receive {:http_received, _}, 20
-
-        assert {:ok, :created, first_row} = ingest(ctx, first)
-        assert {:ok, :created, second_row} = ingest(ctx, second)
-        refute first_row.id == second_row.id
-        assert {:ok, :duplicate, _} = ingest(ctx, first)
-        assert {:ok, :duplicate, _} = ingest(ctx, second)
-
-        path = ctx.cert_path
-        assert_receive {:http_received, %{path: ^path, headers: %{"host" => @host}}}
-
-        assert_receive {:http_received,
-                        %{path: "/SimpleNotificationService-02.pem", headers: %{"host" => @west}}}
-
-        refute_receive {:http_received, _}, 50
-      end
-
-      @tag rollover: true
-      test "wrong signing SAN fails even when TLS, CA, and key are valid", ctx do
-        details = fixture_json("03-Notification")
-        path = "/SimpleNotificationService-02.pem"
-        put_second_leaf(File.read!(Path.join(@tls, "server-sns-regional-san.pem")))
-        url = "https://" <> @host <> path
-
-        signed = signed(Map.put(details, "SigningCertURL", url), private_key("server.key"))
-
-        assert {:error, %KeyUnavailable{}} = ingest(ctx, signed)
-        assert_receive {:http_received, %{path: ^path}}
-        assert [[0]] == Repo.query!("SELECT count(*) FROM #{@table}_receipts").rows
-      end
-
-      @tag hold: true
-      test "enrolled forged locators coalesce, respect the authority cap and get a bounded negative memo",
-           ctx do
-        details = fixture_json("03-Notification")
-
-        forged = fn id ->
-          Map.put(
-            details,
-            "SigningCertURL",
-            "https://" <> @host <> "/SimpleNotificationService-" <> id <> ".pem"
-          )
-        end
-
-        first = Task.async(fn -> ingest(ctx, forged.("aa")) end)
-        assert_receive {:http_received, %{path: "/SimpleNotificationService-aa.pem"}}, 1_000
-        assert_receive {:key_receiver_waiting, receiver}
-        second = Task.async(fn -> ingest(ctx, forged.("aa")) end)
-
-        assert eventually(fn ->
-                 Enum.any?(:sys.get_state(Cache).flights, fn {_, flight} ->
-                   length(flight.waiters) == 2
-                 end)
-               end)
-
-        assert {:error, %KeyUnavailable{}} = ingest(ctx, forged.("bb"))
-        send(receiver, :release_key_request)
-        assert {:error, %KeyUnavailable{}} = Task.await(first)
-        assert {:error, %KeyUnavailable{}} = Task.await(second)
-        assert {:error, %KeyUnavailable{}} = ingest(ctx, forged.("aa"))
-        refute_receive {:http_received, _}, 50
-
-        # The negative entry did not consume the remaining authority burst.
-        third = Task.async(fn -> ingest(ctx, forged.("bb")) end)
-        assert_receive {:http_received, %{path: "/SimpleNotificationService-bb.pem"}}, 1_000
-        assert_receive {:key_receiver_waiting, receiver}
-        send(receiver, :release_key_request)
-        assert {:error, %KeyUnavailable{}} = Task.await(third)
-        assert {:error, %KeyUnavailable{}} = ingest(ctx, forged.("cc"))
-        refute_receive {:http_received, _}, 50
-      end
-
-      @tag auto: true
-      test "confirmation ACK follows the receipt and protected token transaction", ctx do
-        bytes = fixture("01-SubscriptionConfirmation.body")
-        assert conn(ctx, bytes, :missing).status == 404
-
-        Process.put(:x509_test_paused, true)
-        assert conn(ctx, bytes, :events).status == 503
-        Process.delete(:x509_test_paused)
-        refute_receive {:http_received, _}, 50
-
-        forged = Map.put(ctx.original, "Token", "forged")
-        assert {:error, %InvalidSignature{}} = ingest(ctx, forged)
-        assert_receive {:http_received, %{path: path}}
-        assert path == ctx.cert_path
-
-        assert {:error, %UnknownSource{}} =
-                 Ingress.ingest(ctx.ledger, :events, bytes, %{actor: :declined})
-
-        assert [[0]] == Repo.query!("SELECT count(*) FROM #{@table}_receipts").rows
-        assert [[0]] == Repo.query!("SELECT count(*) FROM #{@table}_subscriptions").rows
-        refute_receive {:http_received, _}, 50
-        assert conn(ctx, "01-SubscriptionConfirmation").status == 200
-
-        assert [[_]] =
-                 Repo.query!("SELECT reference FROM #{@table}_subscriptions").rows
-
-        assert [[_]] =
-                 Repo.query!("SELECT id FROM #{@table}_receipts WHERE status = 'received'").rows
-
-        refute_receive {:http_received, _}, 50
-
-        events = [
-          [:ash_hooks, :egress, :start],
-          [:ash_hooks, :egress, :stop],
-          [:ash_hooks, :ingress, :verify],
-          [:ash_hooks, :ingress, :dedup]
-        ]
-
-        attach(events)
-
-        log =
-          capture_log(fn ->
-            assert {:ok, 1} = Ingress.reap(ctx.ledger)
-            assert_receive {:http_received, %{path: confirmation_path} = request}
-            assert_confirmation_target(request, ctx.original)
-            assert String.starts_with?(confirmation_path, "/?")
-            assert conn(ctx, "01-SubscriptionConfirmation").status == 200
-          end)
-
-        assert safe_diagnostics?(log, ctx.original)
-
-        for event <- events do
-          assert_receive {:diagnostic, ^event, metadata}
-          assert safe_diagnostics?(inspect(metadata), ctx.original)
-        end
-
-        assert {:ok, 0} = Ingress.reap(ctx.ledger)
-        refute_receive {:http_received, _}, 50
-
-        assert conn(ctx, "06-UnsubscribeConfirmation").status == 200
-        assert {:ok, 0} = Ingress.reap(ctx.ledger)
-        refute_receive {:http_received, _}, 50
-      end
-
-      @tag auto: true
-      @tag rollover: true
-      test "a correctly signed control with an alternate authority or query cannot enqueue",
-           ctx do
-        signer = private_key("server.key")
-        original = ctx.original
-        url = original["SubscribeURL"]
-
-        for changed <- [
-              String.replace(url, @host, @west),
-              String.replace(url, @host, @host <> ":443"),
-              String.replace(url, "/?", "/./?"),
-              url <> "&Unknown=extra",
-              url <> "&Action=ConfirmSubscription",
-              String.replace(url, "Action=", "%41ction="),
-              String.replace(url, "ConfirmSubscription", "Unsubscribe"),
-              String.replace(url, "Token=", "Token=x")
-            ] do
-          bytes = original |> Map.put("SubscribeURL", changed) |> signed(signer)
-          assert {:error, %UnknownSource{}} = ingest(ctx, bytes)
-        end
-
-        assert_receive {:http_received, %{path: path}}
-        assert path == ctx.cert_path
-        refute_receive {:http_received, _}, 50
-        assert {:ok, 0} = Ingress.reap(ctx.ledger)
-        assert [[0]] == Repo.query!("SELECT count(*) FROM #{@table}_receipts").rows
-      end
-
-      @tag auto: true
-      @tag lose_response: true
-      test "a lost response reconciles provider state before a retry can send", ctx do
-        assert conn(ctx, "04-SubscriptionConfirmation").status == 200
-        assert_receive {:http_received, %{path: path}}
-        assert path == ctx.cert_path
-
-        assert {:ok, 1} = Ingress.reap(ctx.ledger, actor: :uncertain)
-        refute_receive {:http_received, _}, 50
-
-        assert {:ok, 1} = Ingress.reap(ctx.ledger)
-        assert_receive {:http_received, request}
-        assert_confirmation_target(request, fixture_json("04-SubscriptionConfirmation"))
-        assert_receive {:effect_applied, receiver}
-        send(receiver, :release_confirmation_response)
-
-        assert [[_]] =
-                 Repo.query!(
-                   "SELECT id FROM #{@table}_receipts WHERE status = 'failed_retryable'"
-                 ).rows
-
-        assert [[true]] == provider_state()
-
-        assert {:ok, 1} = Ingress.reap(ctx.ledger)
-
-        assert [[_]] =
-                 Repo.query!("SELECT id FROM #{@table}_receipts WHERE status = 'processed'").rows
-
-        refute_receive {:http_received, _}, 50
-
-        assert conn(ctx, "01-SubscriptionConfirmation").status == 200
-        assert {:ok, 1} = Ingress.reap(ctx.ledger, actor: :expired)
-
-        assert [[_]] =
-                 Repo.query!(
-                   "SELECT id FROM #{@table}_receipts WHERE status = 'failed_permanent'"
-                 ).rows
-
-        refute_receive {:http_received, _}, 50
-      end
-
-      @tag auto: true
-      @tag tenant_fixture: true
-      test "tenant binding and the pending action guard the same receipt transaction", ctx do
-        binding = %RouteBinding{
-          declaration: :events,
-          authority: "certificate-test",
-          scope: %{},
-          topic: ctx.original["TopicArn"],
-          tenant: 2
-        }
-
-        bytes = fixture("01-SubscriptionConfirmation.body")
-
-        assert {:error, %UnknownSource{}} =
-                 Ingress.ingest(ctx.ledger, :events, bytes, %{route_binding: binding})
-
-        correct = %{binding | tenant: 1}
-
-        assert {:error, %UnknownSource{}} =
-                 Ingress.ingest(ctx.ledger, :events, bytes, %{
-                   route_binding: correct,
-                   actor: :declined
-                 })
-
-        assert [[0]] == Repo.query!("SELECT count(*) FROM #{@table}_subscriptions").rows
-        assert [[0]] == Repo.query!("SELECT count(*) FROM #{@table}_receipts").rows
-
-        assert {:ok, :created, %{status: :received}} =
-                 Ingress.ingest(ctx.ledger, :events, bytes, %{route_binding: correct})
-
-        assert [[1]] == Repo.query!("SELECT tenant_id FROM #{@table}_subscriptions").rows
-        assert [[1]] == Repo.query!("SELECT tenant_id FROM #{@table}_receipts").rows
-        assert {:ok, 0} = Ingress.reap(ctx.ledger, tenant: 2)
-        assert_receive {:http_received, %{path: path}}
-        assert path == ctx.cert_path
-        refute_receive {:http_received, _}, 50
-
-        assert {:ok, 1} = Ingress.reap(ctx.ledger, tenant: 1)
-        assert_receive {:http_received, request}
-        assert_confirmation_target(request, ctx.original)
-      end
-
-      defp unload(module) do
-        :code.purge(module)
-        :code.delete(module)
-      end
-
-      defp compile_tenant_source(ledger, source) do
-        Module.create(
-          ledger,
+if Code.ensure_loaded?(Plug.Test) do
+  defmodule AshHooks.X509IngressTest.Cases do
+    @moduledoc false
+
+    import ExUnit.Assertions
+    import ExUnit.Callbacks
+    import ExUnit.CaptureLog
+
+    alias AshHooks.{Info, Ingress, Phase}
+
+    alias AshHooks.Errors.Invalid.{InvalidSignature, StaleTimestamp, UnknownSource}
+    alias AshHooks.Errors.Unknown.KeyUnavailable
+    alias AshHooks.Inbound.RouteBinding
+    alias AshHooks.Test.HttpReceiver
+    alias AshHooks.VerificationKeys.Cache
+    alias AshHooks.X509IngressTest.{Domain, Host, Sender}
+
+    @fixtures "test/fixtures/sns_v2"
+    @tls "test/fixtures/tls"
+    @instant DateTime.to_unix(~U[2026-11-30 01:48:00Z], :millisecond)
+    @files ~w(01-SubscriptionConfirmation 02-Notification 03-Notification
+      04-SubscriptionConfirmation 05-Notification 06-UnsubscribeConfirmation)
+    @host "sns.us-east-2.amazonaws.com"
+    @west "sns.us-west-2.amazonaws.com"
+
+    defmacro __using__(lane) do
+      tests =
+        for {function, name, tags} <- scenarios() do
           quote do
-            use Ash.Resource,
-              data_layer: unquote(@layer),
-              domain: unquote(Domain),
-              validate_domain_inclusion?: false,
-              extensions: [AshHooks.InboundDelivery]
-
-            unquote(backend(@table <> "_receipts"))
-            unquote(tenancy(true))
-          end,
-          Macro.Env.location(__ENV__)
-        )
-
-        Module.create(
-          source,
-          quote do
-            use Ash.Resource,
-              data_layer: unquote(@layer),
-              domain: unquote(Domain),
-              validate_domain_inclusion?: false,
-              extensions: [AshHooks.InboundSource]
-
-            unquote(backend(@table <> "_sources"))
-            unquote(tenancy(true))
-
-            inbound_source do
-              ledger unquote(ledger)
-              verified_enrollment :on
-              providers topic: unquote(Sender)
+            @tag unquote(Macro.escape(tags))
+            test unquote(name), context do
+              AshHooks.X509IngressTest.Cases.unquote(function)(context)
             end
-          end,
-          Macro.Env.location(__ENV__)
-        )
-
-        unload(ledger)
-      end
-
-      defp enroll_topic(source, topic) do
-        Phase.run(source, 1, fn _source_query ->
-          Ash.create!(
-            source,
-            %{
-              source: :events,
-              provider: :topic,
-              verified_authority: "certificate-test",
-              verified_subject_kind: :topic,
-              verified_subject_id: topic,
-              verified_topic: topic,
-              verified_enrollment_id: "enrolled-topic"
-            },
-            tenant: 1,
-            action: :enroll_verified_source
-          )
-        end)
-      end
-
-      defp tenancy(false), do: nil
-
-      defp tenancy(true) do
-        quote do
-          attributes do
-            attribute :tenant_id, :integer, allow_nil?: false
-          end
-
-          multitenancy do
-            strategy :attribute
-            attribute :tenant_id
           end
         end
-      end
 
-      defp provider_state do
-        sql = "SELECT CASE WHEN confirmed THEN 1 ELSE 0 END FROM #{@table}_subscriptions"
-        Repo.query!(sql).rows |> Enum.map(fn [result] -> [result == 1] end)
-      end
+      quote do
+        use ExUnit.Case, async: false
+        @moduletag unquote(if lane == :postgres, do: :postgres, else: [])
 
-      defp trace_dns do
-        pid = Process.whereis(Cache)
-        :erlang.trace_pattern({:inet, :getaddr, 3}, true, [:local])
-        :erlang.trace(pid, true, [:call, :set_on_spawn])
-
-        on_exit(fn ->
-          :erlang.trace_pattern({:inet, :getaddr, 3}, false, [:local])
-        end)
-      end
-
-      defp attach(events) do
-        id = make_ref()
-        :ok = :telemetry.attach_many(id, events, &__MODULE__.capture_event/4, self())
-        on_exit(fn -> :telemetry.detach(id) end)
-      end
-
-      def capture_event(event, measurements, metadata, owner),
-        do: send(owner, {:diagnostic, event, {measurements, metadata}})
-
-      defp safe_diagnostics?(text, fields) do
-        not String.contains?(text, [
-          "Action=ConfirmSubscription",
-          fields["Token"],
-          fields["SubscribeURL"],
-          "test response material"
-        ])
-      end
-
-      defp assert_confirmation_target(request, fields) do
-        query = request.path |> String.trim_leading("/?") |> URI.decode_query()
-        assert request.method == "GET" and request.headers["host"] == @host
-
-        valid =
-          query == %{
-            "Action" => "ConfirmSubscription",
-            "TopicArn" => fields["TopicArn"],
-            "Token" => fields["Token"]
-          }
-
-        assert valid
-      end
-
-      defp receiver_response(context, cert_path) do
-        owner = self()
-        rollover = context[:rollover]
-        hold = context[:hold]
-        lose = context[:lose_response]
-
-        fn
-          "/?" <> query ->
-            topic = URI.decode_query(query)["TopicArn"]
-
-            Repo.query!(
-              "UPDATE #{@table}_subscriptions SET confirmed = TRUE WHERE topic_arn = " <>
-                unquote(if postgres?, do: "$1", else: "?"),
-              [topic]
-            )
-
-            if lose do
-              send(owner, {:effect_applied, self()})
-
-              receive do
-                :release_confirmation_response -> :ok
-              after
-                3_000 -> :ok
-              end
-            end
-
-            [body: "test response material"]
-
-          ^cert_path ->
-            cert =
-              if rollover,
-                do: File.read!(Path.join(@tls, "server-sns-san.pem")),
-                else: fixture("SigningCertURL-01.pem")
-
-            [body: cert]
-
-          "/SimpleNotificationService-02.pem" ->
-            [body: :persistent_term.get({__MODULE__, :second_leaf})]
-
-          _path when hold ->
-            send(owner, {:key_receiver_waiting, self()})
-
-            receive do
-              :release_key_request -> [status: 404]
-            after
-              1_500 -> [status: 408]
-            end
-
-          _path ->
-            [status: 404]
+        setup_all do
+          AshHooks.X509IngressTest.Cases.start_repo(unquote(lane))
         end
+
+        setup context do
+          AshHooks.X509IngressTest.Cases.setup_case(context, __MODULE__, unquote(lane))
+        end
+
+        unquote_splicing(tests)
+      end
+    end
+
+    defp scenarios do
+      [
+        {:captured_deliveries,
+         "all six captured bodies run through direct and Plug ingress with one live leaf", []},
+        {:raw_locator_refusals,
+         "version, signature, exact topic and raw locator refusals perform zero DNS or HTTP", []},
+        {:signed_freshness,
+         "freshness runs after the cryptographic verdict and rejects signed staleness",
+         [at: @instant + 86_400_000]},
+        {:certificate_rollover,
+         "rollover by construction validates a new leaf's key at a different admitted URL",
+         [rollover: true]},
+        {:signing_provenance, "wrong signing SAN fails even when TLS, CA, and key are valid",
+         [rollover: true]},
+        {:bounded_key_fetches,
+         "enrolled forged locators coalesce, respect the authority cap and get a bounded negative memo",
+         [hold: true]},
+        {:durable_confirmation,
+         "confirmation ACK follows the receipt and protected token transaction", [auto: true]},
+        {:confirmation_query_refusals,
+         "a correctly signed control with an alternate authority or query cannot enqueue",
+         [auto: true, rollover: true]},
+        {:lost_confirmation_response,
+         "a lost response reconciles provider state before a retry can send",
+         [auto: true, lose_response: true]},
+        {:tenant_confirmation,
+         "tenant binding and the pending action guard the same receipt transaction",
+         [auto: true, tenant_fixture: true]}
+      ]
+    end
+
+    def start_repo(:sqlite) do
+      config = Application.fetch_env!(:ash_hooks, AshHooks.Test.Repo)
+      {:ok, pid} = AshHooks.Test.RegistryRepo.start_link(config)
+      Process.unlink(pid)
+      on_exit(fn -> Supervisor.stop(pid) end)
+    end
+
+    def start_repo(:postgres), do: :ok
+
+    defp database(:sqlite) do
+      %{
+        repo: AshHooks.Test.RegistryRepo,
+        layer: AshSqlite.DataLayer,
+        table: "x509_inbound",
+        parameter: "?",
+        types: {"TEXT", "TEXT", "TEXT"}
+      }
+    end
+
+    defp database(:postgres) do
+      %{
+        repo: AshHooks.TestPostgres.Repo,
+        layer: AshPostgres.DataLayer,
+        table: "pg_x509_inbound",
+        parameter: "$1",
+        types: {"UUID", "JSONB", "TIMESTAMP(6)"}
+      }
+    end
+
+    def setup_case(context, test_module, lane) do
+      db = database(lane)
+      Process.put(:x509_test_vault_key, :crypto.strong_rand_bytes(32))
+      start_supervised!({Cache, []})
+      original = fixture_json("01-SubscriptionConfirmation")
+      cert_path = URI.new!(original["SigningCertURL"]).path
+      root = Keyword.fetch!(HttpReceiver.tls_opts(), :cacerts)
+      names = Enum.map([@host, @west], &String.to_charlist/1)
+      address = {127, 0, 0, 1}
+      :ok = :inet_db.add_host(address, names)
+
+      on_exit(fn -> :inet_db.del_host(address) end)
+
+      {server, port} =
+        HttpReceiver.start(
+          socket_type:
+            {:ssl,
+             [
+               certfile: String.to_charlist(Path.join(@tls, "server-sns-san.pem")),
+               keyfile: String.to_charlist(Path.join(@tls, "server.key"))
+             ]},
+          response: receiver_response(context, cert_path, db)
+        )
+
+      on_exit(fn -> :inets.stop(:httpd, server) end)
+
+      ledger = Module.concat(test_module, Ledger)
+      storage = Module.concat(test_module, Subscription)
+      west_topic = String.replace(original["TopicArn"], "us-east-2", "us-west-2")
+      tenant? = Map.get(context, :tenant_fixture, false)
+      source = if tenant?, do: Module.concat(test_module, Enrollment)
+
+      on_exit(fn ->
+        Enum.each(Enum.reject([ledger, storage, source], &is_nil/1), &unload/1)
+
+        db.repo.query!("DROP TABLE IF EXISTS #{db.table}_receipts")
+        db.repo.query!("DROP TABLE IF EXISTS #{db.table}_subscriptions")
+        if tenant?, do: db.repo.query!("DROP TABLE IF EXISTS #{db.table}_sources")
+      end)
+
+      if tenant?, do: compile_tenant_source(db, ledger, source)
+      compile_storage(db, storage, tenant?)
+
+      enrollment = %{
+        ledger: ledger,
+        storage: storage,
+        port: port,
+        tls_cacerts: root,
+        topics: [original["TopicArn"], west_topic],
+        source: source
+      }
+
+      compile_ledger(db, enrollment, context)
+
+      create_tables(db, tenant?)
+
+      if tenant?, do: enroll_topic(source, original["TopicArn"])
+
+      %{db: db, ledger: ledger, original: original, cert_path: cert_path, west_topic: west_topic}
+    end
+
+    def captured_deliveries(ctx) do
+      assert {:error, :key_unavailable} =
+               ctx.ledger |> Info.remote_key_profile(:publisher) |> Cache.warm()
+
+      for file <- @files do
+        expected = fixture_json(file)["Type"]
+
+        assert {:ok, :created, %{status: :processed, payload: %{"Type" => ^expected} = payload}} =
+                 Ingress.ingest(ctx.ledger, :events, fixture(file <> ".body"), %{})
+
+        assert conn(ctx, file).status == 200
+        refute Map.has_key?(payload, "UnsubscribeURL")
+        refute Map.has_key?(payload, "SubscribeURL")
+        refute Map.has_key?(payload, "Token")
       end
 
-      defp put_second_leaf(cert) do
-        key = {__MODULE__, :second_leaf}
-        :persistent_term.put(key, cert)
-        on_exit(fn -> :persistent_term.erase(key) end)
+      path = ctx.cert_path
+
+      assert_receive {:http_received, %{method: "GET", path: ^path, headers: %{"host" => @host}}}
+
+      refute_receive {:http_received, _}, 50
+    end
+
+    def raw_locator_refusals(ctx) do
+      details = fixture_json("03-Notification")
+      url = details["SigningCertURL"]
+      trace_dns()
+
+      for mutated <- [
+            String.replace(url, @host, String.upcase(@host)),
+            String.replace(url, @host, @host <> "."),
+            String.replace(url, @host, @host <> ":443"),
+            String.replace(url, @host, @host <> ":8443"),
+            url <> "?foo=bar",
+            url <> "#anchor",
+            String.replace(url, @host, "user@" <> @host),
+            String.replace(url, "Simple", "%53imple"),
+            String.replace(url, "Simple", "%2553imple"),
+            String.replace(url, "Simple", "sub/../Simple"),
+            String.replace(url, @host, @west)
+          ] do
+        bad = Map.put(details, "SigningCertURL", mutated)
+        assert {:error, %InvalidSignature{}} = ingest(ctx, bad)
+        assert conn(ctx, Jason.encode!(bad), :events).status == 400
       end
 
-      defp rollover_leaf do
-        template = File.read!(Path.join(@tls, "server-sns-san.pem"))
-        [{:Certificate, der, :not_encrypted}] = :public_key.pem_decode(template)
-        {:OTPCertificate, tbs, _, _} = :public_key.pkix_decode_cert(der, :otp)
-        signer = :public_key.generate_key({:rsa, 2048, 65_537})
-        public = {:RSAPublicKey, elem(signer, 2), elem(signer, 3)}
-        info = put_elem(elem(tbs, 7), 2, public)
-        tbs = tbs |> put_elem(2, :erlang.unique_integer([:positive])) |> put_elem(7, info)
-        cert = :public_key.pkix_sign(tbs, private_key("local-ca.key"))
-        {:public_key.pem_encode([{:Certificate, cert, :not_encrypted}]), signer}
+      for {field, value} <- [
+            {"SignatureVersion", "1"},
+            {"SignatureVersion", "3"},
+            {"Signature", "%%%"},
+            {"Signature", String.duplicate("%", 344)}
+          ] do
+        assert {:error, %InvalidSignature{}} = ingest(ctx, Map.put(details, field, value))
       end
 
-      defp private_key(name) do
-        [pem] = name |> then(&Path.join(@tls, &1)) |> File.read!() |> :public_key.pem_decode()
-        :public_key.pem_entry_decode(pem)
-      end
+      assert {:error, %UnknownSource{}} =
+               ingest(ctx, Map.update!(details, "TopicArn", &(&1 <> "-outside")))
 
-      defp signed(body, signer) do
-        names =
-          if body["Type"] == "Notification",
-            do: ~w(Message MessageId Timestamp TopicArn Type),
-            else: ~w(Message MessageId SubscribeURL Timestamp Token TopicArn Type)
+      refute_receive {:trace, _, :call, {:inet, :getaddr, _}}, 50
+      refute_receive {:http_received, _}, 50
 
-        canonical = Enum.map_join(names, fn field -> field <> "\n" <> body[field] <> "\n" end)
+      assert {:ok, :created, _} = ingest(ctx, details)
 
+      assert_receive {:trace, _, :call,
+                      {:inet, :getaddr, [~c"sns.us-east-2.amazonaws.com", :inet, _]}}
+
+      assert_receive {:http_received, %{method: "GET"}}
+    end
+
+    def signed_freshness(ctx) do
+      bytes = fixture("03-Notification.body")
+      assert {:error, %StaleTimestamp{}} = Ingress.ingest(ctx.ledger, :events, bytes, %{})
+
+      details = Jason.decode!(bytes)
+      assert {:error, %InvalidSignature{}} = ingest(ctx, Map.put(details, "Message", "forged"))
+      assert conn(ctx, "03-Notification").status == 400
+      assert [[0]] == ctx.db.repo.query!("SELECT count(*) FROM #{ctx.db.table}_receipts").rows
+    end
+
+    def certificate_rollover(ctx) do
+      {new_leaf, new_signer} = rollover_leaf()
+      old_signer = private_key("server.key")
+      first = fixture_json("03-Notification")
+      next_url = "https://" <> @west <> "/SimpleNotificationService-02.pem"
+
+      first = signed(first, old_signer)
+
+      second =
+        first
+        |> Map.put("TopicArn", ctx.west_topic)
+        |> Map.put("SigningCertURL", next_url)
+        |> signed(new_signer)
+
+      # Responses are served by the same TLS listener, with the CA enrolled
+      # up front and the second leaf first learned at its new resource.
+      put_second_leaf(new_leaf)
+
+      foreign =
+        second
+        |> Map.update!("TopicArn", &(&1 <> "-outside"))
+        |> signed(new_signer)
+
+      assert {:error, %UnknownSource{}} = ingest(ctx, foreign)
+      refute_receive {:http_received, _}, 20
+
+      assert {:ok, :created, first_row} = ingest(ctx, first)
+      assert {:ok, :created, second_row} = ingest(ctx, second)
+      refute first_row.id == second_row.id
+      assert {:ok, :duplicate, _} = ingest(ctx, first)
+      assert {:ok, :duplicate, _} = ingest(ctx, second)
+
+      path = ctx.cert_path
+      assert_receive {:http_received, %{path: ^path, headers: %{"host" => @host}}}
+
+      assert_receive {:http_received,
+                      %{path: "/SimpleNotificationService-02.pem", headers: %{"host" => @west}}}
+
+      refute_receive {:http_received, _}, 50
+    end
+
+    def signing_provenance(ctx) do
+      details = fixture_json("03-Notification")
+      path = "/SimpleNotificationService-02.pem"
+      put_second_leaf(File.read!(Path.join(@tls, "server-sns-regional-san.pem")))
+      url = "https://" <> @host <> path
+
+      signed = signed(Map.put(details, "SigningCertURL", url), private_key("server.key"))
+
+      assert {:error, %KeyUnavailable{}} = ingest(ctx, signed)
+      assert_receive {:http_received, %{path: ^path}}
+      assert [[0]] == ctx.db.repo.query!("SELECT count(*) FROM #{ctx.db.table}_receipts").rows
+    end
+
+    def bounded_key_fetches(ctx) do
+      details = fixture_json("03-Notification")
+
+      forged = fn id ->
         Map.put(
-          body,
-          "Signature",
-          canonical |> :public_key.sign(:sha256, signer) |> Base.encode64()
+          details,
+          "SigningCertURL",
+          "https://" <> @host <> "/SimpleNotificationService-" <> id <> ".pem"
         )
       end
 
-      defp eventually(condition, remaining \\ 50)
-      defp eventually(condition, 0), do: condition.()
+      first = Task.async(fn -> ingest(ctx, forged.("aa")) end)
+      assert_receive {:http_received, %{path: "/SimpleNotificationService-aa.pem"}}, 1_000
+      assert_receive {:key_receiver_waiting, receiver}
+      second = Task.async(fn -> ingest(ctx, forged.("aa")) end)
 
-      defp eventually(condition, remaining) do
-        condition.() or (Process.sleep(5) == :ok and eventually(condition, remaining - 1))
+      assert eventually(fn ->
+               Enum.any?(:sys.get_state(Cache).flights, fn {_, flight} ->
+                 length(flight.waiters) == 2
+               end)
+             end)
+
+      assert {:error, %KeyUnavailable{}} = ingest(ctx, forged.("bb"))
+      send(receiver, :release_key_request)
+      assert {:error, %KeyUnavailable{}} = Task.await(first)
+      assert {:error, %KeyUnavailable{}} = Task.await(second)
+      assert {:error, %KeyUnavailable{}} = ingest(ctx, forged.("aa"))
+      refute_receive {:http_received, _}, 50
+
+      # The negative entry did not consume the remaining authority burst.
+      third = Task.async(fn -> ingest(ctx, forged.("bb")) end)
+      assert_receive {:http_received, %{path: "/SimpleNotificationService-bb.pem"}}, 1_000
+      assert_receive {:key_receiver_waiting, receiver}
+      send(receiver, :release_key_request)
+      assert {:error, %KeyUnavailable{}} = Task.await(third)
+      assert {:error, %KeyUnavailable{}} = ingest(ctx, forged.("cc"))
+      refute_receive {:http_received, _}, 50
+    end
+
+    def durable_confirmation(ctx) do
+      bytes = fixture("01-SubscriptionConfirmation.body")
+      assert conn(ctx, bytes, :missing).status == 404
+
+      Process.put(:x509_test_paused, true)
+      assert conn(ctx, bytes, :events).status == 503
+      Process.delete(:x509_test_paused)
+      refute_receive {:http_received, _}, 50
+
+      forged = Map.put(ctx.original, "Token", "forged")
+      assert {:error, %InvalidSignature{}} = ingest(ctx, forged)
+      assert_receive {:http_received, %{path: path}}
+      assert path == ctx.cert_path
+
+      assert {:error, %UnknownSource{}} =
+               Ingress.ingest(ctx.ledger, :events, bytes, %{actor: :declined})
+
+      assert [[0]] == ctx.db.repo.query!("SELECT count(*) FROM #{ctx.db.table}_receipts").rows
+
+      assert [[0]] ==
+               ctx.db.repo.query!("SELECT count(*) FROM #{ctx.db.table}_subscriptions").rows
+
+      refute_receive {:http_received, _}, 50
+      assert conn(ctx, "01-SubscriptionConfirmation").status == 200
+
+      assert [[_]] =
+               ctx.db.repo.query!("SELECT reference FROM #{ctx.db.table}_subscriptions").rows
+
+      assert [[_]] =
+               ctx.db.repo.query!(
+                 "SELECT id FROM #{ctx.db.table}_receipts WHERE status = 'received'"
+               ).rows
+
+      refute_receive {:http_received, _}, 50
+
+      events = [
+        [:ash_hooks, :egress, :start],
+        [:ash_hooks, :egress, :stop],
+        [:ash_hooks, :ingress, :verify],
+        [:ash_hooks, :ingress, :dedup]
+      ]
+
+      attach(events)
+
+      log =
+        capture_log(fn ->
+          assert {:ok, 1} = Ingress.reap(ctx.ledger)
+          assert_receive {:http_received, %{path: confirmation_path} = request}
+          assert_confirmation_target(request, ctx.original)
+          assert String.starts_with?(confirmation_path, "/?")
+          assert conn(ctx, "01-SubscriptionConfirmation").status == 200
+        end)
+
+      assert safe_diagnostics?(log, ctx.original)
+
+      for event <- events do
+        assert_receive {:diagnostic, ^event, metadata}
+        assert safe_diagnostics?(inspect(metadata), ctx.original)
       end
 
-      defp ingest(ctx, body), do: Ingress.ingest(ctx.ledger, :events, Jason.encode!(body), %{})
+      assert {:ok, 0} = Ingress.reap(ctx.ledger)
+      refute_receive {:http_received, _}, 50
 
-      defp conn(ctx, file) do
-        headers = fixture(file <> ".headers.json") |> Jason.decode!()
-        conn(ctx, fixture(file <> ".body"), :events, Enum.to_list(headers))
+      assert conn(ctx, "06-UnsubscribeConfirmation").status == 200
+      assert {:ok, 0} = Ingress.reap(ctx.ledger)
+      refute_receive {:http_received, _}, 50
+    end
+
+    def confirmation_query_refusals(ctx) do
+      signer = private_key("server.key")
+      original = ctx.original
+      url = original["SubscribeURL"]
+
+      for changed <- [
+            String.replace(url, @host, @west),
+            String.replace(url, @host, @host <> ":443"),
+            String.replace(url, "/?", "/./?"),
+            url <> "&Unknown=extra",
+            url <> "&Action=ConfirmSubscription",
+            String.replace(url, "Action=", "%41ction="),
+            String.replace(url, "ConfirmSubscription", "Unsubscribe"),
+            String.replace(url, "Token=", "Token=x")
+          ] do
+        bytes = original |> Map.put("SubscribeURL", changed) |> signed(signer)
+        assert {:error, %UnknownSource{}} = ingest(ctx, bytes)
       end
 
-      defp conn(ctx, bytes, source, headers \\ []) do
-        opts = AshHooks.Plug.init(resource: ctx.ledger, source: source)
-        conn = %{Plug.Test.conn(:post, "/", bytes) | req_headers: headers}
-        AshHooks.Plug.call(conn, opts)
-      end
+      assert_receive {:http_received, %{path: path}}
+      assert path == ctx.cert_path
+      refute_receive {:http_received, _}, 50
+      assert {:ok, 0} = Ingress.reap(ctx.ledger)
+      assert [[0]] == ctx.db.repo.query!("SELECT count(*) FROM #{ctx.db.table}_receipts").rows
+    end
 
-      defp fixture(name), do: File.read!(Path.join(@fixtures, name))
-      defp fixture_json(name), do: fixture(name <> ".body") |> Jason.decode!()
+    def lost_confirmation_response(ctx) do
+      assert conn(ctx, "04-SubscriptionConfirmation").status == 200
+      assert_receive {:http_received, %{path: path}}
+      assert path == ctx.cert_path
 
-      defp compile_storage(storage, tenant?) do
-        Module.create(
-          storage,
-          quote do
-            use Ash.Resource,
-              data_layer: unquote(@layer),
-              domain: unquote(Domain),
-              validate_domain_inclusion?: false
+      assert {:ok, 1} = Ingress.reap(ctx.ledger, actor: :uncertain)
+      refute_receive {:http_received, _}, 50
 
-            unquote(backend(@table <> "_subscriptions"))
-            unquote(tenancy(tenant?))
+      assert {:ok, 1} = Ingress.reap(ctx.ledger)
+      assert_receive {:http_received, request}
+      assert_confirmation_target(request, fixture_json("04-SubscriptionConfirmation"))
+      assert_receive {:effect_applied, receiver}
+      send(receiver, :release_confirmation_response)
 
-            attributes do
-              uuid_primary_key :reference
-              attribute :topic_arn, :string, allow_nil?: false, constraints: [max_length: 256]
-              attribute :protected_token, :string, allow_nil?: false, sensitive?: true
-              attribute :confirmed, :boolean, allow_nil?: false, default: false
-            end
+      assert [[_]] =
+               ctx.db.repo.query!(
+                 "SELECT id FROM #{ctx.db.table}_receipts WHERE status = 'failed_retryable'"
+               ).rows
 
-            actions do
-              defaults [:read]
+      assert [[true]] == provider_state(ctx.db)
 
-              create :store do
-                accept [:reference, :topic_arn, :protected_token]
-              end
+      assert {:ok, 1} = Ingress.reap(ctx.ledger)
 
-              action :pending_subscription, :boolean do
-                argument :topic_arn, :string, allow_nil?: false, constraints: [max_length: 256]
-                argument :reference, :string, allow_nil?: false, constraints: [max_length: 36]
+      assert [[_]] =
+               ctx.db.repo.query!(
+                 "SELECT id FROM #{ctx.db.table}_receipts WHERE status = 'processed'"
+               ).rows
 
-                argument :token, :string,
-                  allow_nil?: false,
-                  sensitive?: true,
-                  constraints: [max_length: 2048]
+      refute_receive {:http_received, _}, 50
 
-                run fn input, ctx -> unquote(Host).stage(__MODULE__, input, ctx) end
-              end
+      assert conn(ctx, "01-SubscriptionConfirmation").status == 200
+      assert {:ok, 1} = Ingress.reap(ctx.ledger, actor: :expired)
 
-              action :reconcile_subscription, :struct do
-                constraints instance_of: AshHooks.ConfirmationPolicy.Reconciliation
-                argument :topic_arn, :string, allow_nil?: false, constraints: [max_length: 256]
-                argument :reference, :string, allow_nil?: false, constraints: [max_length: 36]
-                run fn input, ctx -> unquote(Host).reconcile(__MODULE__, input, ctx) end
-              end
-            end
-          end,
-          Macro.Env.location(__ENV__)
-        )
-      end
+      assert [[_]] =
+               ctx.db.repo.query!(
+                 "SELECT id FROM #{ctx.db.table}_receipts WHERE status = 'failed_permanent'"
+               ).rows
 
-      defp compile_ledger(ledger, storage, port, local_ca, topic, west_topic, context, source) do
-        anchors = if context[:rollover], do: local_ca, else: [fixture("AmazonRootCA1.pem")]
-        intermediates = if context[:rollover], do: [], else: [fixture("Amazon-RSA-2048-M04.pem")]
-        at = Map.get(context, :at, @instant)
-        control = if context[:auto], do: {:confirm_subscription, :subscriptions}, else: :manual
+      refute_receive {:http_received, _}, 50
+    end
 
-        source_opts =
-          if source do
-            quote do
-              source_record unquote(source)
-              source_alias :topic
-              source_resolution {:verified, {unquote(Host), :resolve, []}}
-            end
-          else
-            quote do
-              paused {unquote(Sender), :paused?, []}
-            end
-          end
+    def tenant_confirmation(ctx) do
+      binding = %RouteBinding{
+        declaration: :events,
+        authority: "certificate-test",
+        scope: %{},
+        topic: ctx.original["TopicArn"],
+        tenant: 2
+      }
 
-        Module.create(
-          ledger,
-          quote do
-            use Ash.Resource,
-              data_layer: unquote(@layer),
-              domain: unquote(Domain),
-              validate_domain_inclusion?: false,
-              extensions: [AshHooks, AshHooks.InboundDelivery]
+      bytes = fixture("01-SubscriptionConfirmation.body")
 
-            unquote(backend(@table <> "_receipts"))
-            unquote(tenancy(source != nil))
+      assert {:error, %UnknownSource{}} =
+               Ingress.ingest(ctx.ledger, :events, bytes, %{route_binding: binding})
 
-            inbound_delivery do
-              record_provider_alias unquote(if source, do: :on, else: :off)
-            end
+      correct = %{binding | tenant: 1}
 
-            attributes do
-              uuid_primary_key :id
-              timestamps()
-            end
+      assert {:error, %UnknownSource{}} =
+               Ingress.ingest(ctx.ledger, :events, bytes, %{
+                 route_binding: correct,
+                 actor: :declined
+               })
 
-            actions do
-              defaults [:read]
-            end
+      assert [[0]] ==
+               ctx.db.repo.query!("SELECT count(*) FROM #{ctx.db.table}_subscriptions").rows
 
-            webhooks do
-              remote_key_profile :publisher do
-                format :x509
-                partition :aws
-                authority "certificate-test"
-                trust_revision 1
-                topics unquote([topic, west_topic])
-                algorithms [:rsa_pkcs1_sha256]
-                intermediates unquote(intermediates)
-                anchors unquote(anchors)
-                fixture_time_ms unquote(at)
-                fixture_port unquote(port)
-                allow_loopback? true
-                tls_cacerts unquote(local_ca)
-              end
+      assert [[0]] == ctx.db.repo.query!("SELECT count(*) FROM #{ctx.db.table}_receipts").rows
 
-              confirmation_policy :subscriptions do
-                url unquote("https://" <> @host <> "/")
-                resource unquote(storage)
-                pending :pending_subscription
-                reconcile :reconcile_subscription
-                timeout_ms 750
-                fixture_port unquote(port)
-                allow_loopback? true
-                tls_cacerts unquote(local_ca)
-              end
+      assert {:ok, :created, %{status: :received}} =
+               Ingress.ingest(ctx.ledger, :events, bytes, %{route_binding: correct})
 
-              inbound :events do
-                provider unquote(Sender)
-                verification_keys {:remote, :publisher}
-                replay_protection {:signed_timestamp, 600, 60, 665}
-                verified_control unquote(control)
-                unquote(source_opts)
-              end
-            end
-          end,
-          Macro.Env.location(__ENV__)
-        )
-      end
+      assert [[1]] ==
+               ctx.db.repo.query!("SELECT tenant_id FROM #{ctx.db.table}_subscriptions").rows
 
-      unquote(
-        if postgres? do
-          quote do
-            defp backend(table) do
-              quote do
-                postgres do
-                  repo(unquote(Repo))
-                  table unquote(table)
-                end
-              end
-            end
-          end
-        else
-          quote do
-            defp backend(table) do
-              quote do
-                sqlite do
-                  repo(unquote(Repo))
-                  table unquote(table)
-                end
-              end
-            end
-          end
-        end
+      assert [[1]] == ctx.db.repo.query!("SELECT tenant_id FROM #{ctx.db.table}_receipts").rows
+      assert {:ok, 0} = Ingress.reap(ctx.ledger, tenant: 2)
+      assert_receive {:http_received, %{path: path}}
+      assert path == ctx.cert_path
+      refute_receive {:http_received, _}, 50
+
+      assert {:ok, 1} = Ingress.reap(ctx.ledger, tenant: 1)
+      assert_receive {:http_received, request}
+      assert_confirmation_target(request, ctx.original)
+    end
+
+    defp unload(module) do
+      :code.purge(module)
+      :code.delete(module)
+    end
+
+    defp compile_tenant_source(db, ledger, source) do
+      Module.create(
+        ledger,
+        quote do
+          use Ash.Resource,
+            data_layer: unquote(db.layer),
+            domain: unquote(Domain),
+            validate_domain_inclusion?: false,
+            extensions: [AshHooks.InboundDelivery]
+
+          unquote(backend(db, db.table <> "_receipts"))
+          unquote(tenancy(true))
+        end,
+        Macro.Env.location(__ENV__)
       )
 
-      defp create_tables(tenant?) do
-        {uuid, json, timestamp} =
-          unquote(
-            if postgres?, do: {"UUID", "JSONB", "TIMESTAMP(6)"}, else: {"TEXT", "TEXT", "TEXT"}
-          )
+      Module.create(
+        source,
+        quote do
+          use Ash.Resource,
+            data_layer: unquote(db.layer),
+            domain: unquote(Domain),
+            validate_domain_inclusion?: false,
+            extensions: [AshHooks.InboundSource]
 
-        tenant_column = if tenant?, do: ", tenant_id INTEGER NOT NULL", else: ""
-        tenant_index = if tenant?, do: ", tenant_id", else: ""
-        provider_alias = if tenant?, do: ", provider_alias TEXT", else: ""
+          unquote(backend(db, db.table <> "_sources"))
+          unquote(tenancy(true))
 
-        Repo.query!("""
-        CREATE TABLE #{@table}_receipts (
-          id #{uuid} PRIMARY KEY NOT NULL,
-          provider TEXT NOT NULL, external_event_id TEXT NOT NULL,
-          external_event_type TEXT, payload #{json} NOT NULL, payload_digest TEXT NOT NULL,
-          status TEXT NOT NULL, fencing_token INTEGER NOT NULL, lease_expires_at #{timestamp},
-          error_class TEXT, attempts INTEGER NOT NULL,
-          inserted_at #{timestamp} NOT NULL, updated_at #{timestamp} NOT NULL
-          #{tenant_column} #{provider_alias}
+          inbound_source do
+            ledger unquote(ledger)
+            verified_enrollment :on
+            providers topic: unquote(Sender)
+          end
+        end,
+        Macro.Env.location(__ENV__)
+      )
+
+      unload(ledger)
+    end
+
+    defp enroll_topic(source, topic) do
+      Phase.run(source, 1, fn _source_query ->
+        Ash.create!(
+          source,
+          %{
+            source: :events,
+            provider: :topic,
+            verified_authority: "certificate-test",
+            verified_subject_kind: :topic,
+            verified_subject_id: topic,
+            verified_topic: topic,
+            verified_enrollment_id: "enrolled-topic"
+          },
+          tenant: 1,
+          action: :enroll_verified_source
         )
-        """)
+      end)
+    end
 
-        Repo.query!("""
-        CREATE UNIQUE INDEX #{@table}_unique_ingest_index
-          ON #{@table}_receipts (provider, external_event_id#{tenant_index})
-        """)
+    defp tenancy(false), do: nil
 
-        Repo.query!("""
-        CREATE TABLE #{@table}_subscriptions (
-          reference #{uuid} PRIMARY KEY NOT NULL, topic_arn TEXT NOT NULL,
-          protected_token TEXT NOT NULL, confirmed BOOLEAN NOT NULL DEFAULT FALSE
-          #{tenant_column}
-        )
-        """)
+    defp tenancy(true) do
+      quote do
+        attributes do
+          attribute :tenant_id, :integer, allow_nil?: false
+        end
 
-        if tenant? do
-          Repo.query!("""
-          CREATE TABLE #{@table}_sources (
-            id #{uuid} PRIMARY KEY NOT NULL, tenant_id INTEGER NOT NULL,
-            source TEXT NOT NULL, provider TEXT NOT NULL, paused BOOLEAN NOT NULL,
-            verified_authority TEXT NOT NULL, verified_enrollment_id TEXT NOT NULL UNIQUE,
-            verified_subject_kind TEXT NOT NULL, verified_subject_id TEXT NOT NULL,
-            verified_topic TEXT, verified_revision BIGINT NOT NULL,
-            UNIQUE (tenant_id, source)
-          )
-          """)
+        multitenancy do
+          strategy :attribute
+          attribute :tenant_id
         end
       end
     end
-  end
-end
 
-if Code.ensure_loaded?(Plug.Test) do
+    defp provider_state(db) do
+      sql = "SELECT CASE WHEN confirmed THEN 1 ELSE 0 END FROM #{db.table}_subscriptions"
+      db.repo.query!(sql).rows |> Enum.map(fn [result] -> [result == 1] end)
+    end
+
+    defp trace_dns do
+      pid = Process.whereis(Cache)
+      :erlang.trace_pattern({:inet, :getaddr, 3}, true, [:local])
+      :erlang.trace(pid, true, [:call, :set_on_spawn])
+
+      on_exit(fn ->
+        :erlang.trace_pattern({:inet, :getaddr, 3}, false, [:local])
+      end)
+    end
+
+    defp attach(events) do
+      id = make_ref()
+      :ok = :telemetry.attach_many(id, events, &__MODULE__.capture_event/4, self())
+      on_exit(fn -> :telemetry.detach(id) end)
+    end
+
+    def capture_event(event, measurements, metadata, owner),
+      do: send(owner, {:diagnostic, event, {measurements, metadata}})
+
+    defp safe_diagnostics?(text, fields) do
+      not String.contains?(text, [
+        "Action=ConfirmSubscription",
+        fields["Token"],
+        fields["SubscribeURL"],
+        "test response material"
+      ])
+    end
+
+    defp assert_confirmation_target(request, fields) do
+      query = request.path |> String.trim_leading("/?") |> URI.decode_query()
+      assert request.method == "GET" and request.headers["host"] == @host
+
+      valid =
+        query == %{
+          "Action" => "ConfirmSubscription",
+          "TopicArn" => fields["TopicArn"],
+          "Token" => fields["Token"]
+        }
+
+      assert valid
+    end
+
+    defp receiver_response(context, cert_path, db) do
+      owner = self()
+      rollover = context[:rollover]
+      hold = context[:hold]
+      lose = context[:lose_response]
+
+      fn
+        "/?" <> query ->
+          topic = URI.decode_query(query)["TopicArn"]
+
+          db.repo.query!(
+            "UPDATE #{db.table}_subscriptions SET confirmed = TRUE WHERE topic_arn = " <>
+              db.parameter,
+            [topic]
+          )
+
+          if lose do
+            send(owner, {:effect_applied, self()})
+
+            receive do
+              :release_confirmation_response -> :ok
+            after
+              3_000 -> :ok
+            end
+          end
+
+          [body: "test response material"]
+
+        ^cert_path ->
+          cert =
+            if rollover,
+              do: File.read!(Path.join(@tls, "server-sns-san.pem")),
+              else: fixture("SigningCertURL-01.pem")
+
+          [body: cert]
+
+        "/SimpleNotificationService-02.pem" ->
+          [body: :persistent_term.get({__MODULE__, :second_leaf})]
+
+        _path when hold ->
+          send(owner, {:key_receiver_waiting, self()})
+
+          receive do
+            :release_key_request -> [status: 404]
+          after
+            1_500 -> [status: 408]
+          end
+
+        _path ->
+          [status: 404]
+      end
+    end
+
+    defp put_second_leaf(cert) do
+      key = {__MODULE__, :second_leaf}
+      :persistent_term.put(key, cert)
+      on_exit(fn -> :persistent_term.erase(key) end)
+    end
+
+    defp rollover_leaf do
+      template = File.read!(Path.join(@tls, "server-sns-san.pem"))
+      [{:Certificate, der, :not_encrypted}] = :public_key.pem_decode(template)
+      {:OTPCertificate, tbs, _, _} = :public_key.pkix_decode_cert(der, :otp)
+      signer = :public_key.generate_key({:rsa, 2048, 65_537})
+      public = {:RSAPublicKey, elem(signer, 2), elem(signer, 3)}
+      info = put_elem(elem(tbs, 7), 2, public)
+      tbs = tbs |> put_elem(2, :erlang.unique_integer([:positive])) |> put_elem(7, info)
+      cert = :public_key.pkix_sign(tbs, private_key("local-ca.key"))
+      {:public_key.pem_encode([{:Certificate, cert, :not_encrypted}]), signer}
+    end
+
+    defp private_key(name) do
+      [pem] = name |> then(&Path.join(@tls, &1)) |> File.read!() |> :public_key.pem_decode()
+      :public_key.pem_entry_decode(pem)
+    end
+
+    defp signed(body, signer) do
+      names =
+        if body["Type"] == "Notification",
+          do: ~w(Message MessageId Timestamp TopicArn Type),
+          else: ~w(Message MessageId SubscribeURL Timestamp Token TopicArn Type)
+
+      canonical = Enum.map_join(names, fn field -> field <> "\n" <> body[field] <> "\n" end)
+
+      Map.put(
+        body,
+        "Signature",
+        canonical |> :public_key.sign(:sha256, signer) |> Base.encode64()
+      )
+    end
+
+    defp eventually(condition, remaining \\ 50)
+    defp eventually(condition, 0), do: condition.()
+
+    defp eventually(condition, remaining) do
+      condition.() or (Process.sleep(5) == :ok and eventually(condition, remaining - 1))
+    end
+
+    defp ingest(ctx, body), do: Ingress.ingest(ctx.ledger, :events, Jason.encode!(body), %{})
+
+    defp conn(ctx, file) do
+      headers = fixture(file <> ".headers.json") |> Jason.decode!()
+      conn(ctx, fixture(file <> ".body"), :events, Enum.to_list(headers))
+    end
+
+    defp conn(ctx, bytes, source, headers \\ []) do
+      opts = AshHooks.Plug.init(resource: ctx.ledger, source: source)
+      conn = %{Plug.Test.conn(:post, "/", bytes) | req_headers: headers}
+      AshHooks.Plug.call(conn, opts)
+    end
+
+    defp fixture(name), do: File.read!(Path.join(@fixtures, name))
+    defp fixture_json(name), do: fixture(name <> ".body") |> Jason.decode!()
+
+    defp compile_storage(db, storage, tenant?) do
+      Module.create(
+        storage,
+        quote do
+          use Ash.Resource,
+            data_layer: unquote(db.layer),
+            domain: unquote(Domain),
+            validate_domain_inclusion?: false
+
+          unquote(backend(db, db.table <> "_subscriptions"))
+          unquote(tenancy(tenant?))
+
+          attributes do
+            uuid_primary_key :reference
+            attribute :topic_arn, :string, allow_nil?: false, constraints: [max_length: 256]
+            attribute :protected_token, :string, allow_nil?: false, sensitive?: true
+            attribute :confirmed, :boolean, allow_nil?: false, default: false
+          end
+
+          actions do
+            defaults [:read]
+
+            create :store do
+              accept [:reference, :topic_arn, :protected_token]
+            end
+
+            action :pending_subscription, :boolean do
+              argument :topic_arn, :string, allow_nil?: false, constraints: [max_length: 256]
+              argument :reference, :string, allow_nil?: false, constraints: [max_length: 36]
+
+              argument :token, :string,
+                allow_nil?: false,
+                sensitive?: true,
+                constraints: [max_length: 2048]
+
+              run fn input, ctx -> unquote(Host).stage(__MODULE__, input, ctx) end
+            end
+
+            action :reconcile_subscription, :struct do
+              constraints instance_of: AshHooks.ConfirmationPolicy.Reconciliation
+              argument :topic_arn, :string, allow_nil?: false, constraints: [max_length: 256]
+              argument :reference, :string, allow_nil?: false, constraints: [max_length: 36]
+              run fn input, ctx -> unquote(Host).reconcile(__MODULE__, input, ctx) end
+            end
+          end
+        end,
+        Macro.Env.location(__ENV__)
+      )
+    end
+
+    defp compile_ledger(db, enrollment, context) do
+      %{ledger: ledger, source: source, tls_cacerts: local_ca} = enrollment
+      anchors = if context[:rollover], do: local_ca, else: [fixture("AmazonRootCA1.pem")]
+      intermediates = if context[:rollover], do: [], else: [fixture("Amazon-RSA-2048-M04.pem")]
+      at = Map.get(context, :at, @instant)
+      control = if context[:auto], do: {:confirm_subscription, :subscriptions}, else: :manual
+
+      source_opts =
+        if source do
+          quote do
+            source_record unquote(source)
+            source_alias :topic
+            source_resolution {:verified, {unquote(Host), :resolve, []}}
+          end
+        else
+          quote do
+            paused {unquote(Sender), :paused?, []}
+          end
+        end
+
+      Module.create(
+        ledger,
+        quote do
+          use Ash.Resource,
+            data_layer: unquote(db.layer),
+            domain: unquote(Domain),
+            validate_domain_inclusion?: false,
+            extensions: [AshHooks, AshHooks.InboundDelivery]
+
+          unquote(backend(db, db.table <> "_receipts"))
+          unquote(tenancy(source != nil))
+
+          inbound_delivery do
+            record_provider_alias unquote(if source, do: :on, else: :off)
+          end
+
+          attributes do
+            uuid_primary_key :id
+            timestamps()
+          end
+
+          actions do
+            defaults [:read]
+          end
+
+          webhooks do
+            remote_key_profile :publisher do
+              format :x509
+              partition :aws
+              authority "certificate-test"
+              trust_revision 1
+              topics unquote(enrollment.topics)
+              algorithms [:rsa_pkcs1_sha256]
+              intermediates unquote(intermediates)
+              anchors unquote(anchors)
+              fixture_time_ms unquote(at)
+              fixture_port unquote(enrollment.port)
+              allow_loopback? true
+              tls_cacerts unquote(local_ca)
+            end
+
+            confirmation_policy :subscriptions do
+              url unquote("https://" <> @host <> "/")
+              resource unquote(enrollment.storage)
+              pending :pending_subscription
+              reconcile :reconcile_subscription
+              timeout_ms 750
+              fixture_port unquote(enrollment.port)
+              allow_loopback? true
+              tls_cacerts unquote(local_ca)
+            end
+
+            inbound :events do
+              provider unquote(Sender)
+              verification_keys {:remote, :publisher}
+              replay_protection {:signed_timestamp, 600, 60, 665}
+              verified_control unquote(control)
+              unquote(source_opts)
+            end
+          end
+        end,
+        Macro.Env.location(__ENV__)
+      )
+    end
+
+    defp backend(%{layer: AshPostgres.DataLayer, repo: repo}, table) do
+      quote do
+        postgres do
+          repo(unquote(repo))
+          table unquote(table)
+        end
+      end
+    end
+
+    defp backend(%{layer: AshSqlite.DataLayer, repo: repo}, table) do
+      quote do
+        sqlite do
+          repo(unquote(repo))
+          table unquote(table)
+        end
+      end
+    end
+
+    defp create_tables(db, tenant?) do
+      {uuid, json, timestamp} = db.types
+
+      tenant_column = if tenant?, do: ", tenant_id INTEGER NOT NULL", else: ""
+      tenant_index = if tenant?, do: ", tenant_id", else: ""
+      provider_alias = if tenant?, do: ", provider_alias TEXT", else: ""
+
+      db.repo.query!("""
+      CREATE TABLE #{db.table}_receipts (
+        id #{uuid} PRIMARY KEY NOT NULL,
+        provider TEXT NOT NULL, external_event_id TEXT NOT NULL,
+        external_event_type TEXT, payload #{json} NOT NULL, payload_digest TEXT NOT NULL,
+        status TEXT NOT NULL, fencing_token INTEGER NOT NULL, lease_expires_at #{timestamp},
+        error_class TEXT, attempts INTEGER NOT NULL,
+        inserted_at #{timestamp} NOT NULL, updated_at #{timestamp} NOT NULL
+        #{tenant_column} #{provider_alias}
+      )
+      """)
+
+      db.repo.query!("""
+      CREATE UNIQUE INDEX #{db.table}_unique_ingest_index
+        ON #{db.table}_receipts (provider, external_event_id#{tenant_index})
+      """)
+
+      db.repo.query!("""
+      CREATE TABLE #{db.table}_subscriptions (
+        reference #{uuid} PRIMARY KEY NOT NULL, topic_arn TEXT NOT NULL,
+        protected_token TEXT NOT NULL, confirmed BOOLEAN NOT NULL DEFAULT FALSE
+        #{tenant_column}
+      )
+      """)
+
+      if tenant? do
+        db.repo.query!("""
+        CREATE TABLE #{db.table}_sources (
+          id #{uuid} PRIMARY KEY NOT NULL, tenant_id INTEGER NOT NULL,
+          source TEXT NOT NULL, provider TEXT NOT NULL, paused BOOLEAN NOT NULL,
+          verified_authority TEXT NOT NULL, verified_enrollment_id TEXT NOT NULL UNIQUE,
+          verified_subject_kind TEXT NOT NULL, verified_subject_id TEXT NOT NULL,
+          verified_topic TEXT, verified_revision BIGINT NOT NULL,
+          UNIQUE (tenant_id, source)
+        )
+        """)
+      end
+    end
+  end
+
   defmodule AshHooks.X509IngressTest do
-    use AshHooks.X509IngressTest.Cases, postgres?: false
+    use AshHooks.X509IngressTest.Cases, :sqlite
   end
 
   defmodule AshHooks.X509IngressPostgresTest do
-    use AshHooks.X509IngressTest.Cases, postgres?: true
+    use AshHooks.X509IngressTest.Cases, :postgres
   end
 end
