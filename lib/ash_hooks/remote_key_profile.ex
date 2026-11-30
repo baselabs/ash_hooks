@@ -2,14 +2,15 @@ defmodule AshHooks.RemoteKeyProfile do
   @moduledoc """
   A host-declared public-key authority, compiled by the AshHooks DSL.
 
-  A profile binds an issuer and audience to one exact HTTPS endpoint, allowed
-  signature algorithms, and bounded retrieval policy. Source records may
-  enroll a separate audience and exact URL within the same HTTPS origin.
-  Replace the cache namespace when changing static trust policy.
+  A JWKS profile binds an issuer and audience to an exact HTTPS endpoint.
+  Source records may enroll a separate audience and exact URL within the
+  same origin. An X.509 profile binds the covered topics to their regional
+  certificate origins and signing certificate trust. Both formats constrain
+  algorithms and retrieval work and version the cache namespace.
   """
 
   alias AshHooks.Egress
-  alias AshHooks.VerificationKeys.Jwks
+  alias AshHooks.VerificationKeys.{FieldSignature, Jwks, X509}
 
   @derive {Inspect, except: [:url, :tls_cacerts]}
   defstruct [
@@ -20,6 +21,9 @@ defmodule AshHooks.RemoteKeyProfile do
     :issuer,
     :audience,
     :algorithms,
+    :partition,
+    :fixture_time_ms,
+    :fixture_port,
     :__spark_metadata__,
     format: :jwks,
     freshness_ms: 300_000,
@@ -27,16 +31,25 @@ defmodule AshHooks.RemoteKeyProfile do
     max_response_bytes: 65_536,
     max_body_bytes: 1_048_576,
     tls_cacerts: [],
-    allow_loopback?: false
+    allow_loopback?: false,
+    topics: [],
+    intermediates: [],
+    anchors: []
   ]
 
   @type t :: %__MODULE__{
           name: atom(),
           authority: String.t(),
           trust_revision: pos_integer(),
-          format: :jwks,
-          url: String.t(),
-          issuer: String.t(),
+          format: :jwks | :x509,
+          url: String.t() | nil,
+          issuer: String.t() | nil,
+          partition: :aws | nil,
+          topics: [String.t()],
+          intermediates: [binary()],
+          anchors: [binary()],
+          fixture_time_ms: non_neg_integer() | nil,
+          fixture_port: pos_integer() | nil,
           audience: String.t() | nil,
           algorithms: [AshHooks.Custody.PublicKey.kind()],
           freshness_ms: pos_integer(),
@@ -57,10 +70,36 @@ defmodule AshHooks.RemoteKeyProfile do
       not valid_limits?(profile) ->
         {:error, "remote key limits exceed the package ceilings"}
 
-      # allow_loopback? skips the egress resolve-and-pin defense. Like the
-      # worker's validate_destination: false, it is the loopback test seam.
-      profile.allow_loopback? and Mix.env() != :test ->
-        {:error, "allow_loopback? is the loopback test seam; refusing it outside :test"}
+      # Loopback fixtures retain DNS resolution and TLS identity and relax
+      # the public-address requirement only in the test build.
+      (profile.allow_loopback? or profile.fixture_time_ms != nil or profile.fixture_port != nil) and
+          Mix.env() != :test ->
+        {:error, "loopback and fixture clocks are refused outside :test"}
+
+      true ->
+        validate_format(profile)
+    end
+  end
+
+  defp valid_binding?(profile) do
+    identifier?(profile.authority, 128) and
+      profile.trust_revision in 1..9_223_372_036_854_775_807 and
+      Jwks.algorithms?(profile.algorithms)
+  end
+
+  defp valid_limits?(profile) do
+    maximum = if profile.format == :x509, do: 3_600_000, else: 300_000
+
+    profile.freshness_ms in 1..maximum and profile.timeout_ms in 1..2_000 and
+      profile.max_response_bytes in 1..65_536 and profile.max_body_bytes in 1..1_048_576 and
+      length(profile.tls_cacerts) <= 8 and Enum.all?(profile.tls_cacerts, &certificate_size?/1)
+  end
+
+  defp validate_format(%{format: :jwks} = profile) do
+    cond do
+      not identifier?(profile.issuer, 256) or
+          (profile.audience != nil and not identifier?(profile.audience, 256)) ->
+        {:error, "invalid remote trust identity or algorithms"}
 
       not match?({:ok, _}, destination(profile, profile.url)) ->
         {:error, "invalid JWKS HTTPS URL"}
@@ -70,18 +109,26 @@ defmodule AshHooks.RemoteKeyProfile do
     end
   end
 
-  defp valid_binding?(profile) do
-    identifier?(profile.authority, 128) and identifier?(profile.issuer, 256) and
-      (is_nil(profile.audience) or identifier?(profile.audience, 256)) and
-      profile.trust_revision in 1..9_223_372_036_854_775_807 and
-      Jwks.algorithms?(profile.algorithms)
+  defp validate_format(%{format: :x509} = profile) do
+    with :aws <- profile.partition,
+         true <- profile.algorithms == [:rsa_pkcs1_sha256],
+         true <- Enum.all?([profile.url, profile.issuer, profile.audience], &is_nil/1),
+         true <- profile.allow_loopback? == profile.fixture_port in 1..65_535,
+         true <- length(profile.topics) in 1..64,
+         true <- Enum.all?(profile.topics, &match?({:ok, _}, FieldSignature.topic_region(&1))),
+         true <- length(Enum.uniq(profile.topics)) == length(profile.topics),
+         {:ok, intermediates} <- X509.bundle(profile.intermediates),
+         {:ok, anchors} <- X509.bundle(profile.anchors) do
+      {:ok, %{profile | intermediates: intermediates, anchors: anchors}}
+    else
+      _ ->
+        {:error,
+         "X.509 requires the aws partition, enrolled SNS topics, RSA SHA-256 and valid CA bundles"}
+    end
   end
 
-  defp valid_limits?(profile) do
-    profile.freshness_ms in 1..300_000 and profile.timeout_ms in 1..2_000 and
-      profile.max_response_bytes in 1..65_536 and profile.max_body_bytes in 1..1_048_576 and
-      length(profile.tls_cacerts) <= 8 and Enum.all?(profile.tls_cacerts, &certificate_size?/1)
-  end
+  @doc false
+  def validation_time(%{fixture_time_ms: time}), do: time || System.system_time(:millisecond)
 
   defp certificate_size?(bytes), do: byte_size(bytes) in 1..16_384
 
@@ -92,6 +139,21 @@ defmodule AshHooks.RemoteKeyProfile do
   def identifier?(_value, _max), do: false
 
   @doc false
+  def destination(%__MODULE__{format: :x509} = profile, url) do
+    if Enum.any?(profile.topics, fn topic ->
+         {:ok, region} = FieldSignature.topic_region(topic)
+         FieldSignature.locator?(url, region)
+       end) do
+      Egress.destination(url,
+        destination_id: profile.authority,
+        fixture_port: profile.fixture_port,
+        validate_destination: not profile.allow_loopback?
+      )
+    else
+      {:error, :invalid_location}
+    end
+  end
+
   def destination(%__MODULE__{} = profile, url) do
     with {:ok, target} <- origin(url),
          {:ok, ^target} <- origin(profile.url) do

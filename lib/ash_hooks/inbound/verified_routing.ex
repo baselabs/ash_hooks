@@ -16,6 +16,9 @@ defmodule AshHooks.Inbound.VerifiedRouting do
       {:independent, kind} ->
         kind?(kind) and function_exported?(provider, :assert_source_binding, 2)
 
+      {:facts, :topic, "TopicArn", "TopicArn"} ->
+        field_projection?(provider)
+
       {origin, kind, subject, topic} when origin in [:body, :facts] ->
         kind?(kind) and projection_fields?(subject, topic) and covered_origin?(provider, origin)
 
@@ -42,6 +45,12 @@ defmodule AshHooks.Inbound.VerifiedRouting do
   defp projection_fields?(subject, topic) do
     RemoteKeyProfile.identifier?(subject, 128) and
       (is_nil(topic) or (topic != subject and RemoteKeyProfile.identifier?(topic, 128)))
+  end
+
+  defp field_projection?(provider) do
+    function_exported?(provider, :__ash_hooks_scheme__, 0) and
+      Provider.generated_callback?(provider, {:verify_signature, 3}) and
+      match?(%{signature: {:sns_v2, _}}, provider.__ash_hooks_scheme__())
   end
 
   defp covered_origin?(provider, origin) do

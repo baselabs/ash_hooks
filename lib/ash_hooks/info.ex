@@ -3,7 +3,7 @@ defmodule AshHooks.Info do
   Reads compiled webhook declarations and delivery configuration.
   """
 
-  alias AshHooks.RemoteKeyProfile
+  alias AshHooks.{ConfirmationPolicy, RemoteKeyProfile}
   alias Spark.Dsl.Extension
 
   @doc "All webhook entities (inbound + outbound) declared on `resource`."
@@ -24,6 +24,14 @@ defmodule AshHooks.Info do
     resource
     |> Extension.get_entities([:webhooks])
     |> Enum.find(&(is_struct(&1, RemoteKeyProfile) and &1.name == name))
+  end
+
+  @doc "The named signed-confirmation policy declared on the resource, if any."
+  @spec confirmation_policy(Ash.Resource.t(), atom()) :: %ConfirmationPolicy{} | nil
+  def confirmation_policy(resource, name) do
+    resource
+    |> Extension.get_entities([:webhooks])
+    |> Enum.find(&(is_struct(&1, ConfirmationPolicy) and &1.name == name))
   end
 
   @doc "The outbound declaration for `event`, if any."

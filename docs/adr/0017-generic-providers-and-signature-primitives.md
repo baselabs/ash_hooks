@@ -47,6 +47,12 @@ the shared JSON policy and decoder precedence.
   encoding rules. Public primitives support protocols that need custom input
   construction without duplicating those mechanisms.
 
+The declared SNS v2 field scheme pins RSA PKCS#1 SHA-256 and the canonical
+fields for each message type. Ingress validates the version and raw
+certificate selector under the enrolled topic before egress. The provider
+projects only covered facts and time. The receipt fence binds the signed
+topic, type and message ID. Legacy challenge callbacks retain their order.
+
 ## Consequences
 
 Moving from removed modules is a major-version migration. Hosts supply provider

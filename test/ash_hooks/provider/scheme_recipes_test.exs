@@ -1,6 +1,7 @@
 defmodule AshHooks.Provider.SchemeRecipesTest do
   use ExUnit.Case, async: true
   alias AshHooks.Test.Documentation, as: Docs
+  alias AshHooks.VerificationKeys.X509
 
   setup context do
     Docs.track_test(context)
@@ -102,6 +103,28 @@ defmodule AshHooks.Provider.SchemeRecipesTest do
 
       assert_default_event!(provider)
     end
+  end
+
+  test "the SNS v2 guide verifies a captured notification with its signing chain" do
+    provider = Docs.compile("verify-sns-v2-provider")
+    fixtures = "test/fixtures/sns_v2"
+
+    {:ok, intermediates} =
+      X509.bundle([File.read!(Path.join(fixtures, "Amazon-RSA-2048-M04.pem"))])
+
+    {:ok, anchors} = X509.bundle([File.read!(Path.join(fixtures, "AmazonRootCA1.pem"))])
+
+    {:ok, key, _expiry} =
+      X509.validate(
+        File.read!(Path.join(fixtures, "SigningCertURL-01.pem")),
+        %{anchors: anchors, intermediates: intermediates},
+        DateTime.to_unix(~U[2026-11-30 01:48:00Z], :millisecond)
+      )
+
+    raw = File.read!(Path.join(fixtures, "02-Notification.body"))
+
+    assert {:ok, %AshHooks.Provider.SignedTimestamp{facts: %{"Type" => "Notification"}}} =
+             provider.verify_signature(raw, %{}, key)
   end
 
   test "GitHub prefix and lowercase hex match the published Hello World example" do

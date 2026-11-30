@@ -13,3 +13,16 @@ regexes = [
   '''^0b56c93f30784936100cc12e249dd143dbe61a42cea85c2e6cd3f718198d9c8c$''',
   '''^f56153af3ad5caebb848c609d3352f626ef57ed4509b467be9b3c2a1f6ff6c85$''',
 ]
+
+[[rules]]
+id = "generic-api-key"
+
+  [[rules.allowlists]]
+  description = "Revoked confirmation tokens in the approved immutable SNS v2 captures"
+  condition = "AND"
+  regexTarget = "line"
+  paths = ['''^test/fixtures/sns_v2/(01-SubscriptionConfirmation|04-SubscriptionConfirmation|06-UnsubscribeConfirmation)\.body$''']
+  regexes = [
+    '''^\s*"Token"\s*:\s*"[0-9A-Fa-f]{256}",?\s*$''',
+    '''^\s*"SubscribeURL"\s*:\s*"https://sns\.us-east-2\.amazonaws\.com/\?Action=ConfirmSubscription&TopicArn=[^"&]+&Token=[0-9A-Fa-f]{256}",?\s*$''',
+  ]

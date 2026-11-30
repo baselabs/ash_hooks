@@ -57,6 +57,12 @@ consumers. Verify captured body bytes rather than reconstructed parsed parameter
 Automatic 202 acknowledgment requires host-owned asynchronous orchestration; the
 provided adapter returns the synchronous ingress result.
 
+An X.509 route verifies signed control messages through the same direct
+ingress and Plug paths as notifications. Admission checks freshness and
+enrollment and commits a confirmation receipt and protected token reference
+before acknowledgment. The host's recovery schedule drives the control with
+a fenced claim. An unsubscribe notice only records verified metadata.
+
 ## Consequences
 
 Hosts mount the adapter outside browser-session pipelines, configure the

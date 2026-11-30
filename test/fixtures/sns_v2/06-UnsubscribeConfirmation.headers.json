@@ -1,0 +1,7 @@
+{
+  "content-type": "text/plain; charset=UTF-8",
+  "x-amz-sns-message-id": "6f1f393a-cb77-4b32-a12b-bdda88bf2288",
+  "x-amz-sns-message-type": "UnsubscribeConfirmation",
+  "x-amz-sns-subscription-arn": "arn:aws:sns:us-east-2:234371409422:ash-hooks-sns-capture-topic:f5389ba7-d2ac-4e2a-aecc-035819ee79b0",
+  "x-amz-sns-topic-arn": "arn:aws:sns:us-east-2:234371409422:ash-hooks-sns-capture-topic"
+}

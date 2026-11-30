@@ -48,7 +48,8 @@ defmodule AshHooks.Http.Engine do
 
       lines =
         [
-          {"host", Target.host_header(target.host, target.port, target.uri.scheme)},
+          {"host",
+           Target.host_header(target.host, target.uri.port || target.port, target.uri.scheme)},
           {"connection", "close"},
           {"content-length", Integer.to_string(byte_size(body || ""))}
         ] ++ headers

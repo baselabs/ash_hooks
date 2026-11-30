@@ -5,11 +5,8 @@ signature scheme in one small provider module, and the package does the
 cryptography: constant-time comparison, replay windows, key rotation, and
 fail-closed handling of every malformed input.
 
-There are no built-in vendor verifiers. A sender's documentation is the
-authority on its scheme, and a sender can change its scheme without waiting for
-a new ash_hooks release. The recipes below show how to configure common scheme
-shapes. The recipes demonstrate application-defined signature shapes. Use the
-sender's documentation to configure its actual contract.
+The host declares every provider. Use the sender's published signing contract
+to choose the scheme and configure the inbound route.
 
 ## The shape of a provider
 
@@ -146,8 +143,8 @@ for the key you pinned; ash_hooks does not check its chain, expiry, or
 revocation. An Ed25519 key can also be its 32 raw bytes, decoded with
 `key_encoding`.
 
-Keys come only from your configuration. ash_hooks never fetches a key from a URL,
-a header, or the token being verified.
+Local keys come from your configuration. Remote verification requires an
+enrolled profile that constrains candidate keys to approved destinations.
 
 Custody sources supply an `AshHooks.Custody.Key`, alone or in a rotation list
 with byte keys. Encodings and prefixes apply to byte keys only; custody already
@@ -155,6 +152,108 @@ holds decoded material and asserts its stored kind. Source records can instead
 supply an `AshHooks.Custody.PublicKey`, which pins the algorithm, digest, RSA
 padding, and ECDSA curve. An HMAC provider refuses that struct. See
 [key custody and lifecycle](key-custody.md) for the host custodian and registry.
+
+### Amazon SNS SignatureVersion 2
+
+Set the topic's `SignatureVersion` to `2`. Declare `:line` for notifications
+whose Message fits on one line or `:json` when the topic delivers one complete
+JSON value in Message. The signature covers the decoded string as sent, including
+its JSON whitespace. Notification handlers receive only covered fields. Set up
+the provider for the commercial AWS partition as follows.
+
+<!-- tested: verify-sns-v2-provider -->
+```elixir
+defmodule MyApp.Webhooks.Sns do
+  use AshHooks.Provider,
+    verify: [
+      algorithm: :rsa_pkcs1_sha256,
+      signature: {:sns_v2, :line},
+      signed_timestamp: {{:body_field, "Timestamp"}, 86_400, 60, 5}
+    ]
+end
+```
+
+Start `{AshHooks.VerificationKeys.Cache, []}` under the application's
+supervisor. Add the following to the ledger. Set the exact topic ARN and
+regional confirmation origin for your enrollment. Supply the public signing
+intermediate certificates for your enrolled publisher as DER or PEM loaded
+from a host-managed trust bundle. The example uses [Amazon RSA 2048 M04](
+https://www.amazontrust.com/repository/Amazon-RSA-2048-M04.pem), the intermediate
+used by the captured signing chain. An omitted `anchors` option uses the OTP
+trust store.
+
+<!-- not-run: This resource fragment needs the host's signing intermediates and transactional subscription resource. -->
+```elixir
+webhooks do
+  remote_key_profile :sns_signing do
+    format :x509
+    partition :aws
+    authority "notification-topics"
+    trust_revision 1
+    topics ["arn:aws:sns:us-east-2:111122223333:notifications"]
+    algorithms [:rsa_pkcs1_sha256]
+    intermediates [File.read!("priv/trust/Amazon-RSA-2048-M04.pem")]
+  end
+
+  confirmation_policy :subscription do
+    url "https://sns.us-east-2.amazonaws.com/"
+    resource MyApp.WebhookSubscription
+    pending :admit_confirmation
+    reconcile :reconcile_confirmation
+  end
+
+  inbound :notifications do
+    provider MyApp.Webhooks.Sns
+    verification_keys {:remote, :sns_signing}
+    verified_control {:confirm_subscription, :subscription}
+    replay_protection {:signed_timestamp, 3600, 60, 3665}
+  end
+end
+```
+
+Use `source_resolution {:verified, mfa}` with a verified source record for
+tenanted ledgers. The provider projects the signed TopicArn as both the
+verified subject (kind `:topic`) and the topic. Bind the authorized enrollment
+to the canonical tenant, alias, and scope. Configure the Plug resolver to
+return a trusted route binding and ingress actor. Direct ingress passes the
+same values in its context. Both paths authenticate the signature and
+freshness before resolving the enrolled source.
+
+The signing leaf comes from the exact regional HTTPS certificate URL for the
+enrolled topic. Ingress uses the declared signing intermediates and CA trust,
+checks the `sns.amazonaws.com` SAN and signing key usage, then supplies the
+RSA key to the verifier. TLS peer validation uses separate trust. Ingress
+fetches no URLs from the certificate. Update the host trust bundle and
+advance its revision when intermediates rotate. Cache entries last at most an
+hour or until the chain expires, and revocation is limited by the configured
+freshness. Quiesce the routes and invalidate the old namespace before
+re-enabling changed trust. Only the `aws` partition is supported.
+
+To automate confirmation, use Ash actions on the same transactional
+repository as the ledger. Define `:admit_confirmation` as a boolean action
+taking `:topic_arn`, `:reference` and a sensitive `:token`, all bounded strings.
+Under the tenant transaction, lock and authorize the pending subscription
+for the signed topic. Store the token in protected host storage under the
+supplied opaque reference. Return `{:ok, true}` only when the protected
+reference and the receipt can commit together. An ineligible pending
+subscription returns `{:ok, false}`.
+
+Define `:reconcile_confirmation` as an Ash `:struct` action constrained to
+`AshHooks.ConfirmationPolicy.Reconciliation`. It receives the bounded topic
+and reference. Resolve provider state before permitting a confirmation GET.
+Return `:confirmed` after the provider has applied the effect, `:expired`
+when the token is no longer usable, or `:unknown` while an earlier attempt
+might have applied. Return `:send` with the recovered token only after
+establishing that sending is safe. Run `AshHooks.Ingress.reap/2` on each
+enrolled tenant with the authorized worker `:actor`. A successful admission
+acknowledges the committed receipt. Reconciliation and the GET run in
+recovery with a fenced claim.
+
+Choose `verified_control :manual` to acknowledge signed controls with safe
+receipt metadata and manage confirmation through your own provider
+administration. An UnsubscribeConfirmation records a verified notice and
+authorizes no subscription change. Keep token storage, raw messages, signed
+SubscribeURL and confirmation responses out of host diagnostics.
 
 ### Timestamps and replay
 

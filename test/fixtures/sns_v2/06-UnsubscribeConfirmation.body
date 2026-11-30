@@ -1,0 +1,12 @@
+{
+  "Type" : "UnsubscribeConfirmation",
+  "MessageId" : "6f1f393a-cb77-4b32-a12b-bdda88bf2288",
+  "Token" : "2336412f37fb687f5d51e6e2425929f4483a16084f354c1a0187c57f1d242bf4886e5b03db71142e4876ab7a161ccc65efc334207eac3766ad8eb4213194c639bc7c4282bf2d86cbcf0e0465536e1ed29c4310fa2fe641fafde9273355118986dea63d671d344516cdbea03cf6b45aa7244c83b11e6c62400aca234cd1d01a46",
+  "TopicArn" : "arn:aws:sns:us-east-2:234371409422:ash-hooks-sns-capture-topic",
+  "Message" : "You have chosen to deactivate subscription arn:aws:sns:us-east-2:234371409422:ash-hooks-sns-capture-topic:f5389ba7-d2ac-4e2a-aecc-035819ee79b0.\nTo cancel this operation and restore the subscription, visit the SubscribeURL included in this message.",
+  "SubscribeURL" : "https://sns.us-east-2.amazonaws.com/?Action=ConfirmSubscription&TopicArn=arn:aws:sns:us-east-2:234371409422:ash-hooks-sns-capture-topic&Token=2336412f37fb687f5d51e6e2425929f4483a16084f354c1a0187c57f1d242bf4886e5b03db71142e4876ab7a161ccc65efc334207eac3766ad8eb4213194c639bc7c4282bf2d86cbcf0e0465536e1ed29c4310fa2fe641fafde9273355118986dea63d671d344516cdbea03cf6b45aa7244c83b11e6c62400aca234cd1d01a46",
+  "Timestamp" : "2026-11-30T01:47:24.210Z",
+  "SignatureVersion" : "2",
+  "Signature" : "oS/vM4cSt0Vu7NEY/p4M+8eJ8p0rJbEAYdmS7b/idYKZJ1UjZWMLJglXC4NNFFfrveeUFcmUA2XUyO0GjpFl3RafW3ABRNNHv137vGXmVPgbpglHBacaJ6p6sALi+iApuXhAEStwn/Ehh986Zpoe3C4q5zYZhcvwX45Gy0q8PCm3xx0JBXGqQOeVsEAeZ/A2wkaKUv37SslJDBz2phi1Z8vyNkaWSTPIysy8J9eP4X6p2aq7owxPzvJkbiICwM1V/bhGVhWZUsQ5SKl6+i+F46egGgnwUTvLAZhMoLl49ag2paiUpgcPo5p55QeZuvps5hXCuZhjIneagLDF0EKJOA==",
+  "SigningCertURL" : "https://sns.us-east-2.amazonaws.com/SimpleNotificationService-1e59c4574facfe41babdb2d652f8ebef.pem"
+}

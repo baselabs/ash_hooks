@@ -61,3 +61,12 @@ A single envelope transaction would couple the availability of unrelated
 tenants and would require storing or holding tenant data together. Separate
 source transactions provide bounded partial admission and allow a sender
 retry to converge on the committed member identities.
+
+## X.509 and signed controls
+
+An SNS v2 profile enrolls exact commercial AWS topic ARNs and CA material.
+Ingress resolves bounded certificate caches per admitted URL and bounds
+failed lookups with the same authority limits. The scheme authenticates the
+type-specific canonical fields and signed time. A separate policy may admit
+a verified confirmation to the tenant receipt transaction. The reaper
+reconciles provider state before performing the pinned GET.

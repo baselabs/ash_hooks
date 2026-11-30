@@ -72,8 +72,8 @@ if Code.ensure_loaded?(Plug.Conn) do
 
     On legacy declarations, `AshHooks.Provider.handshake/2` dispatches a
     provider's optional `handshake/1` before method and signature checks.
-    A handshake response writes nothing. Durable and signed-timestamp routes
-    reject providers with a handshake callback at compile time. Response precedence is
+    A handshake response writes nothing. Protected routes verify deliveries
+    without calling the legacy handshake. Response precedence is
     provider `response/1`, then `:respond`, then `default_response/2`;
     `:default` falls through each policy. Protected source lookup errors use
     the pinned provider when configured, followed by the host and default
@@ -260,11 +260,25 @@ if Code.ensure_loaded?(Plug.Conn) do
       end
     end
 
-    defp deliver(conn, raw, context, %{verification_keys: {:remote, _}}, options, started),
-      do: deliver_authenticated(conn, raw, context, options, started)
+    defp deliver(
+           conn,
+           raw,
+           context,
+           %{verification_keys: {:remote, _}} = inbound,
+           options,
+           started
+         ),
+         do: deliver_authenticated(conn, raw, context, inbound, options, started)
 
-    defp deliver(conn, raw, context, %{source_resolution: {:verified, _}}, options, started),
-      do: deliver_authenticated(conn, raw, context, options, started)
+    defp deliver(
+           conn,
+           raw,
+           context,
+           %{source_resolution: {:verified, _}} = inbound,
+           options,
+           started
+         ),
+         do: deliver_authenticated(conn, raw, context, inbound, options, started)
 
     defp deliver(conn, raw, context, inbound, options, _started) do
       case inbound do
@@ -279,14 +293,14 @@ if Code.ensure_loaded?(Plug.Conn) do
       end
     end
 
-    defp deliver_authenticated(conn, raw, context, options, started) do
+    defp deliver_authenticated(conn, raw, context, inbound, options, started) do
       if conn.method in options[:methods] do
         ctx = request_context(conn, context, options)
 
         {provider, outcome} =
           Ingress.ingest_with_source(options[:resource], context.source, raw, ctx, started)
 
-        answer(conn, remote_response(provider, outcome, options))
+        answer(conn, authenticated_response(inbound, provider, outcome, options))
       else
         refuse(conn, :method_not_allowed, options)
       end
@@ -306,6 +320,23 @@ if Code.ensure_loaded?(Plug.Conn) do
     end
 
     defp remote_response(provider, outcome, options), do: response(provider, outcome, options)
+
+    defp authenticated_response(
+           %{verified_control: {:confirm_subscription, _}},
+           _provider,
+           {:ok, _,
+            %{
+              status: status,
+              external_event_id: "x509-control-sha256:v1:" <> _,
+              payload: %{"confirmation_reference" => _}
+            }},
+           _options
+         )
+         when status in [:received, :claimed, :failed_retryable],
+         do: {200, [], ""}
+
+    defp authenticated_response(_inbound, provider, outcome, options),
+      do: remote_response(provider, outcome, options)
 
     defp protocol_response(status, code, options) do
       headers = if status == 503, do: retry_header(options), else: []

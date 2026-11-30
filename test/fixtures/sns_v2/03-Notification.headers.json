@@ -1,0 +1,7 @@
+{
+  "content-type": "text/plain; charset=UTF-8",
+  "x-amz-sns-message-id": "45b39ad9-25ba-51ce-b96a-f95ff2f7c9fe",
+  "x-amz-sns-message-type": "Notification",
+  "x-amz-sns-subscription-arn": "arn:aws:sns:us-east-2:234371409422:ash-hooks-sns-capture-topic:1d0dd638-9320-4f78-8a5b-a8c15998307a",
+  "x-amz-sns-topic-arn": "arn:aws:sns:us-east-2:234371409422:ash-hooks-sns-capture-topic"
+}

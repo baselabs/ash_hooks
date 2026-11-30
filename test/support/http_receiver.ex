@@ -110,6 +110,8 @@ defmodule AshHooks.Test.HttpReceiver do
     [status: status, headers: [{"content-type", "text/plain"}, {"retry-after", "7"}]]
   end
 
+  defp response_options(fun, path) when is_function(fun, 1), do: fun.(path)
+
   defp response_options(opts, _path), do: opts
 
   defp send_response(opts) do

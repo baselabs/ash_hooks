@@ -79,6 +79,14 @@ inbound byte-secret sources, and provider secret callbacks at compile time;
 direct byte-signing primitives remain supported. Custody callback faults are
 classified outages, never exposed backend terms or forged-signature verdicts.
 
+Fetched X.509 signing certificates are public verification material. Ingress
+validates the admitted leaf against host-supplied intermediates and the OTP
+trust store or explicit anchors. The signing identity, digital-signature
+usage, key strength, and validity constrain the typed public key delivered
+to the provider. TLS establishes peer identity separately. Verification
+fetches no certificate-supplied revocation or issuer locator and does not
+change custody state.
+
 ## Consequences
 
 Hosts own a conforming custodian, owner and registry migrations, authorization,

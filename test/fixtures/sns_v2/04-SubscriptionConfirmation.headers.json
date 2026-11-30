@@ -1,0 +1,6 @@
+{
+  "content-type": "text/plain; charset=UTF-8",
+  "x-amz-sns-message-id": "2a345604-b35e-416d-aba3-60b9908c729e",
+  "x-amz-sns-message-type": "SubscriptionConfirmation",
+  "x-amz-sns-topic-arn": "arn:aws:sns:us-east-2:234371409422:ash-hooks-sns-capture-topic"
+}

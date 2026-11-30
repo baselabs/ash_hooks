@@ -2,7 +2,7 @@ defmodule AshHooks.Verifiers.RemoteKeys do
   @moduledoc false
   use Spark.Dsl.Verifier
 
-  alias AshHooks.{Inbound, Provider, RemoteKeyProfile}
+  alias AshHooks.{ConfirmationPolicy, Inbound, Provider, RemoteKeyProfile}
   alias AshHooks.KeyRegistry.Storage
   alias AshHooks.VerificationKeys.Source, as: RemoteSource
   alias Spark.Dsl.{Extension, Verifier}
@@ -10,7 +10,7 @@ defmodule AshHooks.Verifiers.RemoteKeys do
 
   def verify(state) do
     for %Inbound{} = inbound <- Verifier.get_entities(state, [:webhooks]),
-        message = refusal(state, inbound) do
+        message = refusal(state, inbound) || control_refusal(state, inbound) do
       raise DslError,
         module: Verifier.get_persisted(state, :module),
         path: [:webhooks, :inbound, inbound.name],
@@ -38,16 +38,99 @@ defmodule AshHooks.Verifiers.RemoteKeys do
       inbound.secret || inbound.previous_secret ->
         "remote verification cannot use secret or previous_secret"
 
-      inbound.body_format != nil ->
+      profile.format == :jwks and inbound.body_format != nil ->
         "remote JWS verification uses the provider's JWS payload decoder"
 
       not protected_replay?(inbound.replay_protection) ->
         "remote verification requires signed timestamp or durable identity replay protection"
 
+      profile.format == :x509 ->
+        x509_refusal(state, inbound, profile)
+
       true ->
         provider_or_source_refusal(state, inbound, profile)
     end
   end
+
+  defp x509_refusal(state, inbound, profile) do
+    cond do
+      not match?({:signed_timestamp, _, _, _}, inbound.replay_protection) ->
+        "X.509 verification requires signed timestamp replay protection"
+
+      inbound.delivery != :single or inbound.body_format != nil or inbound.event_id != nil ->
+        "X.509 verification owns single delivery decoding and signed receipt identity"
+
+      inbound.source_resolution == :route and inbound.source_record != nil ->
+        "X.509 source records require verified source resolution"
+
+      inbound.source_resolution == :route and scoped?(state) ->
+        "tenant and scope routes require verified source resolution"
+
+      duplicate_topics?(state, inbound, profile) ->
+        "X.509 declaration-only routes require distinct enrolled topics"
+
+      not x509_provider?(inbound.provider) ->
+        "X.509 verification requires a generated SNS v2 verifier and decoder"
+
+      true ->
+        nil
+    end
+  end
+
+  defp scoped?(state) do
+    Verifier.get_option(state, [:multitenancy], :strategy) != nil or
+      Verifier.get_option(state, [:inbound_delivery], :scope_identity, []) != []
+  end
+
+  defp duplicate_topics?(state, inbound, profile) do
+    Enum.any?(Verifier.get_entities(state, [:webhooks]), fn
+      %Inbound{
+        name: name,
+        verification_keys: {:remote, profile_name},
+        source_resolution: resolution
+      }
+      when name != inbound.name and (resolution == :route or inbound.source_resolution == :route) ->
+        case profile(state, profile_name) do
+          %{format: :x509, topics: topics} -> Enum.any?(topics, &(&1 in profile.topics))
+          _ -> false
+        end
+
+      _ ->
+        false
+    end)
+  end
+
+  defp x509_provider?(provider) do
+    with {:module, ^provider} <- Code.ensure_compiled(provider),
+         false <- Provider.byte_secret_callback?(provider),
+         true <- function_exported?(provider, :__ash_hooks_scheme__, 0),
+         true <- Provider.generated_callback?(provider, {:verify_signature, 3}),
+         true <- Provider.generated_callback?(provider, {:decode_payload, 1}),
+         false <- function_exported?(provider, :decode_payload, 2) do
+      match?(%{signature: {:sns_v2, _}}, provider.__ash_hooks_scheme__())
+    else
+      _ -> false
+    end
+  end
+
+  defp control_refusal(_state, %{verified_control: :manual}), do: nil
+
+  defp control_refusal(state, %{verification_keys: {:remote, name}} = inbound) do
+    with %{format: :x509} <- profile(state, name),
+         {:confirm_subscription, policy_name} <- inbound.verified_control,
+         %ConfirmationPolicy{} = policy <-
+           Enum.find(
+             Verifier.get_entities(state, [:webhooks]),
+             &(is_struct(&1, ConfirmationPolicy) and &1.name == policy_name)
+           ) do
+      ConfirmationPolicy.refusal(state, policy)
+    else
+      _ -> "verified_control must reference a declared policy on an X.509 route"
+    end
+  end
+
+  defp control_refusal(_state, _inbound),
+    do: "verified_control requires an X.509 remote key profile"
 
   defp profile(state, name) do
     state
@@ -110,6 +193,7 @@ defmodule AshHooks.Verifiers.RemoteKeys do
       for %Inbound{verification_keys: {:remote, name}, source_record: nil} <-
             Verifier.get_entities(state, [:webhooks]),
           other = profile(state, name),
+          other.format == :jwks,
           other.issuer == profile.issuer,
           other.audience == profile.audience,
           reduce: 0 do

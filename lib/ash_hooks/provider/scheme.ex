@@ -17,7 +17,8 @@ defmodule AshHooks.Provider.Scheme do
   ECDSA algorithms pin the curve as well as the digest.
 
   `signature:` accepts `{:header, name}`, `{:header, name, prefix: prefix}`,
-  `{:structured_header, name, signature_key: key}`, or `:jws_body`. A header prefix
+  `{:structured_header, name, signature_key: key}`, `:jws_body`, or
+  `{:sns_v2, :line | :json}`. A header prefix
   matches ASCII case-insensitively. Structured headers support `pair_separator:`
   (default `","`) and `key_value_separator:` (default `"="`), consider at most 16
   matching signatures, and accept any matching signature.
@@ -67,7 +68,12 @@ defmodule AshHooks.Provider.Scheme do
   `tolerance_seconds:` requires one. JSON object
   `exp`/`nbf` claims are also enforced by `AshHooks.Provider.Signature.jws/3`.
 
-  Keys are decoded first, then signatures extracted and input built. Timestamp
+  Use `signature: {:sns_v2, :line | :json}` with `:rsa_pkcs1_sha256` and
+  `signed_timestamp: {{:body_field, "Timestamp"}, age, skew, allowance}` for
+  an enrolled X.509 route. The message format restricts notifications to one
+  line or one complete JSON value. The two control forms have fixed fields.
+
+  For header and JWS schemes keys are decoded first, then signatures extracted and input built. Timestamp
   checks run only after successful authentication. Certificates are pinned key
   containers only; no chain, expiration, or revocation validation is performed.
   """
@@ -75,7 +81,7 @@ defmodule AshHooks.Provider.Scheme do
   alias AshHooks.Provider.Signature
   alias AshHooks.Provider.Signature.Key
   alias AshHooks.Provider.SignedTimestamp
-  alias AshHooks.VerificationKeys.{Jwks, Jws}
+  alias AshHooks.VerificationKeys.{FieldSignature, Jwks, Jws}
 
   @algorithms %{
     hmac_sha1: {:hmac, :sha1, nil},
@@ -177,6 +183,8 @@ defmodule AshHooks.Provider.Scheme do
 
     if signature == :jws_body, do: validate_jws(opts, algorithm)
 
+    if match?({:sns_v2, _}, signature), do: validate_field_signature(opts)
+
     struct!(__MODULE__,
       algorithm: algorithm,
       signature: signature,
@@ -207,6 +215,9 @@ defmodule AshHooks.Provider.Scheme do
           :ok | {:ok, SignedTimestamp.t()} | Signature.error()
   def verify(raw_body, ctx, keys, opts) when is_list(opts),
     do: verify(raw_body, ctx, keys, new!(opts))
+
+  def verify(raw_body, ctx, keys, %__MODULE__{signature: {:sns_v2, format}}),
+    do: FieldSignature.verify(raw_body, ctx, keys, format)
 
   def verify(raw_body, ctx, keys, %__MODULE__{} = scheme) do
     with true <- is_binary(raw_body) and is_map(ctx),
@@ -271,13 +282,19 @@ defmodule AshHooks.Provider.Scheme do
     if Jwks.algorithm(kind), do: kind
   end
 
+  def remote_key_algorithm(%__MODULE__{signature: {:sns_v2, _}}), do: :rsa_pkcs1_sha256
+
   @doc false
+  def verification_key_selector(body, context, %__MODULE__{signature: {:sns_v2, format}}),
+    do: FieldSignature.selector(body, context, format)
+
   def verification_key_selector(body, context, %__MODULE__{} = scheme),
     do: Jws.kid(body, context.json_decoder, remote_key_algorithm(scheme))
 
   @doc "Returns `:body` for JWS envelopes and `:request` for header-based signatures."
   @spec signature_source(t()) :: :body | :request
   def signature_source(%__MODULE__{signature: :jws_body}), do: :body
+  def signature_source(%__MODULE__{signature: {:sns_v2, _}}), do: :body
   def signature_source(%__MODULE__{}), do: :request
 
   @doc """
@@ -298,6 +315,9 @@ defmodule AshHooks.Provider.Scheme do
       _ -> {:error, :malformed_payload}
     end
   end
+
+  def decode_payload(raw_body, %__MODULE__{signature: {:sns_v2, format}}, json_decoder),
+    do: FieldSignature.payload(raw_body, json_decoder, format)
 
   def decode_payload(_, _, _), do: {:error, :malformed_payload}
 
@@ -364,8 +384,15 @@ defmodule AshHooks.Provider.Scheme do
 
   defp normalize_signature(:jws_body), do: :jws_body
 
+  defp normalize_signature({:sns_v2, format}) when format in [:line, :json],
+    do: {:sns_v2, format}
+
   defp normalize_signature(_),
-    do: raise(ArgumentError, "signature must be a header, structured_header, or :jws_body")
+    do:
+      raise(
+        ArgumentError,
+        "signature must be a header, structured_header, :jws_body, or {:sns_v2, :line | :json}"
+      )
 
   defp validate_suboptions(opts, allowed, label) do
     require_option(Keyword.keyword?(opts), "#{label} options must be a keyword list")
@@ -416,6 +443,14 @@ defmodule AshHooks.Provider.Scheme do
     scheme
   end
 
+  defp covered_timestamp?(%{
+         signature: {:sns_v2, _},
+         signed_timestamp: {{:body_field, "Timestamp"}, _, _, _}
+       }),
+       do: true
+
+  defp covered_timestamp?(%{signature: {:sns_v2, _}}), do: false
+
   defp covered_timestamp?(
          %{
            signed_timestamp: {:timestamp, _, _, _},
@@ -431,6 +466,15 @@ defmodule AshHooks.Provider.Scheme do
        do: nonempty?(name)
 
   defp covered_timestamp?(_scheme), do: false
+
+  defp validate_field_signature(opts) do
+    require_option(
+      Keyword.keys(opts) -- [:algorithm, :signature, :signed_timestamp] == [] and
+        opts[:algorithm] == :rsa_pkcs1_sha256 and
+        match?({{:body_field, "Timestamp"}, _, _, _}, opts[:signed_timestamp]),
+      "SNS v2 pins RSA PKCS#1 SHA-256 and requires the signed Timestamp field"
+    )
+  end
 
   defp validate_jws(opts, algorithm) do
     require_option(algorithm != :hmac_sha1, ":jws_body does not support :hmac_sha1")

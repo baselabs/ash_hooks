@@ -57,6 +57,13 @@ forbids, and encodes and writes in one call.
    Req-based clients reach the engine through the adapter; clients that stream
    through their own transport can call `AshHooks.Egress.stream/8` directly.
 
+Ingress key retrieval and verified confirmation both use pinned egress.
+The X.509 locator grammar runs on the raw selector before URI parsing or DNS.
+A separate confirmation destination binds the signed SubscribeURL authority
+and path. Ingress checks each signed query value and reconstructs the GET
+from the enrollment and protected token reference. Egress diagnostics carry
+only bounded attempt metadata.
+
 ## Consequences
 
 Remote verification fetches use the same engine under an enrolled HTTPS

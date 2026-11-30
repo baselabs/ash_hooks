@@ -81,7 +81,12 @@ defmodule AshHooks do
              {:tuple, [{:literal, :custody}, :mfa]}
            ]},
         default: :local,
-        doc: "Use local keys, an enrolled JWKS profile, or a route-authority custody MFA."
+        doc: "Use local keys, an enrolled remote profile, or a route-authority custody MFA."
+      ],
+      verified_control: [
+        type: {:or, [{:literal, :manual}, {:tuple, [{:literal, :confirm_subscription}, :atom]}]},
+        default: :manual,
+        doc: "Acknowledge verified controls or queue confirmation through a declared policy."
       ],
       custody_authority: [
         type: {:tuple, [{:in, [:installation, :tenant]}, :module, {:in, @custody_kinds}]},
@@ -339,15 +344,34 @@ defmodule AshHooks do
         required: true,
         doc: "Monotone host trust policy revision."
       ],
-      format: [type: {:in, [:jwks]}, default: :jwks, doc: "Remote key format."],
+      format: [type: {:in, [:jwks, :x509]}, default: :jwks, doc: "Remote key format."],
+      partition: [type: {:in, [:aws]}, doc: "AWS partition supported by the X.509 profile."],
+      topics: [
+        type: {:list, :string},
+        default: [],
+        doc: "Exact enrolled topic ARNs for an X.509 profile, up to 64."
+      ],
+      intermediates: [
+        type: {:list, :string},
+        default: [],
+        doc: "Host-supplied DER or PEM signing intermediates, up to seven."
+      ],
+      anchors: [
+        type: {:list, :string},
+        default: [],
+        doc: "Up to seven DER or PEM signing CA anchors. Empty uses the OTP trust store."
+      ],
+      fixture_port: [type: :pos_integer, doc: "Local fixture port for the X.509 HTTPS test seam."],
+      fixture_time_ms: [
+        type: :non_neg_integer,
+        doc: "Fixed X.509 clock for captured test vectors. Refused outside Mix test."
+      ],
       url: [
         type: :string,
-        required: true,
         doc: "Exact HTTPS JWKS URL and allowed origin for source enrollments."
       ],
       issuer: [
         type: :string,
-        required: true,
         doc: "Exact authenticated JWS issuer, at most 256 bytes."
       ],
       audience: [
@@ -363,7 +387,8 @@ defmodule AshHooks do
       freshness_ms: [
         type: :pos_integer,
         default: 300_000,
-        doc: "Maximum cached JWKS age in milliseconds, at most 300000."
+        doc:
+          "Maximum cached age in milliseconds, capped at five minutes for JWKS or one hour for X.509."
       ],
       timeout_ms: [
         type: :pos_integer,
@@ -373,12 +398,12 @@ defmodule AshHooks do
       max_response_bytes: [
         type: :pos_integer,
         default: 65_536,
-        doc: "Maximum JWKS response bytes, at most 65536."
+        doc: "Maximum remote key response bytes, at most 65536."
       ],
       max_body_bytes: [
         type: :pos_integer,
         default: 1_048_576,
-        doc: "Maximum inbound compact JWS bytes, at most 1048576."
+        doc: "Maximum inbound body bytes, at most 1048576."
       ],
       tls_cacerts: [
         type: {:list, :string},
@@ -389,8 +414,27 @@ defmodule AshHooks do
         type: :boolean,
         default: false,
         doc:
-          "Test seam for loopback HTTPS receivers. It skips egress resolve-and-pin and is refused outside the :test Mix environment."
+          "Test seam for loopback HTTPS receivers. It relaxes public address validation and is refused outside the :test Mix environment."
       ]
+    ]
+  }
+
+  @confirmation_policy %Spark.Dsl.Entity{
+    name: :confirmation_policy,
+    args: [:name],
+    target: AshHooks.ConfirmationPolicy,
+    transform: {AshHooks.ConfirmationPolicy, :validate, []},
+    describe: "Enrolls the separate HTTPS destination and Ash actions for signed confirmation.",
+    schema: [
+      name: [type: :atom, required: true],
+      url: [type: :string, required: true, doc: "Exact HTTPS root URL for confirmation."],
+      resource: [type: :module, required: true, doc: "Host resource in the ledger repository."],
+      pending: [type: :atom, required: true, doc: "Transactional pending subscription action."],
+      reconcile: [type: :atom, required: true, doc: "Provider state reconciliation action."],
+      timeout_ms: [type: :pos_integer, default: 2_000],
+      tls_cacerts: [type: {:list, :string}, default: []],
+      fixture_port: [type: :pos_integer],
+      allow_loopback?: [type: :boolean, default: false]
     ]
   }
 
@@ -400,7 +444,7 @@ defmodule AshHooks do
     Webhook declarations: inbound sources and outbound events for this
     resource.
     """,
-    entities: [@inbound, @outbound, @remote_key_profile]
+    entities: [@inbound, @outbound, @remote_key_profile, @confirmation_policy]
   }
 
   use Spark.Dsl.Extension,

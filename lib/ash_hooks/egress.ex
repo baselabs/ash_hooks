@@ -48,7 +48,8 @@ defmodule AshHooks.Egress do
          true <- opts[:validate_destination] == false or AshHooks.Ssrf.registration_safe?(url),
          prefix = Keyword.get(opts, :path_prefix, uri.path || "/"),
          true <- valid_path?(prefix),
-         :ok <- CertificatePin.validate(opts[:certificate_pin], uri.scheme) do
+         :ok <- CertificatePin.validate(opts[:certificate_pin], uri.scheme),
+         true <- fixture_port?(opts[:fixture_port], opts) do
       {:ok,
        %Destination{
          scheme: uri.scheme,
@@ -57,6 +58,7 @@ defmodule AshHooks.Egress do
          path_prefix: prefix,
          certificate_pin: opts[:certificate_pin],
          id: opts[:destination_id],
+         fixture_port: opts[:fixture_port],
          allow_http: opts[:allow_http] == true,
          validate_destination: opts[:validate_destination] != false
        }}
@@ -151,6 +153,7 @@ defmodule AshHooks.Egress do
           |> Keyword.put(:egress, true)
           |> Keyword.put(:validate_destination, destination.validate_destination)
           |> Keyword.put(:certificate_pin, destination.certificate_pin)
+          |> Keyword.put(:fixture_port, destination.fixture_port)
 
         Engine.request(method, url, headers, body, %{state | opts: engine_opts})
       else
@@ -159,6 +162,15 @@ defmodule AshHooks.Egress do
       end
 
     finish(result, destination)
+  end
+
+  defp fixture_port?(nil, _opts), do: true
+
+  if Mix.env() == :test do
+    defp fixture_port?(port, opts),
+      do: is_integer(port) and port in 1..65_535 and opts[:validate_destination] == false
+  else
+    defp fixture_port?(_port, _opts), do: false
   end
 
   defp refusal(nil), do: :ok

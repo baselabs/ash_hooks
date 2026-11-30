@@ -15,6 +15,7 @@ defmodule AshHooks.Inbound.ResolvedSource do
     :remote_url,
     :remote_audience,
     :remote_identity,
+    :verified_control,
     :record,
     scope: %{},
     paused?: false,
@@ -32,6 +33,7 @@ defmodule AshHooks.Inbound.ResolvedSource do
           remote_url: String.t() | nil,
           remote_audience: String.t() | nil,
           remote_identity: String.t() | nil,
+          verified_control: %AshHooks.VerificationKeys.FieldSignature{} | nil,
           record: struct() | nil
         }
 end

@@ -164,7 +164,7 @@ defmodule AshHooks.InboundSource.VerifiedEnrollment do
   # The guard refuses with KeyUnavailable itself. Any other failure comes from
   # the receipt store, including a read that rolled back the transaction.
   defp admission_result({:error, %error{}} = result)
-       when error in [KeyUnavailable, StaleTimestamp, ReplayStoreUnavailable] do
+       when error in [KeyUnavailable, StaleTimestamp, UnknownSource, ReplayStoreUnavailable] do
     result
   end
 

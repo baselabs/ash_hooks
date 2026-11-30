@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Inbound SNS SignatureVersion 2 routes can verify notifications and controls
+  using an enrolled X.509 profile for the `aws` partition. The genuine vectors
+  use one captured live signing leaf. A controlled CA and distinct leaf prove
+  rollover by construction.
+- Signed subscription confirmations can queue a tenant-local receipt and
+  protected token reference for the host's reaper. Recovery reconciles provider
+  state before sending a confirmation request. Manual confirmation remains
+  available.
+
 ## [3.14.0] - 2026-11-29
 
 ### Added

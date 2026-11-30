@@ -20,6 +20,7 @@ defmodule AshHooks.Egress.Destination do
     :path_prefix,
     :certificate_pin,
     :id,
+    :fixture_port,
     allow_http: false,
     validate_destination: true
   ]
@@ -31,6 +32,7 @@ defmodule AshHooks.Egress.Destination do
           path_prefix: String.t(),
           certificate_pin: term(),
           id: term(),
+          fixture_port: pos_integer() | nil,
           allow_http: boolean(),
           validate_destination: boolean()
         }

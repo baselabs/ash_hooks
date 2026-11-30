@@ -81,7 +81,17 @@ defmodule AshHooks.Ingress do
 
   alias Ash.Resource.Info, as: ResourceInfo
 
-  alias AshHooks.{Custody, Errors, Info, Phase, PrimaryKey, Provider, Tenancy, VerificationKeys}
+  alias AshHooks.{
+    ConfirmationPolicy,
+    Custody,
+    Errors,
+    Info,
+    Phase,
+    PrimaryKey,
+    Provider,
+    Tenancy,
+    VerificationKeys
+  }
 
   alias AshHooks.Errors.Invalid.{
     InvalidSignature,
@@ -106,7 +116,7 @@ defmodule AshHooks.Ingress do
   alias AshHooks.KeyRegistry.Storage
   alias AshHooks.Provider.{DeliveryContext, SignedTimestamp, VerifiedFacts}
   alias AshHooks.VerificationKeys.Source, as: RemoteSource
-  alias AshHooks.VerificationKeys.StrictJson
+  alias AshHooks.VerificationKeys.{FieldSignature, StrictJson}
   alias Spark.Dsl.Extension
 
   @typedoc """
@@ -876,8 +886,11 @@ defmodule AshHooks.Ingress do
   end
 
   defp persist_verified(resource, %{replay_protection: {:signed_timestamp, _, _, _}} = env) do
-    case signed_timestamp_fresh(env.signed_at_ms, env.replay_protection) do
-      :ok -> ingest_delivery!(resource, env, env.tenant)
+    time = VerificationKeys.verification_time(env.field_profile)
+
+    with :ok <- signed_timestamp_fresh(env.signed_at_ms, env.replay_protection, time) do
+      persist_signed_receipt(resource, env)
+    else
       {:error, reason} -> {:error, Errors.from_reason(reason, provider: env.name)}
     end
   end
@@ -886,6 +899,40 @@ defmodule AshHooks.Ingress do
     do: replay_storage(fn -> ingest_delivery!(resource, env, env.tenant) end)
 
   defp persist_verified(resource, env), do: ingest_delivery(resource, env)
+
+  defp persist_signed_receipt(resource, %{confirmation: {policy, token}} = env) do
+    result =
+      ConfirmationPolicy.admit(policy, resource, env.tenant, fn ->
+        with {:ok, created?, row} <- ingest_delivery!(resource, env, env.tenant),
+             :ok <- stage_confirmation(policy, token, created?, row, env) do
+          {:ok, created?, row}
+        end
+      end)
+
+    case result do
+      {:ok, _, _} -> result
+      {:error, :unknown_source} -> {:error, UnknownSource.exception([])}
+      _ -> {:error, ReplayStoreUnavailable.exception([])}
+    end
+  rescue
+    _error in [Ash.Error.Unknown, DBConnection.ConnectionError, Exqlite.Error, Postgrex.Error] ->
+      {:error, ReplayStoreUnavailable.exception([])}
+  end
+
+  defp persist_signed_receipt(resource, env), do: ingest_delivery!(resource, env, env.tenant)
+
+  defp stage_confirmation(policy, control, true, row, env) do
+    ConfirmationPolicy.stage(
+      policy,
+      row.payload["TopicArn"],
+      row.payload["confirmation_reference"],
+      control.fields["Token"],
+      env.tenant,
+      env.actor
+    )
+  end
+
+  defp stage_confirmation(_policy, _token, _created?, _row, _env), do: :ok
 
   defp protected_declaration?(resource, name) do
     resource
@@ -970,7 +1017,7 @@ defmodule AshHooks.Ingress do
              &Ash.create(&1.resource, input, ingest_options(resource, env, tenant))
            ) do
         {:ok, delivery} ->
-          classify_and_emit(env, delivery.id == id, delivery)
+          classify_ingest(env, delivery.id == id, delivery)
 
         {:error, error} ->
           {:error, error}
@@ -980,7 +1027,7 @@ defmodule AshHooks.Ingress do
 
   defp ingest_with_pre_read(resource, input, env, tenant) do
     case fetch_ingested(resource, env, tenant) do
-      {:ok, delivery} -> classify_and_emit(env, false, delivery)
+      {:ok, delivery} -> classify_ingest(env, false, delivery)
       :missing -> pre_read_create(resource, input, env, tenant)
       {:error, error} -> {:error, error}
     end
@@ -995,7 +1042,7 @@ defmodule AshHooks.Ingress do
       )
     end)
     |> case do
-      {:ok, delivery} -> classify_and_emit(env, true, delivery)
+      {:ok, delivery} -> classify_ingest(env, true, delivery)
       {:error, error} -> {:error, error}
     end
   end
@@ -1050,6 +1097,11 @@ defmodule AshHooks.Ingress do
       {:error, error} -> {:error, error}
     end
   end
+
+  defp classify_ingest(%{confirmation: {_, _}, payload: attempted}, _created?, delivery),
+    do: {:ok, delivery.payload == attempted, delivery}
+
+  defp classify_ingest(env, created?, delivery), do: classify_and_emit(env, created?, delivery)
 
   defp classify_and_emit(%{replay_protection: :durable_identity}, _created?, %{
          replay_identity: nil
@@ -1458,7 +1510,9 @@ defmodule AshHooks.Ingress do
 
   @doc """
   Re-drives deliveries with expired claims, and received or retryable
-  member receipts. Returns the number re-driven. `:tenant` scopes the sweep; a
+  member and confirmation receipts. Pass the authorized worker `:actor`
+  for confirmation reconciliation. Returns the number re-driven.
+  `:tenant` scopes the sweep. A
   tenant-less global reap over a multitenant ledger is the named
   `{:error, :tenant_required}` (the unscoped read would otherwise fail);
   per-tenant sweeps compose with `AshHooks.reap_all/2`.
@@ -1492,7 +1546,7 @@ defmodule AshHooks.Ingress do
 
       re_driven =
         expired
-        |> Enum.map(&safe_redrive(resource, &1, tenant))
+        |> Enum.map(&safe_redrive(resource, &1, tenant, opts[:actor]))
         |> Enum.count(&match?({:ok, _}, &1))
 
       {:ok, re_driven}
@@ -1504,16 +1558,21 @@ defmodule AshHooks.Ingress do
       for %AshHooks.Inbound{name: name, delivery: {:members, _}} <- Info.webhooks(resource),
           do: name
 
-    case names do
-      [] ->
-        Ash.Query.filter(query, status == :claimed and lease_expires_at < ^now)
+    controls =
+      for %AshHooks.Inbound{name: name, verified_control: {:confirm_subscription, _}} <-
+            Info.webhooks(resource),
+          do: name
 
-      names ->
-        Ash.Query.filter(
-          query,
-          (status == :claimed and lease_expires_at < ^now) or
-            (provider in ^names and status in [:received, :failed_retryable])
-        )
+    if names == [] and controls == [] do
+      Ash.Query.filter(query, status == :claimed and lease_expires_at < ^now)
+    else
+      Ash.Query.filter(
+        query,
+        (status == :claimed and lease_expires_at < ^now) or
+          (status in [:received, :failed_retryable] and
+             (provider in ^names or
+                (provider in ^controls and external_event_type == "SubscriptionConfirmation")))
+      )
     end
   end
 
@@ -1521,8 +1580,8 @@ defmodule AshHooks.Ingress do
   # runs the host's own code on the ledger (resource changes and hooks on
   # the claim and mark actions), which Ash re-raises; its raises, throws,
   # and exits fail only this row.
-  defp safe_redrive(resource, row, tenant) do
-    redrive(resource, row, tenant)
+  defp safe_redrive(resource, row, tenant, actor) do
+    redrive(resource, row, tenant, actor)
   rescue
     _reason -> {:error, :redrive_crashed}
   catch
@@ -1530,6 +1589,11 @@ defmodule AshHooks.Ingress do
   end
 
   # ────────────────────────── internals ──────────────────────────
+
+  defp drive(_resource, %{confirmation: {_, _}} = env, delivery, created?) do
+    {:ok, ^created?, ^delivery} = classify_and_emit(env, created?, delivery)
+    {:ok, result(created?), delivery}
+  end
 
   defp drive(
          _resource,
@@ -1564,10 +1628,10 @@ defmodule AshHooks.Ingress do
     end
   end
 
-  defp handle_and_mark(resource, env, delivery_id, claimed) do
+  defp handle_and_mark(resource, env, delivery_id, claimed, actor \\ nil) do
     tenant = env[:tenant]
 
-    case handling_outcome(env) do
+    case handling_outcome(resource, env, delivery_id, claimed, actor) do
       :processed ->
         gated_update(resource, delivery_id, claimed.fencing_token, :mark_processed, %{}, tenant)
 
@@ -1585,6 +1649,43 @@ defmodule AshHooks.Ingress do
       :ok -> reload(resource, delivery_id, tenant)
       {:error, :stale_token} -> reload(resource, delivery_id, tenant)
       {:error, error} -> {:error, error}
+    end
+  end
+
+  defp handling_outcome(resource, env, delivery_id, claimed, actor) do
+    if VerificationKeys.field_profile(resource, env.inbound) != nil and
+         FieldSignature.control_id?(claimed.external_event_id) do
+      confirm_claim(resource, env, delivery_id, claimed, actor)
+    else
+      handling_outcome(env)
+    end
+  end
+
+  defp confirm_claim(resource, env, delivery_id, claimed, actor) do
+    case {env.inbound.verified_control, claimed.payload} do
+      {{:confirm_subscription, name}, %{"confirmation_reference" => ref, "TopicArn" => topic}} ->
+        policy = Info.confirmation_policy(resource, name)
+
+        # A reconciler may wait on the provider. Renew after it returns and
+        # fence the send itself with a lease longer than the egress deadline.
+        case VerificationKeys.outside_transaction(resource, policy.resource) do
+          :ok ->
+            ConfirmationPolicy.run(policy, topic, ref, env.tenant, actor, fn ->
+              renew(resource, delivery_id, claimed.fencing_token, tenant: env.tenant)
+            end)
+
+          {:error, _} ->
+            {:failed, "confirmation_unavailable", false}
+        end
+
+      {_, %{"Type" => "UnsubscribeConfirmation"}} ->
+        :processed
+
+      {:manual, _payload} ->
+        :processed
+
+      _ ->
+        {:failed, "confirmation_unavailable", false}
     end
   end
 
@@ -1651,6 +1752,7 @@ defmodule AshHooks.Ingress do
       {:ok,
        %{
          name: row.provider,
+         inbound: inbound,
          provider: provider,
          payload: row.payload,
          digest: row.payload_digest,
@@ -1669,16 +1771,16 @@ defmodule AshHooks.Ingress do
     do: source_provider(inbound.source_record, row.provider_alias)
 
   # Recovery needs only the receipt and the compile-time provider allowlist.
-  defp redrive(resource, row, tenant) do
+  defp redrive(resource, row, tenant, actor) do
     key = PrimaryKey.map(row)
 
     with {:ok, _token, claimed} <- claim_delivery(resource, key, tenant: tenant),
-         do: drive_claimed(resource, claimed, tenant)
+         do: drive_claimed(resource, claimed, tenant, actor)
   end
 
-  defp drive_claimed(resource, claimed, tenant) do
+  defp drive_claimed(resource, claimed, tenant, actor \\ nil) do
     with {:ok, env} <- row_env(resource, claimed, tenant),
-         do: handle_and_mark(resource, env, PrimaryKey.map(claimed), claimed)
+         do: handle_and_mark(resource, env, PrimaryKey.map(claimed), claimed, actor)
   end
 
   defp record_provider_alias?(resource),
@@ -1926,10 +2028,11 @@ defmodule AshHooks.Ingress do
           ),
         verified_record: if(inbound.source_resolution != :route, do: resolved.record),
         remote_identity: resolved.remote_identity,
+        field_profile: VerificationKeys.field_profile(resource, inbound),
         replay_protection: inbound.replay_protection
       }
 
-      prepare_identity(env)
+      prepare_receipt(resource, env, resolved.verified_control)
     end
   end
 
@@ -1996,7 +2099,11 @@ defmodule AshHooks.Ingress do
 
   defp verify_authority(%{inbound: inbound} = request, route) do
     source = %ResolvedSource{name: inbound.name, provider: inbound.provider}
-    ctx = Map.put(request.context, :tenant, route.tenant)
+
+    ctx =
+      request.context
+      |> Map.put(:tenant, route.tenant)
+      |> Map.put(:bound_topic, route.topic)
 
     case inbound.verification_keys do
       {:remote, _} ->
@@ -2169,6 +2276,38 @@ defmodule AshHooks.Ingress do
     do: {facts, sent_at}
 
   defp verification_projection(facts), do: {facts, nil}
+
+  defp prepare_receipt(resource, env, %FieldSignature{} = control) do
+    env =
+      Map.merge(env, %{
+        external_event_id: env.remote_identity,
+        type_string: control.facts["Type"],
+        payload: control.facts,
+        raw_body: nil
+      })
+
+    case {control.facts["Type"], env.inbound.verified_control} do
+      {"SubscriptionConfirmation", {:confirm_subscription, name}} ->
+        policy = Info.confirmation_policy(resource, name)
+
+        with :ok <- ConfirmationPolicy.validate_control(policy, control.fields) do
+          payload = Map.put(env.payload, "confirmation_reference", Ash.UUID.generate())
+          {:ok, Map.merge(env, %{confirmation: {policy, control}, payload: payload})}
+        else
+          {:error, reason} -> {:error, Errors.from_reason(reason, provider: env.name)}
+        end
+
+      _ ->
+        {:ok, env}
+    end
+  end
+
+  defp prepare_receipt(_resource, %{field_profile: %_{}} = env, nil) do
+    env = decode_verified(env)
+    {:ok, Map.put(env, :external_event_id, env.remote_identity)}
+  end
+
+  defp prepare_receipt(_resource, env, nil), do: prepare_identity(env)
 
   defp prepare_identity(%{replay_protection: :durable_identity} = env) do
     id = env.remote_identity || "body-sha256:v1:" <> env.digest
@@ -2419,12 +2558,12 @@ defmodule AshHooks.Ingress do
          :ok <- VerificationKeys.check_body(profile, body),
          :ok <- check_remote_enrollment(source.record, profile),
          {:ok, verify_ctx} <- verification_context(ctx, inbound),
-         verify_ctx = %{verify_ctx | signature: body},
+         verify_ctx = remote_context(verify_ctx, ctx, profile, body),
          {:ok, candidate} <- VerificationKeys.prepare(profile, source, body, verify_ctx),
          {:ok, key} <- VerificationKeys.key(profile, source, candidate, deadline),
          {:ok, facts} <- remote_verdict(source, body, verify_ctx, key, inbound, deadline),
-         {:ok, identity} <- VerificationKeys.authenticated(candidate, profile, deadline) do
-      {:ok, %{source | remote_identity: "jws-payload-sha256:v1:" <> identity}, facts}
+         {:ok, identity, control} <- VerificationKeys.authenticated(candidate, profile, deadline) do
+      {:ok, %{source | remote_identity: identity, verified_control: control}, facts}
     else
       {:error, reason} -> {:error, Errors.from_reason(reason, provider: source.name)}
     end
@@ -2432,6 +2571,16 @@ defmodule AshHooks.Ingress do
 
   defp verify_inbound(_ledger, source, body, ctx, inbound, _started),
     do: verify_resolved(source, body, ctx, inbound)
+
+  defp remote_context(verify_ctx, request_ctx, %{format: :x509} = profile, body) do
+    verify_ctx
+    |> Map.put(:signature, body)
+    |> Map.put(:bound_topic, request_ctx[:bound_topic])
+    |> Map.put(:verification_time_ms, VerificationKeys.verification_time(profile))
+  end
+
+  defp remote_context(verify_ctx, _request_ctx, _profile, body),
+    do: %{verify_ctx | signature: body}
 
   defp remote_verdict(source, body, ctx, key, inbound, deadline) do
     verdict = provider_verdict(source.provider, body, ctx, key, source.name, inbound)
@@ -2775,27 +2924,27 @@ defmodule AshHooks.Ingress do
   # Provider callbacks own admission. Opaque host context is never retained in errors.
   defp provider_verdict(provider, body, context, key, name, inbound) do
     provider.verify_signature(body, context, key)
-    |> verification_result(inbound.replay_protection, name)
+    |> verification_result(inbound.replay_protection, name, context[:verification_time_ms])
   rescue
     _ -> {:error, Errors.from_reason(:unknown_error, provider: name)}
   catch
     _, _ -> {:error, Errors.from_reason(:unknown_error, provider: name)}
   end
 
-  defp verification_result({:error, _reason} = error, _policy, _name), do: error
+  defp verification_result({:error, _reason} = error, _policy, _name, _time), do: error
 
-  defp verification_result(result, {:signed_timestamp, _, _, _} = policy, name),
-    do: signed_timestamp_result(result, policy, name)
+  defp verification_result(result, {:signed_timestamp, _, _, _} = policy, name, time),
+    do: signed_timestamp_result(result, policy, name, time || System.system_time(:millisecond))
 
-  defp verification_result(:ok, _policy, _name), do: {:ok, nil}
-  defp verification_result({:ok, facts}, _policy, name), do: checked_facts(facts, name)
+  defp verification_result(:ok, _policy, _name, _time), do: {:ok, nil}
+  defp verification_result({:ok, facts}, _policy, name, _time), do: checked_facts(facts, name)
 
-  defp verification_result(_result, _policy, name),
+  defp verification_result(_result, _policy, name, _time),
     do: {:error, Errors.from_reason(:unknown_error, provider: name)}
 
-  defp signed_timestamp_result({:ok, %SignedTimestamp{} = projection}, policy, name) do
+  defp signed_timestamp_result({:ok, %SignedTimestamp{} = projection}, policy, name, time) do
     with true <- SignedTimestamp.valid_time?(projection.unix_ms),
-         :ok <- signed_timestamp_fresh(projection.unix_ms, policy),
+         :ok <- signed_timestamp_fresh(projection.unix_ms, policy, time),
          {:ok, _facts} <- checked_projection_facts(projection.facts, name) do
       {:ok, projection}
     else
@@ -2804,10 +2953,10 @@ defmodule AshHooks.Ingress do
     end
   end
 
-  defp signed_timestamp_result(_result, _policy, _name), do: {:error, :invalid_signature}
+  defp signed_timestamp_result(_result, _policy, _name, _time), do: {:error, :invalid_signature}
 
-  defp signed_timestamp_fresh(unix_ms, policy) do
-    if SignedTimestamp.fresh?(unix_ms, System.system_time(:millisecond), policy),
+  defp signed_timestamp_fresh(unix_ms, policy, time \\ System.system_time(:millisecond)) do
+    if SignedTimestamp.fresh?(unix_ms, time, policy),
       do: :ok,
       else: {:error, :stale_timestamp}
   end

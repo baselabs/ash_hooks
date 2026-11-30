@@ -1,0 +1,11 @@
+{
+  "Type" : "Notification",
+  "MessageId" : "45b39ad9-25ba-51ce-b96a-f95ff2f7c9fe",
+  "TopicArn" : "arn:aws:sns:us-east-2:234371409422:ash-hooks-sns-capture-topic",
+  "Message" : "ash_hooks capture without subject",
+  "Timestamp" : "2026-11-30T01:44:45.019Z",
+  "SignatureVersion" : "2",
+  "Signature" : "s0w4xkaqwPFthKFK1i1yxmYXuY89Ou1apieUBnlEt8kVOhEktiSrVB3I1m7w3GqDAx27ndzFNMxB7L20pjMxZzR9yl2FyPYJ872GtDpqrvjdJPIDVXnE7WV13RHOn3aFx+71phtBEZHSYYwdgTKSAs7NQmJTT6ajEcU/fv4hHm1kFJsLM3iq3Xz+GizmFDZUhozlnmBPA0g4bEAcmD1JoDxzLFiAOiJoHQeUpncZICts+N/4jEk5D/y3zXnZ2+iIBjLAICqUXGwrERus4jHqX5nEl1VkYxlTXsQf0gx85tX+12R1acI6VXvJPSG7sVzlx4WGEIlUkfktr55/eSOThQ==",
+  "SigningCertURL" : "https://sns.us-east-2.amazonaws.com/SimpleNotificationService-1e59c4574facfe41babdb2d652f8ebef.pem",
+  "UnsubscribeURL" : "https://sns.us-east-2.amazonaws.com/?Action=Unsubscribe&SubscriptionArn=arn:aws:sns:us-east-2:234371409422:ash-hooks-sns-capture-topic:1d0dd638-9320-4f78-8a5b-a8c15998307a"
+}

@@ -7,6 +7,8 @@ defmodule AshHooks.VerificationKeys.Cache do
   admitted sets. `warm/1` preloads a compiled profile. All lookups share the
   same authority and node limits. A publisher must assign a new `kid` when
   rotating material. Known keys remain usable up to their bounded freshness.
+  X.509 entries use the admitted URL, refresh on demand and expire no later
+  than the signing chain. Failed certificate retrievals are memoized briefly.
 
   Options narrow the default ceilings: `:max_entries` (1,024), `:max_bytes`
   (8 MiB), `:max_flights` (8), `:max_waiters` (32 per flight), and
@@ -18,7 +20,7 @@ defmodule AshHooks.VerificationKeys.Cache do
 
   alias AshHooks.Egress
   alias AshHooks.RemoteKeyProfile
-  alias AshHooks.VerificationKeys.Jwks
+  alias AshHooks.VerificationKeys.{Jwks, X509}
 
   @limits [
     max_entries: 1_024,
@@ -29,13 +31,16 @@ defmodule AshHooks.VerificationKeys.Cache do
   ]
   @one_second 1_000
   @tick_ms 100
+  @certificate_negative_ms 1_000
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
-  @doc "Fetches and validates a declared profile's exact URL within its lookup budget."
+  @doc "Fetches and validates a declared JWKS profile's exact URL within its lookup budget."
   @spec warm(RemoteKeyProfile.t()) :: :ok | {:error, :key_unavailable}
-  def warm(%RemoteKeyProfile{} = profile),
+  def warm(%RemoteKeyProfile{format: :jwks} = profile),
     do: lookup(profile, profile.url, nil, :warm, now() + profile.timeout_ms)
+
+  def warm(%RemoteKeyProfile{format: :x509}), do: unavailable()
 
   @doc """
   Discards a stopped authority revision and cancels its in-flight refreshes.
@@ -117,6 +122,9 @@ defmodule AshHooks.VerificationKeys.Cache do
         {:reply, result, touch(state, resource)}
     end
   end
+
+  defp cached(%{expires: expires, keys: nil}, {:certificate, _}, time) when expires > time,
+    do: unavailable()
 
   defp cached(%{expires: expires, keys: keys}, selector, time) when expires > time do
     case select(keys, selector) do
@@ -228,7 +236,7 @@ defmodule AshHooks.VerificationKeys.Cache do
     Process.demonitor(flight.monitor, [:flush])
     time = now()
     state = update_in(state.flights, &Map.delete(&1, resource))
-    result = consistent(result, state.entries[resource])
+    result = consistent(result, state.entries[resource], flight.profile.format)
 
     Enum.each(flight.waiters, fn {from, selector, deadline} ->
       GenServer.reply(from, answer(result, selector, deadline, time))
@@ -237,20 +245,30 @@ defmodule AshHooks.VerificationKeys.Cache do
     store(state, resource, flight.profile, result, time)
   end
 
-  defp consistent({:ok, keys, _} = result, %{keys: previous}) do
+  defp consistent({:ok, keys, _} = result, %{keys: previous}, :jwks) do
     if Enum.any?(keys, fn {kid, pins} -> Map.get(previous, kid, pins) != pins end),
       do: unavailable(),
       else: result
   end
 
-  defp consistent(result, _previous), do: result
+  defp consistent(result, _previous, _format), do: result
 
-  defp answer({:ok, keys, _}, selector, deadline, time) when time < deadline,
-    do: select(keys, selector)
+  defp answer({:ok, keys, _}, selector, deadline, time) when time < deadline do
+    case {selector, select(keys, selector)} do
+      {{:certificate, _}, {:error, :invalid_signature}} -> unavailable()
+      {_, result} -> result
+    end
+  end
 
   defp answer(_result, _selector, _deadline, _time), do: unavailable()
 
   defp select(_keys, :warm), do: :ok
+
+  defp select(%{certificate: {key, expiry}}, {:certificate, fixture_time}) do
+    if (fixture_time || System.system_time(:millisecond)) <= expiry,
+      do: {:ok, key},
+      else: {:error, :invalid_signature}
+  end
 
   defp select(keys, {kid, kind}) do
     case keys do
@@ -264,13 +282,34 @@ defmodule AshHooks.VerificationKeys.Cache do
     do: update_in(state.entries, &Map.delete(&1, resource))
 
   defp store(state, resource, profile, {:ok, keys, freshness}, time) do
-    refresh_at = time + div(freshness * (70 + :rand.uniform(15)), 100)
+    refresh_at =
+      if profile.format == :jwks,
+        do: time + div(freshness * (70 + :rand.uniform(15)), 100),
+        else: :infinity
+
+    store_entry(state, resource, profile, keys, time + freshness, refresh_at)
+  end
+
+  defp store(state, resource, %{format: :x509} = profile, {:error, _}, time),
+    do: store_entry(state, resource, profile, nil, time + @certificate_negative_ms, :infinity)
+
+  defp store(state, resource, _profile, {:error, _}, time) do
+    case state.entries do
+      %{^resource => entry} ->
+        put_in(state.entries[resource], %{entry | refresh_at: time + @one_second})
+
+      _ ->
+        state
+    end
+  end
+
+  defp store_entry(state, resource, profile, keys, expires, refresh_at) do
     size = :erlang.external_size({resource, profile, keys})
 
     entry = %{
       size: size,
       keys: keys,
-      expires: time + freshness,
+      expires: expires,
       refresh_at: refresh_at,
       used: System.unique_integer([:monotonic]),
       profile: profile
@@ -282,16 +321,6 @@ defmodule AshHooks.VerificationKeys.Cache do
       %{state | entries: evict(state.entries, bytes, state.limits)}
     else
       update_in(state.entries, &Map.delete(&1, resource))
-    end
-  end
-
-  defp store(state, resource, _profile, {:error, _}, time) do
-    case state.entries do
-      %{^resource => entry} ->
-        put_in(state.entries[resource], %{entry | refresh_at: time + @one_second})
-
-      _ ->
-        state
     end
   end
 
@@ -322,7 +351,7 @@ defmodule AshHooks.VerificationKeys.Cache do
     true
   end
 
-  defp fetch(%{format: :jwks} = profile, url, deadline) do
+  defp fetch(profile, url, deadline) do
     with {:ok, destination} <- RemoteKeyProfile.destination(profile, url),
          left when left > 0 <- deadline - now(),
          {:ok, %{status: 200, completion: :complete, body: body, headers: headers}} <-
@@ -330,16 +359,31 @@ defmodule AshHooks.VerificationKeys.Cache do
              destination,
              :get,
              url,
-             [{"accept", "application/jwk-set+json"}],
+             [{"accept", media_type(profile.format)}],
              nil,
              request_options(profile, left)
            ),
-         {:ok, keys} <- Jwks.decode(body, profile.algorithms),
+         {:ok, keys, max_age} <- parse_material(profile, body),
          true <- now() < deadline do
-      {:ok, keys, freshness(headers, profile.freshness_ms)}
+      {:ok, keys, freshness(headers, min(profile.freshness_ms, max_age))}
     else
       _ -> unavailable()
     end
+  end
+
+  defp media_type(:jwks), do: "application/jwk-set+json"
+  defp media_type(:x509), do: "application/x-pem-file"
+
+  defp parse_material(%{format: :jwks} = profile, body) do
+    with {:ok, keys} <- Jwks.decode(body, profile.algorithms),
+         do: {:ok, keys, profile.freshness_ms}
+  end
+
+  defp parse_material(%{format: :x509} = profile, body) do
+    time = RemoteKeyProfile.validation_time(profile)
+
+    with {:ok, key, expires_ms} <- X509.validate(body, profile, time),
+         do: {:ok, %{certificate: {key, expires_ms}}, max(0, expires_ms - time)}
   end
 
   defp request_options(profile, left) do

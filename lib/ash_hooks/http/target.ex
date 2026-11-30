@@ -24,13 +24,12 @@ defmodule AshHooks.Http.Target do
 
     case resolver.(url) do
       {:ok, %{uri: uri, addresses: [address | _]}} ->
-        if deadline_expired?(opts) do
-          {:error, :timeout}
-        else
-          host = String.downcase(uri.host)
-
-          {:ok,
-           %{uri: uri, address: address, host: host, port: uri.port || default_port(uri.scheme)}}
+        with {:ok, port} <- connect_port(uri, address, opts) do
+          if deadline_expired?(opts) do
+            {:error, :timeout}
+          else
+            {:ok, %{uri: uri, address: address, host: String.downcase(uri.host), port: port}}
+          end
         end
 
       {:error, :unsafe} ->
@@ -43,6 +42,22 @@ defmodule AshHooks.Http.Target do
         {:error, :unresolved_host}
     end
   end
+
+  defp connect_port(uri, address, opts) do
+    fixture_port = opts[:egress] && opts[:fixture_port]
+
+    if fixture_port do
+      fixture_connect_port(address, fixture_port)
+    else
+      {:ok, uri.port || default_port(uri.scheme)}
+    end
+  end
+
+  if Mix.env() == :test do
+    defp fixture_connect_port({127, 0, 0, 1}, port), do: {:ok, port}
+  end
+
+  defp fixture_connect_port(_address, _port), do: {:error, :unsafe_destination}
 
   # Test seam ONLY (loopback listeners): the SSRF obligation lives in the
   # driver's send-time check; adapter resolution is defense-in-depth.

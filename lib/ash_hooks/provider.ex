@@ -80,8 +80,9 @@ defmodule AshHooks.Provider do
   @doc """
   Optional HTTP handshake on legacy routes, called by `AshHooks.Plug` after
   resolving the source and capturing raw bytes, before method refusal or
-  signature verification. Durable and signed-timestamp routes reject providers
-  with this callback at compile time.
+  signature verification. Remote verification and verified source routes
+  bypass this callback. Local signed-timestamp and durable routes reject a
+  provider with a legacy handshake at compile time.
 
   Receives the method, query params decoded with `Plug.Conn.Query.decode/1`,
   ordered request headers, and exact raw body. Return
@@ -303,10 +304,12 @@ defmodule AshHooks.Provider do
   the selection against the protected header and gives `verify_signature/3`
   the enrolled typed public key. Hand-written verifiers must verify the entire
   compact JWS with that key and supply conformance vectors.
-  Configured JWS-body providers generate this callback.
+  Configured JWS-body providers generate this callback. The SNS v2 scheme
+  generates a certificate URL selector which is subject to the ingress profile.
   """
   @callback verification_key_selector(raw_body(), map()) ::
-              {:ok, {:kid, String.t()}} | {:error, :invalid_signature | :malformed_payload}
+              {:ok, {:kid | :certificate_url, String.t()}}
+              | {:error, :invalid_signature | :malformed_payload}
   @optional_callbacks verification_key_selector: 2
 
   @doc false
@@ -452,8 +455,8 @@ defmodule AshHooks.Provider do
   # the signature location is read at expansion: a JWS body provider gets a
   # payload decoder and a payload-based identity.
   defp configured_callbacks(verify_opts) do
-    {options, jws?} = literal_options(verify_opts)
-    source = if jws?, do: :body, else: :request
+    {options, signature} = literal_options(verify_opts)
+    source = if body_signature?(signature), do: :body, else: :request
 
     quote do
       @doc false
@@ -478,13 +481,24 @@ defmodule AshHooks.Provider do
                      parse_event_type: 1,
                      handle_event: 2
 
-      unquote(jws_callbacks(jws?))
+      unquote(body_signature_callbacks(signature))
     end
   end
 
-  defp jws_callbacks(false), do: nil
+  defp body_signature?(:jws_body), do: true
+  defp body_signature?({:sns_v2, _}), do: true
+  defp body_signature?(_signature), do: false
 
-  defp jws_callbacks(true) do
+  defp body_signature_callbacks(signature) do
+    if body_signature?(signature) do
+      quote do
+        unquote(body_verification_callbacks())
+        unquote(body_projection_callbacks(signature))
+      end
+    end
+  end
+
+  defp body_verification_callbacks do
     quote do
       @impl true
       def remote_key_algorithm, do: Scheme.remote_key_algorithm(__ash_hooks_scheme__())
@@ -497,16 +511,29 @@ defmodule AshHooks.Provider do
       def decode_payload(raw_body),
         do: Scheme.decode_payload(raw_body, __ash_hooks_scheme__())
 
+      defoverridable decode_payload: 1
+    end
+  end
+
+  defp body_projection_callbacks(:jws_body) do
+    quote do
       @impl true
       def event_identity(payload), do: Scheme.payload_identity(payload)
 
-      defoverridable decode_payload: 1, event_identity: 1
+      defoverridable event_identity: 1
+    end
+  end
+
+  defp body_projection_callbacks({:sns_v2, _}) do
+    quote do
+      @impl true
+      def verification_coverage, do: {:facts, :topic, "TopicArn", "TopicArn"}
     end
   end
 
   defp literal_options(options) when is_list(options) do
     if Keyword.keyword?(options),
-      do: {options, Keyword.get(options, :signature) == :jws_body},
+      do: {options, Keyword.get(options, :signature)},
       else: raise(ArgumentError, "use AshHooks.Provider expects verify: to be a keyword list")
   end
 

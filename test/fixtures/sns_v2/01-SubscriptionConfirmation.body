@@ -1,0 +1,12 @@
+{
+  "Type" : "SubscriptionConfirmation",
+  "MessageId" : "c21eb7a6-fcd9-4422-b033-7cce3f1c37bd",
+  "Token" : "2336412f37fb687f5d51e6e2425929f4483a16084f354c1a0183ac4c3180e2f8dd62d65331cb10fa71647918cf9ab2197c2fd01c16e2eb1a90da6aba710336a48989f0aca0455a597b68515e70ef6f891cb2be838bf86016bc96e958b8cfc5147426af527b7fe17b8c4d9e1833d8ad65e7a8c7f6d7ea88e6d40e11d27427ab98",
+  "TopicArn" : "arn:aws:sns:us-east-2:234371409422:ash-hooks-sns-capture-topic",
+  "Message" : "You have chosen to subscribe to the topic arn:aws:sns:us-east-2:234371409422:ash-hooks-sns-capture-topic.\nTo confirm the subscription, visit the SubscribeURL included in this message.",
+  "SubscribeURL" : "https://sns.us-east-2.amazonaws.com/?Action=ConfirmSubscription&TopicArn=arn:aws:sns:us-east-2:234371409422:ash-hooks-sns-capture-topic&Token=2336412f37fb687f5d51e6e2425929f4483a16084f354c1a0183ac4c3180e2f8dd62d65331cb10fa71647918cf9ab2197c2fd01c16e2eb1a90da6aba710336a48989f0aca0455a597b68515e70ef6f891cb2be838bf86016bc96e958b8cfc5147426af527b7fe17b8c4d9e1833d8ad65e7a8c7f6d7ea88e6d40e11d27427ab98",
+  "Timestamp" : "2026-11-30T01:43:52.075Z",
+  "SignatureVersion" : "2",
+  "Signature" : "K/CUZRi92A94X7BEjtraVj47jPY+ZTvpzIIH73JbGRW7BarFSghZg27+YtxpeWKlb0iPIlWZeYQl0/WQtMJ5AvY252akfvpWMPqbG+Fb3ET8lPT2EjBX9hdLHQEyWU+AZJwKezsbQR8fvG92AiMnRuV2tTclCBLbnGdjEeZSie8y57l4Uz46iAfTPZe/S9Kzp7v/c618WyGtEQK2EytBPOfodKxtkH3qcOPn6zoBg1pqdEWfkhgFYpkuqs+mMs2BPVKnQAUIFl/0boQ3SZqZ5XoAM8T4Vi0z0LGl20GPyzfLV0c+ANHxwmehXLO8Vc14g9rK7IhsPpefpabO1EUxAA==",
+  "SigningCertURL" : "https://sns.us-east-2.amazonaws.com/SimpleNotificationService-1e59c4574facfe41babdb2d652f8ebef.pem"
+}

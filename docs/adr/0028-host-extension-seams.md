@@ -109,6 +109,13 @@ This record amends:
   present. An adapter that implements `send_prepared/2` takes on its exact-wire obligation as a
   trusted boundary.
 
+A confirmation policy names a bounded Ash action for pending-subscription
+admission and another for reconciliation. The first action locks and
+authorizes pending state within the ledger transaction. Recovery uses the
+second to establish whether an effect is complete, retryable, unavailable,
+or expired. Tokens and response material stay out of verified facts and
+diagnostics.
+
 ## Consequences
 
 ### Additive in a minor release (ADR 0010)
