@@ -374,9 +374,19 @@ defmodule AshHooks.ResendTest do
   end
 
   describe "the enqueue seam and rearm fences" do
+    defmodule ThrowingMessage do
+      @moduledoc false
+      defexception []
+
+      @impl true
+      def message(_exception), do: throw(:no_message)
+    end
+
     defmodule Seam do
       @moduledoc false
       def ok(_row, _event), do: :ok
+      def fake_exception(_row, _event), do: {:error, %{__exception__: true}}
+      def throwing_message(_row, _event), do: {:error, %ThrowingMessage{}}
       def boom(_row, _event), do: {:error, :boom}
       def crash(_row, _event), do: raise("seam crashed")
       def invalid(_row, _event), do: :not_ok
@@ -405,7 +415,9 @@ defmodule AshHooks.ResendTest do
               {&Seam.crash/2, "unclassified"},
               {&Seam.invalid/2, :invalid_enqueue_result},
               {&Seam.throw_/2, "throw: unclassified"},
-              {&Seam.exit_/2, "exit: unclassified"}
+              {&Seam.exit_/2, "exit: unclassified"},
+              {&Seam.fake_exception/2, "unclassified"},
+              {&Seam.throwing_message/2, "unclassified"}
             ]) do
         # a fresh terminal row per seam: each resend leaves the row pending
         row = dead_row!(endpoint, "msg_resend_seam_#{n}")

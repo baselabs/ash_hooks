@@ -1315,8 +1315,14 @@ defmodule AshHooks.Dispatcher do
 
   defp error_string({:throw, _value}), do: "throw: unclassified"
 
-  defp error_string(%{__exception__: true} = exception),
-    do: AshHooks.Telemetry.classify_token(Exception.message(exception))
+  # Classification runs outside the seam's rescue, so it must be total: a
+  # map that only claims to be an exception falls to the clause below, and an
+  # exception whose message/1 throws or exits classifies without its contents.
+  defp error_string(%module{__exception__: true} = exception) when is_atom(module) do
+    AshHooks.Telemetry.classify_token(Exception.message(exception))
+  catch
+    _kind, _reason -> "unclassified"
+  end
 
   defp error_string(term), do: AshHooks.Telemetry.classify_token(term)
 end
