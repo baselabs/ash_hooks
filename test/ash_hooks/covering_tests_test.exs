@@ -1,5 +1,7 @@
 defmodule AshHooks.CoveringTestsTest do
-  use ExUnit.Case, async: true
+  # Each case builds and cross-references a fixture project in child `mix`
+  # processes; run them after the async suite so they do not compete with it.
+  use ExUnit.Case, async: false
 
   import ExUnit.CaptureIO
 
