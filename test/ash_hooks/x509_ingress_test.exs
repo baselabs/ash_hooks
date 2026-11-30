@@ -339,7 +339,8 @@ if Code.ensure_loaded?(Plug.Test) do
             [topics: []],
             [topics: for(index <- 1..65, do: "#{topic}-#{index}")],
             [topics: [String.replace(topic, "arn:aws:", "arn:aws-cn:")]],
-            [topics: [topic, topic]]
+            [topics: [topic, topic]],
+            [topics: topic]
           ] do
         RemoteKeyEnrollment.put(:publisher, invalid)
         assert {:error, %KeyUnavailable{}} = Ingress.ingest(ctx.ledger, :events, body, %{})
@@ -348,7 +349,11 @@ if Code.ensure_loaded?(Plug.Test) do
       RemoteKeyEnrollment.put(:publisher, topics: ["#{topic}-other"])
       assert {:error, %UnknownSource{}} = Ingress.ingest(ctx.ledger, :events, body, %{})
 
+      # a peer whose enrollment cannot be read cannot prove the topic is exclusive
       RemoteKeyEnrollment.put(:publisher, topics: [topic])
+      RemoteKeyEnrollment.put(:secondary, fn -> raise "private runtime configuration" end)
+      assert {:error, %KeyUnavailable{}} = Ingress.ingest(ctx.ledger, :events, body, %{})
+
       RemoteKeyEnrollment.put(:secondary, topics: [topic])
 
       for route <- [:events, :secondary] do
@@ -376,6 +381,11 @@ if Code.ensure_loaded?(Plug.Test) do
 
       RemoteKeyEnrollment.put(:publisher, topics: ["#{topic}-other"])
       assert {:error, %UnknownSource{}} = Ingress.ingest(ctx.ledger, :events, body, %{})
+      assert {:ok, 1} = Ingress.reap(ctx.ledger)
+      refute_receive {:http_received, _}, 30
+
+      # an unreadable enrollment during recovery retries without confirming
+      RemoteKeyEnrollment.put(:publisher, fn -> raise "private runtime configuration" end)
       assert {:ok, 1} = Ingress.reap(ctx.ledger)
       refute_receive {:http_received, _}, 30
 

@@ -549,6 +549,10 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
           assert {:error, %InvalidSignature{}} = ingest(ledger, bytes)
         end
 
+        # a declaration-only route needs an audience from the enrollment
+        RemoteKeyEnrollment.put(:publisher, Keyword.delete(values, :audience))
+        assert {:error, %KeyUnavailable{}} = ingest(ledger, bytes)
+
         refute_receive {:jwks_request, _, _}, 20
       end
 
