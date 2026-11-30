@@ -1370,6 +1370,7 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
         end)
 
         create_fixture_tables!(prefix, tenant?)
+
         unquote(
           if postgres?, do: quote(do: @repo.grant_fixture_access!(@owner_repo, prefix, tenant?))
         )
