@@ -82,8 +82,9 @@ defmodule AshHooks.VerificationKeys.FieldSignature do
   defp metadata?(%{"Subject" => ""}, "Subject"), do: true
   defp metadata?(payload, field), do: line?(payload[field], 2_048)
 
-  defp line?(value, bound) when is_binary(value) and byte_size(value) in 1..bound,
-    do: :binary.match(value, ["\r", "\n", <<0>>]) == :nomatch
+  defp line?(value, bound)
+       when is_binary(value) and byte_size(value) >= 1 and byte_size(value) <= bound,
+       do: :binary.match(value, ["\r", "\n", <<0>>]) == :nomatch
 
   defp line?(_value, _bound), do: false
 
@@ -152,13 +153,11 @@ defmodule AshHooks.VerificationKeys.FieldSignature do
   def locator?(url, region) when byte_size(url) in 1..2_048 do
     prefix = origin(region) <> "/"
 
-    case url do
-      <<^prefix::binary-size(byte_size(prefix)), path::binary>> ->
-        Regex.match?(@locator_path, path)
-
-      _ ->
-        false
-    end
+    String.starts_with?(url, prefix) and
+      Regex.match?(
+        @locator_path,
+        binary_part(url, byte_size(prefix), byte_size(url) - byte_size(prefix))
+      )
   end
 
   def locator?(_url, _region), do: false

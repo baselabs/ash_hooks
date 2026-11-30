@@ -15,7 +15,7 @@ defmodule AshHooks.ConfirmationPolicy do
   """
 
   alias Ash.Resource.Info
-  alias AshHooks.{Egress, Phase, RemoteKeyProfile}
+  alias AshHooks.{Egress, Phase}
   alias AshHooks.KeyRegistry.Storage
   alias Spark.Dsl.Verifier
 
@@ -125,7 +125,9 @@ defmodule AshHooks.ConfirmationPolicy do
     topic = fields["TopicArn"]
     prefix = policy.url <> "?"
 
-    with <<^prefix::binary-size(byte_size(prefix)), query::binary>> <- fields["SubscribeURL"],
+    with url when is_binary(url) <- fields["SubscribeURL"],
+         true <- String.starts_with?(url, prefix),
+         query = binary_part(url, byte_size(prefix), byte_size(url) - byte_size(prefix)),
          true <- token?(token),
          {:ok, params} <- query_params(query),
          true <-
