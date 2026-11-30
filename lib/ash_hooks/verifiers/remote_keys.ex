@@ -104,7 +104,8 @@ defmodule AshHooks.Verifiers.RemoteKeys do
           %{format: :x509, enrollment: nil, topics: topics} ->
             Enum.any?(topics, &(&1 in profile.topics))
 
-          _ -> false
+          _ ->
+            false
         end
 
       _ ->
