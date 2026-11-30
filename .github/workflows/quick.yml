@@ -39,8 +39,10 @@ jobs:
   quick:
     needs: toolchain
     runs-on: ubuntu-24.04
-    # Twice the slowest green, 17m15s on run 46342180393 (test cache restored).
-    timeout-minutes: 35
+    # Twice (17m15s with the test cache restored, run 46342180393, plus 2m15s cold
+    # deps.get and compile, cache-warmer run 45437276007 on a miss for the same key);
+    # measure again on the first cold green.
+    timeout-minutes: 39
     env:
       MIX_ENV: test
       ASH_HOOKS_TEST_PG_HOST: 127.0.0.1
