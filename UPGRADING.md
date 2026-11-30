@@ -2,7 +2,12 @@
 
 ## Unreleased
 
-No action is needed. Runtime remote key enrollment is opt-in.
+<a id="upgrade-3-17"></a>
+
+## 3.16.0 → 3.17.0
+
+No action is needed. Runtime remote key enrollment is opt-in; profiles with
+literal `topics`, `url`, `issuer` and `audience` behave as before.
 
 <a id="upgrade-3-16"></a>
 

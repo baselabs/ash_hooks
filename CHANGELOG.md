@@ -6,10 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [3.17.0] - 2026-11-30
+
 ### Added
 
-- Remote key profiles can read SNS topic ARNs or JWKS enrollment from
-  installation-local runtime configuration through an enrollment module.
+- Remote key profiles accept `enrollment MyApp.Enrollment`, a module
+  implementing `AshHooks.RemoteKeyProfile.Enrollment`, to read SNS topic ARNs
+  (X.509) or the JWKS `url`, `issuer` and `audience` from installation-local
+  runtime configuration. One release can verify each installation's own topic.
 
 ## [3.16.0] - 2026-11-30
 
@@ -1813,6 +1817,7 @@ see migration notes in [UPGRADING.md](UPGRADING.md).
   either ledger at all, no response-body persistence by default,
   classified-only error strings.
 
+[3.17.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.16.0...baselabs_ash_hooks-v3.17.0
 [3.16.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.15.0...baselabs_ash_hooks-v3.16.0
 [3.15.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.14.0...baselabs_ash_hooks-v3.15.0
 [3.14.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.13.0...baselabs_ash_hooks-v3.14.0
