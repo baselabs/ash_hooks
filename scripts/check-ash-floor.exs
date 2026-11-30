@@ -181,6 +181,6 @@ try do
 after
   File.rm_rf!(qualification)
   after_identity = fingerprint.()
+  IO.puts("ROOT IDENTITY AFTER: #{inspect(after_identity)}")
   unless before == after_identity, do: raise("root lock/dependency/build identity changed")
-  IO.puts("ROOT IDENTITY UNCHANGED: #{inspect(after_identity)}")
 end

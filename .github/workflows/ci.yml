@@ -201,7 +201,9 @@ jobs:
         run: |
           scratch="$(mktemp -d)"
           trap 'rm -rf -- "$scratch"' EXIT
-          MIX_DEPS_PATH="$scratch" mix deps.get --check-locked
+          # The build root moves with the deps path: deps.get clears each fetched
+          # dependency's SCM marker under every environment of its build root.
+          MIX_DEPS_PATH="$scratch/deps" MIX_BUILD_ROOT="$scratch/build" mix deps.get --check-locked
           HEX_OFFLINE=1 mix deps.get --check-locked
       - run: mix compile --warnings-as-errors
       - name: Wait for the real receiver

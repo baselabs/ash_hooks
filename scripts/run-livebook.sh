@@ -50,12 +50,15 @@ if [ "$#" -gt 1 ]; then
   [ "$#" -eq 3 ] && [ "$2" = "--archive" ] || { echo "invalid notebook arguments" >&2; exit 1; }
   archive="$(cd "$(dirname "$3")" && pwd)/$(basename "$3")"
   registry="$work/registry"
-  mkdir -p "$work/candidate" "$work/probe" "$registry/tarballs" "$work/locked-deps"
+  mkdir -p "$work/candidate" "$work/probe" "$registry/tarballs" "$work/locked-deps" "$work/locked-build"
 
-  # Fill the Hex package cache from the committed lock into a throwaway deps
-  # path, so the offline steps below never depend on whether this checkout's
-  # deps directory was restored from a cache. The path is removed on exit.
-  (cd "$root" && MIX_DEPS_PATH="$work/locked-deps" mix deps.get --check-locked >/dev/null)
+  # Fill the Hex package cache from the committed lock into throwaway deps and
+  # build paths, so the offline steps below never depend on whether this
+  # checkout's deps directory was restored from a cache. The build root moves
+  # too: deps.get clears each fetched dependency's SCM marker under every
+  # environment of its build root, which would invalidate this checkout's
+  # _build. Both paths are removed on exit.
+  (cd "$root" && MIX_DEPS_PATH="$work/locked-deps" MIX_BUILD_ROOT="$work/locked-build" mix deps.get --check-locked >/dev/null)
 
   # The candidate's name and version, and its unpacked contents for the probe.
   read -r name version < <(python3 - "$archive" "$work/candidate" <<'PY'
