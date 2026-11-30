@@ -120,7 +120,7 @@ if Code.ensure_loaded?(Plug.Test) do
     alias AshHooks.Errors.Invalid.{InvalidSignature, StaleTimestamp, UnknownSource}
     alias AshHooks.Errors.Unknown.{KeyUnavailable, ReplayStoreUnavailable}
     alias AshHooks.Inbound.RouteBinding
-    alias AshHooks.Test.{HttpReceiver, RegistryRepo}
+    alias AshHooks.Test.{HttpReceiver, RegistryRepo, RemoteKeyEnrollment}
     alias AshHooks.VerificationKeys.Cache
     alias AshHooks.X509IngressTest.{Domain, Host, Sender}
 
@@ -166,6 +166,9 @@ if Code.ensure_loaded?(Plug.Test) do
       [
         {:captured_deliveries,
          "all six captured bodies run through direct and Plug ingress with one live leaf", []},
+        {:runtime_enrollment,
+         "runtime SNS enrollment gates key retrieval, cached keys and confirmation recovery",
+         [runtime: :peers, auto: true]},
         {:raw_locator_refusals,
          "version, signature, exact topic and raw locator refusals perform zero DNS or HTTP", []},
         {:signed_freshness,
@@ -191,7 +194,7 @@ if Code.ensure_loaded?(Plug.Test) do
          [auto: true, lose_response: true]},
         {:tenant_confirmation,
          "tenant binding and the pending action guard the same receipt transaction",
-         [auto: true, tenant_fixture: true]},
+         [auto: true, tenant_fixture: true, runtime: true]},
         {:confirmation_store_failure,
          "a failed reference write rolls back confirmation admission",
          [auto: true, keyword_policy: true]},
@@ -319,6 +322,69 @@ if Code.ensure_loaded?(Plug.Test) do
       assert_receive {:http_received, %{method: "GET", path: ^path, headers: %{"host" => @host}}}
 
       refute_receive {:http_received, _}, 50
+    end
+
+    def runtime_enrollment(ctx) do
+      topic = ctx.original["TopicArn"]
+      body = fixture("03-Notification.body")
+      RemoteKeyEnrollment.put(:secondary, topics: [ctx.west_topic])
+      trace_dns()
+
+      for invalid <- [
+            fn -> raise "private runtime configuration" end,
+            fn -> throw("private runtime configuration") end,
+            fn -> exit("private runtime configuration") end,
+            %{topics: [topic]},
+            [topics: [topic], authority: "other"],
+            [topics: []],
+            [topics: for(index <- 1..65, do: "#{topic}-#{index}")],
+            [topics: [String.replace(topic, "arn:aws:", "arn:aws-cn:")]],
+            [topics: [topic, topic]]
+          ] do
+        RemoteKeyEnrollment.put(:publisher, invalid)
+        assert {:error, %KeyUnavailable{}} = Ingress.ingest(ctx.ledger, :events, body, %{})
+      end
+
+      RemoteKeyEnrollment.put(:publisher, topics: ["#{topic}-other"])
+      assert {:error, %UnknownSource{}} = Ingress.ingest(ctx.ledger, :events, body, %{})
+
+      RemoteKeyEnrollment.put(:publisher, topics: [topic])
+      RemoteKeyEnrollment.put(:secondary, topics: [topic])
+
+      for route <- [:events, :secondary] do
+        assert {:error, %UnknownSource{}} = Ingress.ingest(ctx.ledger, route, body, %{})
+      end
+
+      refute_receive {:http_received, _}, 30
+      refute_received {:trace, _, :call, {:inet, :getaddr, _}}
+
+      RemoteKeyEnrollment.put(:secondary, topics: [ctx.west_topic])
+
+      RemoteKeyEnrollment.put(:publisher, fn ->
+        send(self(), :resolve_publisher)
+        [topics: [topic]]
+      end)
+
+      assert {:ok, :created, %{status: :processed}} =
+               Ingress.ingest(ctx.ledger, :events, body, %{})
+
+      assert_received :resolve_publisher
+      refute_received :resolve_publisher
+      path = ctx.cert_path
+      assert_receive {:http_received, %{path: ^path}}
+      assert conn(ctx, "01-SubscriptionConfirmation").status == 200
+
+      RemoteKeyEnrollment.put(:publisher, topics: ["#{topic}-other"])
+      assert {:error, %UnknownSource{}} = Ingress.ingest(ctx.ledger, :events, body, %{})
+      assert {:ok, 1} = Ingress.reap(ctx.ledger)
+      refute_receive {:http_received, _}, 30
+
+      RemoteKeyEnrollment.put(:publisher, topics: [topic])
+      assert {:ok, :duplicate, _} = Ingress.ingest(ctx.ledger, :events, body, %{})
+      assert {:ok, 1} = Ingress.reap(ctx.ledger)
+      assert_receive {:http_received, request}
+      assert_confirmation_target(request, ctx.original)
+      refute_receive {:http_received, _}, 30
     end
 
     def raw_locator_refusals(ctx) do
@@ -634,6 +700,8 @@ if Code.ensure_loaded?(Plug.Test) do
     end
 
     def tenant_confirmation(ctx) do
+      RemoteKeyEnrollment.put(:publisher, topics: [ctx.original["TopicArn"], ctx.west_topic])
+
       binding = %RouteBinding{
         declaration: :events,
         authority: "certificate-test",
@@ -643,6 +711,12 @@ if Code.ensure_loaded?(Plug.Test) do
       }
 
       bytes = fixture("01-SubscriptionConfirmation.body")
+      wrong_topic = %{binding | topic: ctx.west_topic}
+
+      assert {:error, %UnknownSource{}} =
+               Ingress.ingest(ctx.ledger, :events, bytes, %{route_binding: wrong_topic})
+
+      refute_receive {:http_received, _}, 30
 
       assert {:error, %UnknownSource{}} =
                Ingress.ingest(ctx.ledger, :events, bytes, %{route_binding: binding})
@@ -1054,6 +1128,51 @@ if Code.ensure_loaded?(Plug.Test) do
       control = if context[:auto], do: {:confirm_subscription, policy}, else: :manual
       keyword_policy = if context[:keyword_policy], do: keyword_policy(enrollment)
 
+      options =
+        if context[:runtime] do
+          quote(do: enrollment(unquote(RemoteKeyEnrollment)))
+        else
+          quote(do: topics(unquote(enrollment.topics)))
+        end
+
+      profiles =
+        if context[:runtime] == :peers do
+          [publisher: "certificate-test", secondary: "certificate-test-secondary"]
+        else
+          [publisher: "certificate-test"]
+        end
+
+      key_profiles =
+        for {name, authority} <- profiles do
+          quote do
+            remote_key_profile unquote(name) do
+              format :x509
+              partition :aws
+              authority unquote(authority)
+              trust_revision 1
+              unquote(options)
+              algorithms [:rsa_pkcs1_sha256]
+              intermediates unquote(intermediates)
+              anchors unquote(anchors)
+              fixture_time_ms unquote(at)
+              fixture_port unquote(enrollment.port)
+              allow_loopback? true
+              tls_cacerts unquote(local_ca)
+            end
+          end
+        end
+
+      secondary =
+        if context[:runtime] == :peers do
+          quote do
+            inbound :secondary do
+              provider unquote(Sender)
+              verification_keys {:remote, :secondary}
+              replay_protection {:signed_timestamp, 600, 60, 665}
+            end
+          end
+        end
+
       source_opts =
         if source do
           quote do
@@ -1093,20 +1212,7 @@ if Code.ensure_loaded?(Plug.Test) do
           end
 
           webhooks do
-            remote_key_profile :publisher do
-              format :x509
-              partition :aws
-              authority "certificate-test"
-              trust_revision 1
-              topics unquote(enrollment.topics)
-              algorithms [:rsa_pkcs1_sha256]
-              intermediates unquote(intermediates)
-              anchors unquote(anchors)
-              fixture_time_ms unquote(at)
-              fixture_port unquote(enrollment.port)
-              allow_loopback? true
-              tls_cacerts unquote(local_ca)
-            end
+            unquote_splicing(key_profiles)
 
             confirmation_policy :subscriptions do
               url unquote("https://" <> @host <> "/")
@@ -1120,6 +1226,7 @@ if Code.ensure_loaded?(Plug.Test) do
             end
 
             unquote(keyword_policy)
+            unquote(secondary)
 
             inbound :events do
               provider unquote(Sender)

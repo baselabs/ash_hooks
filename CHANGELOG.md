@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Remote key profiles can read SNS topic ARNs or JWKS enrollment from
+  installation-local runtime configuration through an enrollment module.
+
 ## [3.16.0] - 2026-11-30
 
 ### Fixed

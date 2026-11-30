@@ -255,6 +255,29 @@ administration. An UnsubscribeConfirmation records a verified notice and
 authorizes no subscription change. Keep token storage, raw messages, signed
 SubscribeURL and confirmation responses out of host diagnostics.
 
+#### Enroll a topic per installation
+
+When one release serves installations with different SNS topics, set the
+topic in the host's runtime configuration. Replace the profile's `topics`
+option with `enrollment MyApp.Webhooks.Enrollment`.
+
+<!-- not-run: The host sets its SNS topic ARN under :sns_topic_arn in runtime configuration. -->
+```elixir
+defmodule MyApp.Webhooks.Enrollment do
+  @behaviour AshHooks.RemoteKeyProfile.Enrollment
+
+  @impl true
+  def enrollment(:sns_signing) do
+    [topics: [Application.fetch_env!(:my_app, :sns_topic_arn)]]
+  end
+end
+```
+
+Ingress checks the current enrollment before fetching or using a key.
+The profile still declares the AWS partition, signing algorithms, and
+certificate trust. A JWKS profile can use the same behavior to supply
+its `url`, `issuer`, and `audience` at runtime.
+
 ### Timestamps and replay
 
 When `timestamp` is set, a request verifies only if the signature is valid and

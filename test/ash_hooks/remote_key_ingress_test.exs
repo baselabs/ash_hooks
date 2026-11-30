@@ -67,6 +67,7 @@ defmodule AshHooks.Test.RemoteKeyResources do
   alias AshHooks.Test.{
     RemoteJwsProvider,
     RemoteKeyDomain,
+    RemoteKeyEnrollment,
     RemoteKeyReceiver,
     RemotePolicyJwsProvider
   }
@@ -238,12 +239,21 @@ defmodule AshHooks.Test.RemoteKeyResources do
   defp webhooks(source, origin, declarations) do
     declarations = if declarations == :default, do: declaration(source), else: declarations
 
-    quote do
-      webhooks do
-        remote_key_profile :publisher do
+    values =
+      if origin == :runtime do
+        quote(do: enrollment(unquote(RemoteKeyEnrollment)))
+      else
+        quote do
           url unquote(origin <> "/keys")
           issuer "publisher"
           audience "deployment"
+        end
+      end
+
+    quote do
+      webhooks do
+        remote_key_profile :publisher do
+          unquote(values)
           authority "publisher"
           trust_revision 1
           algorithms [:ed25519, :ecdsa_p256_sha256]
@@ -318,6 +328,7 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
       }
 
       alias AshHooks.Errors.Unknown.KeyUnavailable
+      alias AshHooks.Test.RemoteKeyEnrollment
       alias AshHooks.Test.RemoteKeyReceiver, as: Receiver
       alias AshHooks.Test.RemoteKeyResources, as: Resources
       alias AshHooks.VerificationKeys.Cache
@@ -407,6 +418,82 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
         refute_receive {:jwks_request, _, _}, 30
       end
 
+      test "runtime JWKS enrollment gates warming and verifies the current issuer and audience",
+           ctx do
+        ledger = Module.concat(__MODULE__, RuntimeStaticLedger)
+        on_exit(fn -> Resources.drop(ledger) end)
+
+        declarations =
+          quote do
+            remote_key_profile :secondary do
+              authority "secondary"
+              trust_revision 1
+              algorithms [:ed25519]
+              enrollment unquote(RemoteKeyEnrollment)
+              allow_loopback? true
+            end
+
+            inbound :publisher do
+              provider AshHooks.Test.RemoteJwsProvider
+              verification_keys {:remote, :publisher}
+              replay_protection {:signed_timestamp, 30, 10, 40}
+            end
+
+            inbound :secondary do
+              provider AshHooks.Test.RemoteJwsProvider
+              verification_keys {:remote, :secondary}
+              replay_protection {:signed_timestamp, 30, 10, 40}
+            end
+          end
+
+        Resources.compile_ledger(
+          ledger,
+          Repo,
+          @layer,
+          @table <> "_static",
+          nil,
+          :runtime,
+          declarations
+        )
+
+        profile = AshHooks.Info.remote_key_profile(ledger, :publisher)
+        values = [url: ctx.receiver.origin <> "/runtime", issuer: "dynamic", audience: "runtime"]
+        {jwk, signing} = Receiver.key("current")
+        bytes = token(signing, %{claims("runtime") | "iss" => "dynamic"})
+
+        RemoteKeyEnrollment.put(:publisher, Keyword.put(values, :url, "http://example.com/keys"))
+        assert {:error, :key_unavailable} = Cache.warm(profile)
+        assert {:error, %KeyUnavailable{}} = ingest(ledger, bytes)
+        refute_receive {:jwks_request, _, _}, 20
+
+        warm =
+          Task.async(fn ->
+            RemoteKeyEnrollment.put(:publisher, values)
+            Cache.warm(profile)
+          end)
+
+        assert_receive {:jwks_request, peer, "GET /runtime HTTP/1.1" <> _}, 1_000
+        Receiver.reply(peer, Receiver.encode_jwks([jwk]))
+        assert :ok = Task.await(warm)
+
+        assert [%{refresh_at: :infinity}] =
+                 Cache |> :sys.get_state() |> Map.fetch!(:entries) |> Map.values()
+
+        RemoteKeyEnrollment.put(:publisher, values)
+        RemoteKeyEnrollment.put(:secondary, values)
+        assert {:error, %UnknownSource{}} = ingest(ledger, bytes)
+
+        RemoteKeyEnrollment.put(:secondary, Keyword.put(values, :audience, "secondary"))
+        assert {:ok, :created, %{status: :processed}} = ingest(ledger, bytes)
+
+        for key <- [:issuer, :audience] do
+          RemoteKeyEnrollment.put(:publisher, Keyword.put(values, key, "different"))
+          assert {:error, %InvalidSignature{}} = ingest(ledger, bytes)
+        end
+
+        refute_receive {:jwks_request, _, _}, 20
+      end
+
       test "a known kid enrolled for another algorithm is an invalid signature", ctx do
         {<<4, x::binary-size(32), y::binary-size(32)>>, _} =
           :crypto.generate_key(:ecdh, :secp256r1)
@@ -464,6 +551,44 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
 
   defp enrollment_cases do
     quote do
+      test "source JWKS enrollment uses the resolved origin and its own audience", ctx do
+        ledger = Module.concat(__MODULE__, RuntimeLedger)
+        source = Module.concat(__MODULE__, RuntimeSource)
+        on_exit(fn -> Enum.each([ledger, source], &Resources.drop/1) end)
+        Resources.compile_pair(ledger, source, Repo, @layer, @table, :runtime)
+
+        origin = ctx.receiver.origin
+        values = [url: origin <> "/runtime", issuer: "publisher"]
+        RemoteKeyEnrollment.put(:publisher, values)
+        row = new_source(%{ctx | source: source}, 1)
+
+        assert {:ok, _} =
+                 InboundSource.enroll_remote_keys(row, origin <> "/per-source", "first",
+                   tenant: 1
+                 )
+
+        {jwk, signing} = Receiver.key("current")
+        bytes = token(signing, claims("first"))
+
+        task =
+          Task.async(fn ->
+            RemoteKeyEnrollment.put(:publisher, values)
+            ingest(ledger, bytes, %{tenant: 1})
+          end)
+
+        assert_receive {:jwks_request, peer, "GET /per-source HTTP/1.1" <> _}, 1_000
+        Receiver.reply(peer, Receiver.encode_jwks([jwk]))
+        assert {:ok, :created, %{status: :processed}} = Task.await(task)
+
+        RemoteKeyEnrollment.put(:publisher,
+          url: "https://other.example.com/",
+          issuer: "publisher"
+        )
+
+        assert {:error, %KeyUnavailable{}} = ingest(ledger, bytes, %{tenant: 1})
+        refute_receive {:jwks_request, _, _}, 20
+      end
+
       test "enrollment is exact, bounded, keyless and versioned", ctx do
         source = new_source(ctx, 1)
         opts = [tenant: 1]
@@ -917,7 +1042,15 @@ defmodule AshHooks.RemoteKeyDslTest do
   use ExUnit.Case, async: false
 
   alias AshHooks.{Inbound, Info, RemoteKeyProfile}
-  alias AshHooks.Test.{Custodian, Dsl, RemoteJwsProvider, RemotePolicyJwsProvider}
+
+  alias AshHooks.Test.{
+    Custodian,
+    Dsl,
+    RemoteJwsProvider,
+    RemoteKeyEnrollment,
+    RemotePolicyJwsProvider
+  }
+
   alias AshHooks.Test.RegistryRepo, as: Repo
   alias AshHooks.Test.RemoteKeyResources, as: Resources
   alias AshHooks.Test.Repo, as: PlainRepo
@@ -931,6 +1064,68 @@ defmodule AshHooks.RemoteKeyDslTest do
         signature: {:sns_v2, :line},
         signed_timestamp: {{:body_field, "Timestamp"}, 60, 10, 0}
       ]
+  end
+
+  defmodule UndeclaredEnrollment do
+    @moduledoc false
+    def enrollment(_name), do: [topics: []]
+  end
+
+  test "runtime enrollment refuses literal options in the same profile" do
+    for {format, fields} <- [
+          {:x509, [topics: []]},
+          {:jwks, [url: "https://example.org/keys"]},
+          {:jwks, [issuer: "issuer"]},
+          {:jwks, [audience: "audience"]}
+        ] do
+      options =
+        [
+          authority: "runtime",
+          trust_revision: 1,
+          format: format,
+          enrollment: RemoteKeyEnrollment,
+          algorithms: [:rsa_pkcs1_sha256]
+        ] ++ fields
+
+      declaration = quote(do: remote_key_profile(:runtime, unquote(options)))
+      assert_profile_refusal(declaration, ~r/enrollment cannot be combined with literal/)
+    end
+  end
+
+  test "runtime enrollment requires a compiled behavior implementation" do
+    for module <- [UndeclaredEnrollment, String, __MODULE__.MissingEnrollment] do
+      declaration =
+        quote do
+          remote_key_profile :runtime do
+            authority "runtime"
+            trust_revision 1
+            enrollment unquote(module)
+            algorithms [:ed25519]
+          end
+        end
+
+      assert_profile_refusal(
+        declaration,
+        ~r/enrollment must implement AshHooks.RemoteKeyProfile.Enrollment/
+      )
+    end
+  end
+
+  defp assert_profile_refusal(declaration, expected) do
+    module = Module.concat(__MODULE__, "Ledger#{System.unique_integer([:positive])}")
+    on_exit(fn -> Resources.drop(module) end)
+
+    assert_raise DslError, expected, fn ->
+      Resources.compile_ledger(
+        module,
+        Repo,
+        AshSqlite.DataLayer,
+        "dsl_ledger",
+        nil,
+        :runtime,
+        declaration
+      )
+    end
   end
 
   test "X.509 topic enrollment is exclusive across certificate routes" do

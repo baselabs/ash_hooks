@@ -26,6 +26,7 @@ spark_locals_without_parens = [
   disabled_value: 1,
   enabled_values: 1,
   endpoint_resource: 1,
+  enrollment: 1,
   event_context: 1,
   event_id: 1,
   events: 1,

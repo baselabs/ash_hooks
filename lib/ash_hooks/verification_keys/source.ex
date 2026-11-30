@@ -106,7 +106,7 @@ defmodule AshHooks.VerificationKeys.Source do
 
     case Info.inbound(ledger, name) do
       %{source_record: ^source, verification_keys: {:remote, _}} = inbound ->
-        {:ok, VerificationKeys.profile(ledger, inbound)}
+        ledger |> VerificationKeys.profile(inbound) |> RemoteKeyProfile.resolve()
 
       _ ->
         {:error, :remote_enrollment_required}

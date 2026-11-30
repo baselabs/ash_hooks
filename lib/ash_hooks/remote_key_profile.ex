@@ -10,18 +10,21 @@ defmodule AshHooks.RemoteKeyProfile do
   """
 
   alias AshHooks.Egress
+  alias AshHooks.RemoteKeyProfile.Enrollment
   alias AshHooks.VerificationKeys.{FieldSignature, Jwks, X509}
 
-  @derive {Inspect, except: [:url, :tls_cacerts]}
+  @derive {Inspect, except: [:url, :issuer, :audience, :topics, :tls_cacerts]}
   defstruct [
     :name,
     :authority,
     :trust_revision,
+    :enrollment,
     :url,
     :issuer,
     :audience,
     :algorithms,
     :partition,
+    :topics,
     :fixture_time_ms,
     :fixture_port,
     :__spark_metadata__,
@@ -32,7 +35,6 @@ defmodule AshHooks.RemoteKeyProfile do
     max_body_bytes: 1_048_576,
     tls_cacerts: [],
     allow_loopback?: false,
-    topics: [],
     intermediates: [],
     anchors: []
   ]
@@ -41,11 +43,12 @@ defmodule AshHooks.RemoteKeyProfile do
           name: atom(),
           authority: String.t(),
           trust_revision: pos_integer(),
+          enrollment: module() | nil,
           format: :jwks | :x509,
           url: String.t() | nil,
           issuer: String.t() | nil,
           partition: :aws | nil,
-          topics: [String.t()],
+          topics: [String.t()] | nil,
           intermediates: [binary()],
           anchors: [binary()],
           fixture_time_ms: non_neg_integer() | nil,
@@ -71,7 +74,10 @@ defmodule AshHooks.RemoteKeyProfile do
         {:error, "remote key limits exceed the package ceilings"}
 
       true ->
-        with :ok <- test_options(profile), do: validate_format(profile)
+        with :ok <- test_options(profile),
+             :ok <- validate_enrollment(profile) do
+          validate_format(profile)
+        end
     end
   end
 
@@ -103,7 +109,56 @@ defmodule AshHooks.RemoteKeyProfile do
       length(profile.tls_cacerts) <= 8 and Enum.all?(profile.tls_cacerts, &certificate_size?/1)
   end
 
-  defp validate_format(%{format: :jwks} = profile) do
+  defp validate_enrollment(%{enrollment: nil}), do: :ok
+
+  defp validate_enrollment(%{enrollment: module} = profile) do
+    cond do
+      Enum.any?([profile.topics, profile.url, profile.issuer, profile.audience], &(!is_nil(&1))) ->
+        {:error, "enrollment cannot be combined with literal topics, url, issuer, or audience"}
+
+      enrollment_module?(module) ->
+        :ok
+
+      true ->
+        {:error, "enrollment must implement AshHooks.RemoteKeyProfile.Enrollment.enrollment/1"}
+    end
+  end
+
+  defp enrollment_module?(module) do
+    with {:module, ^module} <- Code.ensure_compiled(module),
+         true <- function_exported?(module, :enrollment, 1) do
+      Enum.any?(module.module_info(:attributes), fn
+        {:behaviour, behaviours} -> Enrollment in behaviours
+        _ -> false
+      end)
+    else
+      _ -> false
+    end
+  end
+
+  defp validate_format(%{format: :jwks, enrollment: module} = profile) when not is_nil(module),
+    do: {:ok, profile}
+
+  defp validate_format(%{format: :jwks} = profile),
+    do: validate_jwks(%{profile | topics: profile.topics || []})
+
+  defp validate_format(%{format: :x509} = profile) do
+    with :aws <- profile.partition,
+         true <- profile.algorithms == [:rsa_pkcs1_sha256],
+         true <- Enum.all?([profile.url, profile.issuer, profile.audience], &is_nil/1),
+         true <- profile.allow_loopback? == profile.fixture_port in 1..65_535,
+         true <- profile.enrollment != nil or valid_topics?(profile.topics),
+         {:ok, intermediates} <- X509.bundle(profile.intermediates),
+         {:ok, anchors} <- X509.bundle(profile.anchors) do
+      {:ok, %{profile | intermediates: intermediates, anchors: anchors}}
+    else
+      _ ->
+        {:error,
+         "X.509 requires the aws partition, enrolled SNS topics, RSA SHA-256 and valid CA bundles"}
+    end
+  end
+
+  defp validate_jwks(profile) do
     cond do
       not identifier?(profile.issuer, 256) or
           (profile.audience != nil and not identifier?(profile.audience, 256)) ->
@@ -117,23 +172,44 @@ defmodule AshHooks.RemoteKeyProfile do
     end
   end
 
-  defp validate_format(%{format: :x509} = profile) do
-    with :aws <- profile.partition,
-         true <- profile.algorithms == [:rsa_pkcs1_sha256],
-         true <- Enum.all?([profile.url, profile.issuer, profile.audience], &is_nil/1),
-         true <- profile.allow_loopback? == profile.fixture_port in 1..65_535,
-         true <- length(profile.topics) in 1..64,
-         true <- Enum.all?(profile.topics, &match?({:ok, _}, FieldSignature.topic_region(&1))),
-         true <- length(Enum.uniq(profile.topics)) == length(profile.topics),
-         {:ok, intermediates} <- X509.bundle(profile.intermediates),
-         {:ok, anchors} <- X509.bundle(profile.anchors) do
-      {:ok, %{profile | intermediates: intermediates, anchors: anchors}}
-    else
-      _ ->
-        {:error,
-         "X.509 requires the aws partition, enrolled SNS topics, RSA SHA-256 and valid CA bundles"}
+  defp valid_topics?(topics) when is_list(topics) do
+    count = topics |> Enum.take(65) |> length()
+
+    count in 1..64 and
+      Enum.all?(topics, &match?({:ok, _}, FieldSignature.topic_region(&1))) and
+      length(Enum.uniq(topics)) == count
+  end
+
+  defp valid_topics?(_topics), do: false
+
+  @doc false
+  @spec resolve(t()) :: {:ok, t()} | {:error, :key_unavailable}
+  def resolve(%__MODULE__{enrollment: nil} = profile), do: {:ok, profile}
+
+  def resolve(%__MODULE__{enrollment: module} = profile) do
+    case apply_enrollment(profile, module.enrollment(profile.name)) do
+      {:ok, resolved} -> {:ok, resolved}
+      _ -> {:error, :key_unavailable}
+    end
+  rescue
+    _ -> {:error, :key_unavailable}
+  catch
+    _, _ -> {:error, :key_unavailable}
+  end
+
+  defp apply_enrollment(%{format: :x509, partition: :aws} = profile, topics: topics) do
+    if valid_topics?(topics), do: {:ok, %{profile | topics: topics}}
+  end
+
+  defp apply_enrollment(%{format: :jwks} = profile, values)
+       when is_list(values) and length(values) in 2..3 do
+    if Keyword.keyword?(values) and
+         Enum.sort(Keyword.keys(values)) in [[:issuer, :url], [:audience, :issuer, :url]] do
+      validate_jwks(struct!(%{profile | audience: nil, topics: []}, values))
     end
   end
+
+  defp apply_enrollment(_profile, _values), do: nil
 
   @doc false
   def validation_time(%{fixture_time_ms: time}), do: time || System.system_time(:millisecond)
@@ -148,7 +224,7 @@ defmodule AshHooks.RemoteKeyProfile do
 
   @doc false
   def destination(%__MODULE__{format: :x509} = profile, url) do
-    if Enum.any?(profile.topics, &locator_for_topic?(url, &1)) do
+    if Enum.any?(profile.topics || [], &locator_for_topic?(url, &1)) do
       Egress.destination(url,
         destination_id: profile.authority,
         fixture_port: profile.fixture_port,

@@ -1,7 +1,7 @@
 defmodule AshHooks.VerificationKeys do
   @moduledoc false
 
-  alias AshHooks.{Info, Phase, PrimaryKey, Provider}
+  alias AshHooks.{Inbound, Info, Phase, PrimaryKey, Provider, RemoteKeyProfile}
   alias AshHooks.Provider.Scheme
   alias AshHooks.VerificationKeys.{Cache, FieldSignature, Jws, StrictJson}
 
@@ -12,7 +12,7 @@ defmodule AshHooks.VerificationKeys do
     do: Info.remote_key_profile(ledger, name)
 
   def verification_time(%{format: :x509} = profile),
-    do: AshHooks.RemoteKeyProfile.validation_time(profile)
+    do: RemoteKeyProfile.validation_time(profile)
 
   def verification_time(_profile), do: System.system_time(:millisecond)
 
@@ -49,7 +49,8 @@ defmodule AshHooks.VerificationKeys do
     url = source.remote_url || profile.url
     audience = source.remote_audience || profile.audience
 
-    with {:ok, candidate} <- Jws.candidate(body, context.json_decoder, kind),
+    with :ok <- require_audience(audience),
+         {:ok, candidate} <- Jws.candidate(body, context.json_decoder, kind),
          :ok <- enforce_binding(candidate, profile, audience),
          :ok <- confirm_selector(source.provider, body, context, {:kid, candidate.kid}) do
       {:ok, {candidate, kind, url, audience}}
@@ -71,12 +72,63 @@ defmodule AshHooks.VerificationKeys do
     end
   end
 
+  defp require_audience(nil), do: {:error, :key_unavailable}
+  defp require_audience(_audience), do: :ok
+
   defp enrolled_region(candidate, profile, topic) do
     claimed = candidate.facts["TopicArn"]
 
     if topic in [nil, claimed] and claimed in profile.topics,
       do: FieldSignature.topic_region(claimed),
       else: {:error, :unknown_source}
+  end
+
+  def check_exclusive(ledger, inbound, profile, %FieldSignature{facts: %{"TopicArn" => topic}}) do
+    exclusive_enrollment(ledger, inbound, profile, &(topic in &1.topics))
+  end
+
+  def check_exclusive(ledger, %{source_record: nil} = inbound, profile, {_, _, _, audience}) do
+    exclusive_enrollment(ledger, inbound, profile, fn other ->
+      other.issuer == profile.issuer and other.audience == audience
+    end)
+  end
+
+  def check_exclusive(_ledger, _inbound, _profile, _candidate), do: :ok
+
+  def confirm_topic(ledger, inbound, topic) do
+    with {:ok, profile} <- RemoteKeyProfile.resolve(field_profile(ledger, inbound)),
+         true <- topic in profile.topics do
+      exclusive_enrollment(ledger, inbound, profile, &(topic in &1.topics))
+    else
+      false -> {:error, :unknown_source}
+      error -> error
+    end
+  end
+
+  defp exclusive_enrollment(ledger, inbound, profile, overlaps?) do
+    peers =
+      for %Inbound{verification_keys: {:remote, name}} = other <- Info.webhooks(ledger),
+          other.name != inbound.name,
+          other.source_resolution == :route or inbound.source_resolution == :route,
+          profile.format == :x509 or is_nil(other.source_record),
+          %{format: format} = peer <- [Info.remote_key_profile(ledger, name)],
+          format == profile.format,
+          uniq: true do
+        peer
+      end
+
+    Enum.reduce_while(peers, :ok, fn peer, :ok ->
+      resolved =
+        if peer.name == profile.name, do: {:ok, profile}, else: RemoteKeyProfile.resolve(peer)
+
+      case resolved do
+        {:ok, other} ->
+          if overlaps?.(other), do: {:halt, {:error, :unknown_source}}, else: {:cont, :ok}
+
+        {:error, _} = error ->
+          {:halt, error}
+      end
+    end)
   end
 
   def key(profile, _source, %FieldSignature{url: url}, deadline),

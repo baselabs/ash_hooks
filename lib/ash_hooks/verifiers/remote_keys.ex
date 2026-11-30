@@ -89,6 +89,9 @@ defmodule AshHooks.Verifiers.RemoteKeys do
       Verifier.get_option(state, [:inbound_delivery], :scope_identity, []) != []
   end
 
+  defp duplicate_topics?(_state, _inbound, %{enrollment: module}) when not is_nil(module),
+    do: false
+
   defp duplicate_topics?(state, inbound, profile) do
     Enum.any?(Verifier.get_entities(state, [:webhooks]), fn
       %Inbound{
@@ -98,7 +101,9 @@ defmodule AshHooks.Verifiers.RemoteKeys do
       }
       when name != inbound.name and (resolution == :route or inbound.source_resolution == :route) ->
         case profile(state, profile_name) do
-          %{format: :x509, topics: topics} -> Enum.any?(topics, &(&1 in profile.topics))
+          %{format: :x509, enrollment: nil, topics: topics} ->
+            Enum.any?(topics, &(&1 in profile.topics))
+
           _ -> false
         end
 
@@ -157,7 +162,7 @@ defmodule AshHooks.Verifiers.RemoteKeys do
   end
 
   defp enrollment_for_resolution(_state, %{source_resolution: {:verified, _}}, profile) do
-    if is_nil(profile.audience),
+    if is_nil(profile.enrollment) and is_nil(profile.audience),
       do: "a verification-first remote_key_profile requires an authenticated audience"
   end
 
@@ -166,7 +171,7 @@ defmodule AshHooks.Verifiers.RemoteKeys do
 
   defp enrollment_refusal(state, nil, profile) do
     cond do
-      is_nil(profile.audience) ->
+      is_nil(profile.enrollment) and is_nil(profile.audience) ->
         "a declaration-only remote_key_profile requires an authenticated audience"
 
       Verifier.get_option(state, [:multitenancy], :strategy) != nil or
@@ -195,12 +200,13 @@ defmodule AshHooks.Verifiers.RemoteKeys do
     end
   end
 
+  defp duplicate_binding?(_state, %{enrollment: module}) when not is_nil(module), do: false
+
   defp duplicate_binding?(state, profile) do
     count =
       for %Inbound{verification_keys: {:remote, name}, source_record: nil} <-
             Verifier.get_entities(state, [:webhooks]),
-          other = profile(state, name),
-          other.format == :jwks,
+          %{format: :jwks, enrollment: nil} = other <- [profile(state, name)],
           other.issuer == profile.issuer,
           other.audience == profile.audience,
           reduce: 0 do

@@ -89,6 +89,7 @@ defmodule AshHooks.Ingress do
     Phase,
     PrimaryKey,
     Provider,
+    RemoteKeyProfile,
     Tenancy,
     VerificationKeys
   }
@@ -1673,7 +1674,7 @@ defmodule AshHooks.Ingress do
     case {env.inbound.verified_control, claimed.payload} do
       {{:confirm_subscription, name}, %{"confirmation_reference" => _, "TopicArn" => _}} ->
         policy = Info.confirmation_policy(resource, name)
-        run_confirmation(resource, env.tenant, policy, delivery_id, claimed, actor)
+        run_confirmation(resource, env, policy, delivery_id, claimed, actor)
 
       {_, %{"Type" => "UnsubscribeConfirmation"}} ->
         :processed
@@ -1686,8 +1687,9 @@ defmodule AshHooks.Ingress do
     end
   end
 
-  defp run_confirmation(resource, tenant, policy, delivery_id, claimed, actor) do
+  defp run_confirmation(resource, env, policy, delivery_id, claimed, actor) do
     %{"confirmation_reference" => reference, "TopicArn" => topic} = claimed.payload
+    %{inbound: inbound, tenant: tenant} = env
 
     # Renewal follows reconciliation and fences the send with a lease longer
     # than the egress deadline.
@@ -1695,8 +1697,10 @@ defmodule AshHooks.Ingress do
       renew(resource, delivery_id, claimed.fencing_token, tenant: tenant)
     end
 
-    case VerificationKeys.outside_transaction(resource, policy.resource) do
-      :ok -> ConfirmationPolicy.run(policy, topic, reference, tenant, actor, renew_claim)
+    with :ok <- VerificationKeys.outside_transaction(resource, policy.resource),
+         :ok <- VerificationKeys.confirm_topic(resource, inbound, topic) do
+      ConfirmationPolicy.run(policy, topic, reference, tenant, actor, renew_claim)
+    else
       {:error, _} -> {:failed, "confirmation_unavailable", false}
     end
   end
@@ -2575,9 +2579,11 @@ defmodule AshHooks.Ingress do
     with :ok <- VerificationKeys.remaining(deadline),
          :ok <- VerificationKeys.check_body(profile, body),
          :ok <- check_remote_enrollment(source.record, profile),
+         {:ok, profile} <- RemoteKeyProfile.resolve(profile),
          {:ok, verify_ctx} <- verification_context(ctx, inbound),
          verify_ctx = remote_context(verify_ctx, ctx, profile, body),
          {:ok, candidate} <- VerificationKeys.prepare(profile, source, body, verify_ctx),
+         :ok <- VerificationKeys.check_exclusive(ledger, inbound, profile, candidate),
          {:ok, key} <- VerificationKeys.key(profile, source, candidate, deadline),
          {:ok, facts} <- remote_verdict(source, body, verify_ctx, key, inbound, deadline),
          {:ok, identity, control} <- VerificationKeys.authenticated(candidate, profile, deadline) do

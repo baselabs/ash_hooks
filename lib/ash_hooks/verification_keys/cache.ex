@@ -4,7 +4,8 @@ defmodule AshHooks.VerificationKeys.Cache do
 
   Add `{AshHooks.VerificationKeys.Cache, []}` to your supervision tree before
   opening remote routes. The cache starts lazily and proactively refreshes
-  admitted sets. `warm/1` preloads a compiled profile. All lookups share the
+  literal JWKS sets. Runtime enrollments only fetch during verification or
+  `warm/1`, using the current configuration. All lookups share the
   same authority and node limits. A publisher must assign a new `kid` when
   rotating material. Known keys remain usable up to their bounded freshness.
   X.509 entries use the admitted URL, refresh on demand and expire no later
@@ -37,8 +38,13 @@ defmodule AshHooks.VerificationKeys.Cache do
 
   @doc "Fetches and validates a declared JWKS profile's exact URL within its lookup budget."
   @spec warm(RemoteKeyProfile.t()) :: :ok | {:error, :key_unavailable}
-  def warm(%RemoteKeyProfile{format: :jwks} = profile),
-    do: lookup(profile, profile.url, nil, :warm, now() + profile.timeout_ms)
+  def warm(%RemoteKeyProfile{format: :jwks} = profile) do
+    deadline = now() + profile.timeout_ms
+
+    with {:ok, profile} <- RemoteKeyProfile.resolve(profile) do
+      lookup(profile, profile.url, nil, :warm, deadline)
+    end
+  end
 
   def warm(%RemoteKeyProfile{format: :x509}), do: unavailable()
 
@@ -279,7 +285,7 @@ defmodule AshHooks.VerificationKeys.Cache do
 
   defp store(state, resource, profile, {:ok, keys, freshness}, time) do
     refresh_at =
-      if profile.format == :jwks,
+      if profile.format == :jwks and is_nil(profile.enrollment),
         do: time + div(freshness * (70 + :rand.uniform(15)), 100),
         else: :infinity
 
@@ -288,6 +294,9 @@ defmodule AshHooks.VerificationKeys.Cache do
 
   defp store(state, resource, %{format: :x509} = profile, {:error, _}, time),
     do: store_entry(state, resource, profile, nil, time + @certificate_negative_ms, :infinity)
+
+  defp store(state, _resource, %{enrollment: module}, {:error, _}, _time) when not is_nil(module),
+    do: state
 
   defp store(state, resource, _profile, {:error, _}, time) do
     case state.entries do

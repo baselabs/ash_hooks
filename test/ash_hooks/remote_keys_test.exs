@@ -41,13 +41,18 @@ defmodule AshHooks.RemoteKeysTest do
              })
   end
 
-  test "profile inspection omits its URL and TLS trust anchors" do
-    profile = %{profile() | tls_cacerts: ["private-trust-anchor"]}
+  test "profile inspection omits enrollment values and TLS trust anchors" do
+    profile = %{profile() | topics: ["private-topic"], tls_cacerts: ["private-trust-anchor"]}
     rendered = inspect(profile)
 
     assert rendered =~ "authority:"
     assert rendered =~ "sender"
-    refute rendered =~ profile.url
+
+    for field <- [:url, :issuer, :audience] do
+      refute rendered =~ Map.fetch!(profile, field)
+    end
+
+    refute rendered =~ "private-topic"
     refute rendered =~ "private-trust-anchor"
   end
 

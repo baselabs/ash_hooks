@@ -345,10 +345,13 @@ defmodule AshHooks do
         doc: "Monotone host trust policy revision."
       ],
       format: [type: {:in, [:jwks, :x509]}, default: :jwks, doc: "Remote key format."],
+      enrollment: [
+        type: {:behaviour, AshHooks.RemoteKeyProfile.Enrollment},
+        doc: "Host module implementing `AshHooks.RemoteKeyProfile.Enrollment`."
+      ],
       partition: [type: {:in, [:aws]}, doc: "AWS partition supported by the X.509 profile."],
       topics: [
         type: {:list, :string},
-        default: [],
         doc: "Exact enrolled topic ARNs for an X.509 profile, up to 64."
       ],
       intermediates: [

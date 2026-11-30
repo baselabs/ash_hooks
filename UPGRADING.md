@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+No action is needed. Runtime remote key enrollment is opt-in.
+
 <a id="upgrade-3-16"></a>
 
 ## 3.15.0 → 3.16.0
