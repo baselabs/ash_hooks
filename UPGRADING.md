@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+<a id="upgrade-3-16"></a>
+
+## 3.15.0 → 3.16.0
+
 - Code that matched the raw reason in `enqueue: {:error, reason}` from
   `AshHooks.Delivery.resend/2`, or in a re-armed row's
   `{:enqueue_failed, reason}` from `AshHooks.OutboundEvent.replay/3`, now
