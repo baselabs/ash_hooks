@@ -131,7 +131,7 @@ defmodule AshHooks.Subscription do
   end
 
   defp value_matches?(actual, expected) when is_list(expected),
-    do: actual in expected
+    do: Enum.any?(expected, &(&1 == actual))
 
   defp value_matches?(actual, expected),
     do: actual == expected

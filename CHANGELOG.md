@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Any-of `event_filters` values now compare numbers the way scalar values
+  do: `[2.0]` matches metadata `2`, as `2.0` already did. Stored filters no
+  longer match differently by data layer when PostgreSQL `jsonb` returns an
+  integral float in integer form.
+
 ## [3.15.0] - 2026-11-30
 
 ### Added

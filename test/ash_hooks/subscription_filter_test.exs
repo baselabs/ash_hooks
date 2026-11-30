@@ -761,6 +761,25 @@ defmodule AshHooks.SubscriptionFilterTest do
     refute AshHooks.Subscription.matches_filters?(sub, %{"order_id" => "o-1"})
   end
 
+  test "any-of values use the same numeric equality as scalar values" do
+    sub = fn filters ->
+      struct!(Subscription, %{
+        id: Ash.UUID.generate(),
+        event_types: ["order_paid"],
+        event_filters: filters
+      })
+    end
+
+    # JSON has one number type: jsonb compares 2 and 2.0 as equal and can
+    # return either form, so a stored any-of must not depend on which.
+    for {filter, value} <- [{2.0, 2}, {2, 2.0}, {1.0e20, 100_000_000_000_000_000_000}] do
+      assert Filters.matches_filters?(sub.(%{"region" => filter}), %{"region" => value})
+      assert Filters.matches_filters?(sub.(%{"region" => [filter]}), %{"region" => value})
+    end
+
+    refute Filters.matches_filters?(sub.(%{"region" => [2.5, "2"]}), %{"region" => 2})
+  end
+
   test "a filter key outside the declared set never matches (fail closed)" do
     endpoint = endpoint!()
 
