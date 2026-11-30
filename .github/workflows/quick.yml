@@ -18,7 +18,7 @@ defaults:
 jobs:
   toolchain:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5 # the five-minute floor for a job estimated under 2.5 minutes; measure on its first green run
+    timeout-minutes: 5 # the five-minute floor; slowest green 11s, run 46336901499
     outputs:
       elixir: ${{ steps.toolchain.outputs.elixir }}
       otp: ${{ steps.toolchain.outputs.otp }}
@@ -39,8 +39,8 @@ jobs:
   quick:
     needs: toolchain
     runs-on: ubuntu-24.04
-    # Twice the estimated 10 minutes for a cold build and both full test lanes.
-    timeout-minutes: 20
+    # Twice the slowest green, 17m15s on run 46342180393 (test cache restored).
+    timeout-minutes: 35
     env:
       MIX_ENV: test
       ASH_HOOKS_TEST_PG_HOST: 127.0.0.1
