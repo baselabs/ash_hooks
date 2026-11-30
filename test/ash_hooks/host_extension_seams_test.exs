@@ -570,7 +570,7 @@ defmodule AshHooks.HostExtensionSeamsTest do
 
   setup do
     for resource <- @resources, do: repo().query!("DELETE FROM #{table(resource)}")
-    repo().query!("DELETE FROM custody_conformance_keys")
+    custodian().reset_store!()
     previous = Application.get_env(:ash_hooks, :host_extension_owner)
     Application.put_env(:ash_hooks, :host_extension_owner, self())
 

@@ -24,6 +24,11 @@ defmodule AshHooks.Test.TableCustodian do
   end
 
   def drop_store!(store), do: query!(store, "DROP TABLE #{@table}", [])
+  def reset_store!(store), do: query!(store, "DELETE FROM #{@table}", [])
+
+  def grant_store!(store, login) do
+    query!(store, "GRANT SELECT, INSERT, UPDATE ON #{@table} TO #{login}", [])
+  end
 
   def store(store, ref, material, tenant, kind) do
     transaction(store, fn ->
@@ -227,6 +232,7 @@ defmodule AshHooks.Test.Custodian do
 
   def setup_store!, do: TableCustodian.setup_store!(@store)
   def drop_store!, do: TableCustodian.drop_store!(@store)
+  def reset_store!, do: TableCustodian.reset_store!(@store)
 
   @impl true
   def store(ref, material, tenant, kind),
@@ -254,11 +260,23 @@ defmodule AshHooks.TestPostgres.Custodian do
   @behaviour AshHooks.Custody
 
   alias AshHooks.Test.TableCustodian
+  alias AshHooks.TestPostgres.{AdminRepo, Repo}
 
-  @store {AshHooks.TestPostgres.Repo, :postgres}
+  @store {Repo, :postgres}
+  @owner_store {AdminRepo, :postgres}
 
-  def setup_store!, do: TableCustodian.setup_store!(@store)
-  def drop_store!, do: TableCustodian.drop_store!(@store)
+  def setup_store! do
+    {:ok, result} =
+      AdminRepo.transaction(fn ->
+        TableCustodian.setup_store!(@owner_store)
+        TableCustodian.grant_store!(@owner_store, Keyword.fetch!(Repo.config(), :username))
+      end)
+
+    result
+  end
+
+  def drop_store!, do: TableCustodian.drop_store!(@owner_store)
+  def reset_store!, do: TableCustodian.reset_store!(@owner_store)
 
   @impl true
   def store(ref, material, tenant, kind),
