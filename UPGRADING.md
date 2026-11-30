@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+<a id="upgrade-3-15"></a>
+
+## 3.14.0 → 3.15.0
+
+No action is needed. SNS SignatureVersion 2 verification, X.509 remote key
+profiles and signed subscription confirmation are opt-in declarations; existing
+routes, profiles and error contracts behave as before.
+
 <a id="upgrade-3-14"></a>
 
 ## 3.13.0 → 3.14.0

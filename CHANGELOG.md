@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [3.15.0] - 2026-11-30
+
 ### Added
 
 - Inbound SNS SignatureVersion 2 routes can verify notifications and controls
@@ -1789,6 +1791,7 @@ see migration notes in [UPGRADING.md](UPGRADING.md).
   either ledger at all, no response-body persistence by default,
   classified-only error strings.
 
+[3.15.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.14.0...baselabs_ash_hooks-v3.15.0
 [3.14.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.13.0...baselabs_ash_hooks-v3.14.0
 [3.13.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.12.0...baselabs_ash_hooks-v3.13.0
 [3.12.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.11.0...baselabs_ash_hooks-v3.12.0
