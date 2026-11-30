@@ -118,7 +118,7 @@ if Code.ensure_loaded?(Plug.Test) do
     alias AshHooks.{Info, Ingress, Phase}
 
     alias AshHooks.Errors.Invalid.{InvalidSignature, StaleTimestamp, UnknownSource}
-    alias AshHooks.Errors.Unknown.KeyUnavailable
+    alias AshHooks.Errors.Unknown.{KeyUnavailable, ReplayStoreUnavailable}
     alias AshHooks.Inbound.RouteBinding
     alias AshHooks.Test.{HttpReceiver, RegistryRepo}
     alias AshHooks.VerificationKeys.Cache
@@ -189,7 +189,13 @@ if Code.ensure_loaded?(Plug.Test) do
          [auto: true, lose_response: true]},
         {:tenant_confirmation,
          "tenant binding and the pending action guard the same receipt transaction",
-         [auto: true, tenant_fixture: true]}
+         [auto: true, tenant_fixture: true]},
+        {:confirmation_store_failure,
+         "a failed reference write rolls back confirmation admission",
+         [auto: true, keyword_policy: true]},
+        {:unsafe_confirmation_recovery,
+         "recovery needs an intact reference, a usable key, and a closed transaction",
+         [auto: true]}
       ]
     end
 
@@ -325,6 +331,7 @@ if Code.ensure_loaded?(Plug.Test) do
             String.replace(url, @host, @host <> ":8443"),
             url <> "?foo=bar",
             url <> "#anchor",
+            url <> String.duplicate("x", 2_048),
             String.replace(url, @host, "user@" <> @host),
             String.replace(url, "Simple", "%53imple"),
             String.replace(url, "Simple", "%2553imple"),
@@ -653,6 +660,62 @@ if Code.ensure_loaded?(Plug.Test) do
       assert_confirmation_target(request, ctx.original)
     end
 
+    def confirmation_store_failure(ctx) do
+      assert %AshHooks.ConfirmationPolicy{} =
+               Info.confirmation_policy(ctx.ledger, :keyword_policy)
+
+      ctx.db.repo.query!("DROP TABLE #{ctx.db.table}_subscriptions")
+
+      bytes = fixture("01-SubscriptionConfirmation.body")
+
+      assert {:error, %ReplayStoreUnavailable{}} =
+               Ingress.ingest(ctx.ledger, :events, bytes, %{})
+
+      assert [[0]] == ctx.db.repo.query!("SELECT count(*) FROM #{ctx.db.table}_receipts").rows
+      assert_receive {:http_received, %{path: path}}
+      assert path == ctx.cert_path
+      refute_receive {:http_received, _}, 50
+    end
+
+    def unsafe_confirmation_recovery(ctx) do
+      bytes = fixture("01-SubscriptionConfirmation.body")
+      assert {:ok, :created, %{id: id}} = Ingress.ingest(ctx.ledger, :events, bytes, %{})
+      assert_receive {:http_received, %{path: path}}
+      assert path == ctx.cert_path
+
+      assert {:ok, 1} = Phase.run(ctx.ledger, nil, fn -> Ingress.reap(ctx.ledger) end)
+      assert_confirmation_retryable(ctx)
+
+      fixture_key = Process.put(:x509_test_vault_key, :crypto.strong_rand_bytes(32))
+      assert {:ok, 1} = Ingress.reap(ctx.ledger)
+      assert_confirmation_retryable(ctx)
+
+      Process.delete(:x509_test_vault_key)
+      assert {:ok, 1} = Ingress.reap(ctx.ledger)
+      assert_confirmation_retryable(ctx)
+      Process.put(:x509_test_vault_key, fixture_key)
+
+      assert {:ok, fence, _} = Ingress.claim_delivery(ctx.ledger, id)
+
+      assert :ok =
+               Ingress.redact_payload(
+                 ctx.ledger,
+                 id,
+                 fence,
+                 &Map.delete(&1, "confirmation_reference")
+               )
+
+      assert :ok = Ingress.mark_failed(ctx.ledger, id, fence, "redacted", false)
+      assert {:ok, 1} = Ingress.reap(ctx.ledger)
+      assert_confirmation_retryable(ctx)
+      refute_receive {:http_received, _}, 50
+    end
+
+    defp assert_confirmation_retryable(ctx) do
+      assert [["failed_retryable", "confirmation_unavailable"]] ==
+               ctx.db.repo.query!("SELECT status, error_class FROM #{ctx.db.table}_receipts").rows
+    end
+
     defp unload(resource) do
       for module <- [Module.concat(Inspect, resource), resource] do
         :code.purge(module)
@@ -960,7 +1023,9 @@ if Code.ensure_loaded?(Plug.Test) do
       anchors = if context[:rollover], do: local_ca, else: [fixture("AmazonRootCA1.pem")]
       intermediates = if context[:rollover], do: [], else: [fixture("Amazon-RSA-2048-M04.pem")]
       at = Map.get(context, :at, @instant)
-      control = if context[:auto], do: {:confirm_subscription, :subscriptions}, else: :manual
+      policy = if context[:keyword_policy], do: :keyword_policy, else: :subscriptions
+      control = if context[:auto], do: {:confirm_subscription, policy}, else: :manual
+      keyword_policy = if context[:keyword_policy], do: keyword_policy(enrollment)
 
       source_opts =
         if source do
@@ -1027,6 +1092,8 @@ if Code.ensure_loaded?(Plug.Test) do
               tls_cacerts unquote(local_ca)
             end
 
+            unquote(keyword_policy)
+
             inbound :events do
               provider unquote(Sender)
               verification_keys {:remote, :publisher}
@@ -1038,6 +1105,20 @@ if Code.ensure_loaded?(Plug.Test) do
         end,
         Macro.Env.location(__ENV__)
       )
+    end
+
+    defp keyword_policy(enrollment) do
+      quote do
+        confirmation_policy :keyword_policy,
+          url: unquote("https://" <> @host <> "/"),
+          resource: unquote(enrollment.storage),
+          pending: :pending_subscription,
+          reconcile: :reconcile_subscription,
+          timeout_ms: 750,
+          fixture_port: unquote(enrollment.port),
+          allow_loopback?: true,
+          tls_cacerts: unquote(enrollment.tls_cacerts)
+      end
     end
 
     defp backend(%{layer: AshPostgres.DataLayer, repo: repo}, table) do

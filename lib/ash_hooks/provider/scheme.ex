@@ -291,7 +291,7 @@ defmodule AshHooks.Provider.Scheme do
   def verification_key_selector(body, context, %__MODULE__{} = scheme),
     do: Jws.kid(body, context.json_decoder, remote_key_algorithm(scheme))
 
-  @doc "Returns `:body` for JWS envelopes and `:request` for header-based signatures."
+  @doc "Returns `:body` for body-carried signatures and `:request` for header-based signatures."
   @spec signature_source(t()) :: :body | :request
   def signature_source(%__MODULE__{signature: :jws_body}), do: :body
   def signature_source(%__MODULE__{signature: {:sns_v2, _}}), do: :body
@@ -448,8 +448,6 @@ defmodule AshHooks.Provider.Scheme do
          signed_timestamp: {{:body_field, "Timestamp"}, _, _, _}
        }),
        do: true
-
-  defp covered_timestamp?(%{signature: {:sns_v2, _}}), do: false
 
   defp covered_timestamp?(
          %{

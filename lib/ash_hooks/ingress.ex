@@ -899,23 +899,18 @@ defmodule AshHooks.Ingress do
 
   defp persist_verified(resource, env), do: ingest_delivery(resource, env)
 
-  defp persist_signed_receipt(resource, %{confirmation: {policy, token}} = env) do
-    result =
-      ConfirmationPolicy.admit(policy, resource, env.tenant, fn ->
-        with {:ok, created?, row} <- ingest_delivery!(resource, env, env.tenant),
-             :ok <- stage_confirmation(policy, token, created?, row, env) do
-          {:ok, created?, row}
-        end
-      end)
-
-    case result do
-      {:ok, _, _} -> result
-      {:error, :unknown_source} -> {:error, UnknownSource.exception([])}
-      _ -> {:error, ReplayStoreUnavailable.exception([])}
-    end
-  rescue
-    _error in [Ash.Error.Unknown, DBConnection.ConnectionError, Exqlite.Error, Postgrex.Error] ->
-      {:error, ReplayStoreUnavailable.exception([])}
+  defp persist_signed_receipt(resource, %{confirmation: {policy, control}} = env) do
+    replay_storage(
+      fn ->
+        ConfirmationPolicy.admit(policy, resource, env.tenant, fn ->
+          with {:ok, created?, row} <- ingest_delivery!(resource, env, env.tenant),
+               :ok <- stage_confirmation(policy, control, created?, row, env) do
+            {:ok, created?, row}
+          end
+        end)
+      end,
+      &confirmation_store_error/1
+    )
   end
 
   defp persist_signed_receipt(resource, env), do: ingest_delivery!(resource, env, env.tenant)
@@ -951,15 +946,20 @@ defmodule AshHooks.Ingress do
       inbound.event_context == :verified_facts
   end
 
-  defp replay_storage(operation) do
+  defp replay_storage(operation, on_error \\ &replay_store_error/1) do
     case operation.() do
-      {:error, _error} -> {:error, ReplayStoreUnavailable.exception([])}
+      {:error, reason} -> on_error.(reason)
       result -> result
     end
   rescue
-    _error in [Ash.Error.Unknown, DBConnection.ConnectionError, Exqlite.Error, Postgrex.Error] ->
-      {:error, ReplayStoreUnavailable.exception([])}
+    error in [Ash.Error.Unknown, DBConnection.ConnectionError, Exqlite.Error, Postgrex.Error] ->
+      replay_store_error(error)
   end
+
+  defp confirmation_store_error(:unknown_source), do: {:error, UnknownSource.exception([])}
+  defp confirmation_store_error(reason), do: replay_store_error(reason)
+
+  defp replay_store_error(_reason), do: {:error, ReplayStoreUnavailable.exception([])}
 
   defp ingest_delivery!(resource, env, tenant) do
     input =

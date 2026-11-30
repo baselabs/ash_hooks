@@ -916,12 +916,90 @@ end
 defmodule AshHooks.RemoteKeyDslTest do
   use ExUnit.Case, async: false
 
-  alias AshHooks.{Info, RemoteKeyProfile}
+  alias AshHooks.{Inbound, Info, RemoteKeyProfile}
   alias AshHooks.Test.{Custodian, Dsl, RemoteJwsProvider, RemotePolicyJwsProvider}
   alias AshHooks.Test.RegistryRepo, as: Repo
   alias AshHooks.Test.RemoteKeyResources, as: Resources
   alias AshHooks.Test.Repo, as: PlainRepo
   alias Spark.Error.DslError
+
+  defmodule FieldProvider do
+    @moduledoc false
+    use AshHooks.Provider,
+      verify: [
+        algorithm: :rsa_pkcs1_sha256,
+        signature: {:sns_v2, :line},
+        signed_timestamp: {{:body_field, "Timestamp"}, 60, 10, 0}
+      ]
+  end
+
+  test "X.509 topic enrollment is exclusive across certificate routes" do
+    mixed =
+      quote do
+        inbound :jws do
+          provider RemoteJwsProvider
+          verification_keys {:remote, :publisher}
+          replay_protection {:signed_timestamp, 30, 10, 40}
+        end
+
+        remote_key_profile :certificates do
+          format :x509
+          partition :aws
+          authority "certificates"
+          trust_revision 1
+          topics ["arn:aws:sns:us-east-2:111122223333:events"]
+          algorithms [:rsa_pkcs1_sha256]
+        end
+
+        unquote(certificate_route(:events))
+      end
+
+    ledger = Module.concat(__MODULE__, MixedRemoteLedger)
+    on_exit(fn -> Resources.drop(ledger) end)
+
+    Resources.compile_ledger(
+      ledger,
+      Repo,
+      AshSqlite.DataLayer,
+      "dsl_ledger",
+      nil,
+      "https://example.org",
+      mixed
+    )
+
+    assert %Inbound{} = Info.inbound(ledger, :events)
+    assert %Inbound{} = Info.inbound(ledger, :jws)
+
+    duplicate =
+      quote do
+        unquote(mixed)
+        unquote(certificate_route(:duplicate))
+      end
+
+    assert_refusal(duplicate, "X.509 declaration-only routes require distinct enrolled topics")
+  end
+
+  test "automatic confirmation is refused on a local-key declaration" do
+    declaration =
+      quote do
+        inbound :local do
+          provider RemoteJwsProvider
+          verified_control {:confirm_subscription, :subscriptions}
+        end
+      end
+
+    assert_refusal(declaration, "verified_control requires an X.509 remote key profile")
+  end
+
+  defp certificate_route(name) do
+    quote do
+      inbound unquote(name) do
+        provider FieldProvider
+        verification_keys {:remote, :certificates}
+        replay_protection {:signed_timestamp, 30, 10, 40}
+      end
+    end
+  end
 
   test "remote key profiles accept keyword declarations" do
     ledger = Module.concat(__MODULE__, KeywordLedger)

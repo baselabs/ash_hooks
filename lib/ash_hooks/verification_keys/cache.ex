@@ -128,7 +128,7 @@ defmodule AshHooks.VerificationKeys.Cache do
 
   defp cached(%{expires: expires, keys: keys}, selector, time) when expires > time do
     case select(keys, selector) do
-      {:error, :invalid_signature} -> :refresh
+      {:error, reason} when reason in [:invalid_signature, :key_unavailable] -> :refresh
       result -> result
     end
   end
@@ -253,12 +253,8 @@ defmodule AshHooks.VerificationKeys.Cache do
 
   defp consistent(result, _previous, _format), do: result
 
-  defp answer({:ok, keys, _}, selector, deadline, time) when time < deadline do
-    case {selector, select(keys, selector)} do
-      {{:certificate, _}, {:error, :invalid_signature}} -> unavailable()
-      {_, result} -> result
-    end
-  end
+  defp answer({:ok, keys, _}, selector, deadline, time) when time < deadline,
+    do: select(keys, selector)
 
   defp answer(_result, _selector, _deadline, _time), do: unavailable()
 
@@ -267,7 +263,7 @@ defmodule AshHooks.VerificationKeys.Cache do
   defp select(%{certificate: {key, expiry}}, {:certificate, fixture_time}) do
     if (fixture_time || System.system_time(:millisecond)) <= expiry,
       do: {:ok, key},
-      else: {:error, :invalid_signature}
+      else: unavailable()
   end
 
   defp select(keys, {kid, kind}) do

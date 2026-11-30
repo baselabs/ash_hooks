@@ -221,8 +221,6 @@ defmodule AshHooks.ConfirmationPolicy do
     |> Ash.ActionInput.for_action(name, arguments, tenant: tenant, actor: actor)
     |> Ash.ActionInput.set_context(Phase.context(policy.resource))
     |> Ash.run_action(authorize?: true)
-  rescue
-    _ -> {:error, :key_unavailable}
   catch
     _, _ -> {:error, :key_unavailable}
   end
