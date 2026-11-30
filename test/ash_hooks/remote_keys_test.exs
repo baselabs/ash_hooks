@@ -214,4 +214,40 @@ defmodule AshHooks.RemoteKeyLoopbackSeamTest do
   after
     Mix.env(:test)
   end
+
+  test "fixture_time_ms is accepted in :test and refused in other Mix environments" do
+    profile = %{x509_profile() | fixture_time_ms: 0}
+
+    assert {:ok, _} = RemoteKeyProfile.validate(profile)
+    Mix.env(:dev)
+
+    assert {:error, "fixture_time_ms is the test clock; refusing it outside :test"} =
+             RemoteKeyProfile.validate(profile)
+  after
+    Mix.env(:test)
+  end
+
+  test "fixture_port is accepted in :test and refused in other Mix environments" do
+    profile = %{x509_profile() | fixture_port: 8443, allow_loopback?: true}
+
+    assert {:ok, _} = RemoteKeyProfile.validate(profile)
+    Mix.env(:dev)
+
+    assert {:error, "fixture_port is the test HTTPS port; refusing it outside :test"} =
+             RemoteKeyProfile.validate(profile)
+  after
+    Mix.env(:test)
+  end
+
+  defp x509_profile do
+    %RemoteKeyProfile{
+      name: :publisher,
+      authority: "publisher",
+      trust_revision: 1,
+      format: :x509,
+      partition: :aws,
+      algorithms: [:rsa_pkcs1_sha256],
+      topics: ["arn:aws:sns:us-east-2:111122223333:events"]
+    }
+  end
 end

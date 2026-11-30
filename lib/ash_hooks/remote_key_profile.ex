@@ -70,16 +70,24 @@ defmodule AshHooks.RemoteKeyProfile do
       not valid_limits?(profile) ->
         {:error, "remote key limits exceed the package ceilings"}
 
-      # Loopback fixtures retain DNS resolution and TLS identity and relax
-      # the public-address requirement only in the test build.
-      (profile.allow_loopback? or profile.fixture_time_ms != nil or profile.fixture_port != nil) and
-          Mix.env() != :test ->
-        {:error, "loopback and fixture clocks are refused outside :test"}
-
       true ->
-        validate_format(profile)
+        with :ok <- test_options(profile), do: validate_format(profile)
     end
   end
+
+  defp test_options(%{fixture_time_ms: nil, fixture_port: nil, allow_loopback?: false}), do: :ok
+  defp test_options(profile), do: test_options(profile, Mix.env())
+
+  defp test_options(_profile, :test), do: :ok
+
+  defp test_options(%{fixture_time_ms: time}, _env) when not is_nil(time),
+    do: {:error, "fixture_time_ms is the test clock; refusing it outside :test"}
+
+  defp test_options(%{fixture_port: port}, _env) when not is_nil(port),
+    do: {:error, "fixture_port is the test HTTPS port; refusing it outside :test"}
+
+  defp test_options(%{allow_loopback?: true}, _env),
+    do: {:error, "allow_loopback? is the loopback test seam; refusing it outside :test"}
 
   defp valid_binding?(profile) do
     identifier?(profile.authority, 128) and
