@@ -1007,11 +1007,13 @@ defmodule AshHooks.Dispatcher do
         # new failure diagnostic.
         release_reconcile_claim(deliv_mod, claimed, claimed.last_error, :reconciled, nil, tenant)
 
+      # enqueue_result already classified the reason; re-classifying would
+      # collapse "throw: ..." and "exit: ..." to "unclassified", unlike dispatch
       {:error, reason} ->
         release_reconcile_claim(
           deliv_mod,
           claimed,
-          error_string(reason),
+          if(is_binary(reason), do: reason, else: error_string(reason)),
           :enqueue_failed,
           reason,
           tenant

@@ -831,6 +831,20 @@ defmodule AshHooks.ReconcileTest do
     assert row.last_error == "unclassified"
   end
 
+  test "a thrown enqueue failure records the same reason dispatch records" do
+    stranded_row!("org_a", "rec-throw")
+
+    assert {:ok, [%{status: :enqueue_failed, error: "throw: unclassified"}]} =
+             Dispatcher.reconcile_pending(Emitter, :order_paid,
+               tenant: "org_a",
+               older_than: cutoff(),
+               enqueue_key: "reconcile-test",
+               enqueue: fn _delivery, _event -> throw(:queue_failed) end
+             )
+
+    assert row_state!("rec-throw", "org_a").last_error == "throw: unclassified"
+  end
+
   test "a missing enqueue callback leaves pending rows unresolved" do
     stranded_row!("org_a", "rec-defer")
 

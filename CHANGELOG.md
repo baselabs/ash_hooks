@@ -17,6 +17,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reason dispatch records, for example `"unclassified"` or
   `"throw: unclassified"`, instead of the raw raised or thrown term. Created
   and re-armed replay rows now report the same form.
+- `reconcile_pending/3` records a thrown or exiting enqueue failure as
+  dispatch does (`"throw: unclassified"`) instead of collapsing it to
+  `"unclassified"`.
 
 ## [3.15.0] - 2026-11-30
 
