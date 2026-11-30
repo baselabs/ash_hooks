@@ -903,10 +903,7 @@ defmodule AshHooks.Ingress do
     replay_storage(
       fn ->
         ConfirmationPolicy.admit(policy, resource, env.tenant, fn ->
-          with {:ok, created?, row} <- ingest_delivery!(resource, env, env.tenant),
-               :ok <- stage_confirmation(policy, control, created?, row, env) do
-            {:ok, created?, row}
-          end
+          admit_signed_control(resource, policy, control, env)
         end)
       end,
       &confirmation_store_error/1
@@ -914,6 +911,13 @@ defmodule AshHooks.Ingress do
   end
 
   defp persist_signed_receipt(resource, env), do: ingest_delivery!(resource, env, env.tenant)
+
+  defp admit_signed_control(resource, policy, control, env) do
+    with {:ok, created?, row} <- ingest_delivery!(resource, env, env.tenant),
+         :ok <- stage_confirmation(policy, control, created?, row, env) do
+      {:ok, created?, row}
+    end
+  end
 
   defp stage_confirmation(policy, control, true, row, env) do
     ConfirmationPolicy.stage(
