@@ -171,6 +171,8 @@ if Code.ensure_loaded?(Plug.Test) do
         {:signed_freshness,
          "freshness runs after the cryptographic verdict and rejects signed staleness",
          [at: @instant + 86_400_000]},
+        {:cached_certificate_expiry,
+         "a fresh cache entry cannot verify after the signing leaf expires", []},
         {:certificate_rollover,
          "rollover by construction validates a new leaf's key at a different admitted URL",
          [rollover: true]},
@@ -374,6 +376,31 @@ if Code.ensure_loaded?(Plug.Test) do
       assert {:error, %InvalidSignature{}} = ingest(ctx, Map.put(details, "Message", "forged"))
       assert conn(ctx, "03-Notification").status == 400
       assert [[0]] == ctx.db.repo.query!("SELECT count(*) FROM #{ctx.db.table}_receipts").rows
+    end
+
+    def cached_certificate_expiry(ctx) do
+      profile = Info.remote_key_profile(ctx.ledger, :publisher)
+      bytes = fixture("03-Notification.body")
+      url = Jason.decode!(bytes)["SigningCertURL"]
+      path = ctx.cert_path
+
+      verify = fn time ->
+        deadline = System.monotonic_time(:millisecond) + profile.timeout_ms
+
+        with {:ok, key} <- Cache.lookup(profile, url, nil, {:certificate, time}, deadline),
+             do: Sender.verify_signature(bytes, %{}, key)
+      end
+
+      assert {:ok, _} = verify.(@instant)
+      assert_receive {:http_received, %{method: "GET", path: ^path}}
+      assert {:ok, _} = verify.(@instant)
+      refute_receive {:http_received, _}, 50
+
+      # Keep the cache resource and monotonic freshness intact. Advance only
+      # the selection clock, including for the reply from the refresh flight.
+      expired_at = DateTime.to_unix(~U[2027-03-02 00:00:00Z], :millisecond)
+      assert {:error, :key_unavailable} = verify.(expired_at)
+      assert_receive {:http_received, %{method: "GET", path: ^path}}
     end
 
     def certificate_rollover(ctx) do

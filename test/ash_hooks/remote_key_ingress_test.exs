@@ -1047,6 +1047,23 @@ defmodule AshHooks.RemoteKeyDslTest do
     end
   end
 
+  test "a confirmation policy without options is refused" do
+    ledger = Module.concat(__MODULE__, BareConfirmationLedger)
+    on_exit(fn -> Resources.drop(ledger) end)
+
+    assert_raise DslError, ~r/required/, fn ->
+      Resources.compile_ledger(
+        ledger,
+        Repo,
+        AshSqlite.DataLayer,
+        "dsl_ledger",
+        nil,
+        "https://example.org",
+        quote(do: confirmation_policy(:bare))
+      )
+    end
+  end
+
   test "remote sources refuse a repository without write transactions" do
     source = Module.concat(__MODULE__, PlainSource)
     ledger = Module.concat(__MODULE__, PlainLedger)
