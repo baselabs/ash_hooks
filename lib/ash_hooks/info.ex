@@ -27,7 +27,7 @@ defmodule AshHooks.Info do
   end
 
   @doc "The named signed-confirmation policy declared on the resource, if any."
-  @spec confirmation_policy(Ash.Resource.t(), atom()) :: %ConfirmationPolicy{} | nil
+  @spec confirmation_policy(Ash.Resource.t(), atom()) :: ConfirmationPolicy.t() | nil
   def confirmation_policy(resource, name) do
     resource
     |> Extension.get_entities([:webhooks])

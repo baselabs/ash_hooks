@@ -71,7 +71,10 @@ defmodule AshHooks.VerificationKeys.X509 do
         nil
 
       extensions ->
-        Enum.find_value(extensions, fn {:Extension, id, _, value} -> if id == oid, do: value end)
+        Enum.find_value(extensions, fn
+          {:Extension, ^oid, _, value} -> value
+          _ -> nil
+        end)
     end
   end
 

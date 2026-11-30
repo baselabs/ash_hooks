@@ -140,10 +140,7 @@ defmodule AshHooks.RemoteKeyProfile do
 
   @doc false
   def destination(%__MODULE__{format: :x509} = profile, url) do
-    if Enum.any?(profile.topics, fn topic ->
-         {:ok, region} = FieldSignature.topic_region(topic)
-         FieldSignature.locator?(url, region)
-       end) do
+    if Enum.any?(profile.topics, &locator_for_topic?(url, &1)) do
       Egress.destination(url,
         destination_id: profile.authority,
         fixture_port: profile.fixture_port,
@@ -164,6 +161,11 @@ defmodule AshHooks.RemoteKeyProfile do
     else
       _ -> {:error, :invalid_location}
     end
+  end
+
+  defp locator_for_topic?(url, topic) do
+    {:ok, region} = FieldSignature.topic_region(topic)
+    FieldSignature.locator?(url, region)
   end
 
   defp origin(url) when is_binary(url) and byte_size(url) in 1..2_048 do

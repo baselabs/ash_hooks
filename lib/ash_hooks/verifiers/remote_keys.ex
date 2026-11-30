@@ -60,6 +60,13 @@ defmodule AshHooks.Verifiers.RemoteKeys do
       inbound.delivery != :single or inbound.body_format != nil or inbound.event_id != nil ->
         "X.509 verification owns single delivery decoding and signed receipt identity"
 
+      true ->
+        x509_binding_refusal(state, inbound, profile)
+    end
+  end
+
+  defp x509_binding_refusal(state, inbound, profile) do
+    cond do
       inbound.source_resolution == :route and inbound.source_record != nil ->
         "X.509 source records require verified source resolution"
 

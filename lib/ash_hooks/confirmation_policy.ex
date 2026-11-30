@@ -50,6 +50,21 @@ defmodule AshHooks.ConfirmationPolicy do
     allow_loopback?: false
   ]
 
+  @typedoc "A compiled confirmation policy."
+  @type t :: %__MODULE__{
+          name: atom(),
+          url: String.t(),
+          resource: module(),
+          pending: atom(),
+          reconcile: atom(),
+          destination: Egress.Destination.t(),
+          fixture_port: :inet.port_number() | nil,
+          timeout_ms: 1..2_000,
+          tls_cacerts: [binary()],
+          allow_loopback?: boolean(),
+          __spark_metadata__: term()
+        }
+
   @expected_query_keys ~w(Action Token TopicArn)
 
   @doc false
@@ -140,23 +155,18 @@ defmodule AshHooks.ConfirmationPolicy do
 
   defp query_params(query) do
     case :binary.split(query, "&", [:global]) do
-      [_, _, _] = parts ->
-        Enum.reduce_while(parts, {:ok, %{}}, fn item, {:ok, params} ->
-          case :binary.split(item, "=") do
-            [key, value] when key in @expected_query_keys and value != "" ->
-              if Map.has_key?(params, key) or not valid_query_value?(value) do
-                {:halt, :invalid}
-              else
-                {:cont, {:ok, Map.put(params, key, URI.decode(value))}}
-              end
+      [_, _, _] = parts -> Enum.reduce_while(parts, {:ok, %{}}, &query_param/2)
+      _ -> :invalid
+    end
+  end
 
-            _ ->
-              {:halt, :invalid}
-          end
-        end)
-
-      _ ->
-        :invalid
+  defp query_param(item, {:ok, params}) do
+    with [key, value] when key in @expected_query_keys <- :binary.split(item, "="),
+         false <- Map.has_key?(params, key),
+         true <- valid_query_value?(value) do
+      {:cont, {:ok, Map.put(params, key, URI.decode(value))}}
+    else
+      _ -> {:halt, :invalid}
     end
   end
 

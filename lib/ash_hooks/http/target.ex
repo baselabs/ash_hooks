@@ -24,13 +24,7 @@ defmodule AshHooks.Http.Target do
 
     case resolver.(url) do
       {:ok, %{uri: uri, addresses: [address | _]}} ->
-        with {:ok, port} <- connect_port(uri, address, opts) do
-          if deadline_expired?(opts) do
-            {:error, :timeout}
-          else
-            {:ok, %{uri: uri, address: address, host: String.downcase(uri.host), port: port}}
-          end
-        end
+        resolved_target(uri, address, opts)
 
       {:error, :unsafe} ->
         {:error, :unsafe_destination}
@@ -40,6 +34,16 @@ defmodule AshHooks.Http.Target do
       # send-time preflight, not the adapter seam
       {:error, _dns_error} ->
         {:error, :unresolved_host}
+    end
+  end
+
+  defp resolved_target(uri, address, opts) do
+    with {:ok, port} <- connect_port(uri, address, opts) do
+      if deadline_expired?(opts) do
+        {:error, :timeout}
+      else
+        {:ok, %{uri: uri, address: address, host: String.downcase(uri.host), port: port}}
+      end
     end
   end
 
