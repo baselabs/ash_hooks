@@ -120,9 +120,11 @@ if Code.ensure_loaded?(Plug.Test) do
     alias AshHooks.Errors.Invalid.{InvalidSignature, StaleTimestamp, UnknownSource}
     alias AshHooks.Errors.Unknown.KeyUnavailable
     alias AshHooks.Inbound.RouteBinding
-    alias AshHooks.Test.HttpReceiver
+    alias AshHooks.Test.{HttpReceiver, RegistryRepo}
     alias AshHooks.VerificationKeys.Cache
     alias AshHooks.X509IngressTest.{Domain, Host, Sender}
+
+    alias __MODULE__, as: Cases
 
     @fixtures "test/fixtures/sns_v2"
     @tls "test/fixtures/tls"
@@ -137,8 +139,9 @@ if Code.ensure_loaded?(Plug.Test) do
         for {function, name, tags} <- scenarios() do
           quote do
             @tag unquote(Macro.escape(tags))
+            @tag scenario: unquote(function)
             test unquote(name), context do
-              AshHooks.X509IngressTest.Cases.unquote(function)(context)
+              Cases.unquote(function)(context)
             end
           end
         end
@@ -148,11 +151,11 @@ if Code.ensure_loaded?(Plug.Test) do
         @moduletag unquote(if lane == :postgres, do: :postgres, else: [])
 
         setup_all do
-          AshHooks.X509IngressTest.Cases.start_repo(unquote(lane))
+          Cases.start_repo(unquote(lane))
         end
 
         setup context do
-          AshHooks.X509IngressTest.Cases.setup_case(context, __MODULE__, unquote(lane))
+          Cases.setup_case(context, __MODULE__, unquote(lane))
         end
 
         unquote_splicing(tests)
@@ -192,7 +195,7 @@ if Code.ensure_loaded?(Plug.Test) do
 
     def start_repo(:sqlite) do
       config = Application.fetch_env!(:ash_hooks, AshHooks.Test.Repo)
-      {:ok, pid} = AshHooks.Test.RegistryRepo.start_link(config)
+      {:ok, pid} = RegistryRepo.start_link(config)
       Process.unlink(pid)
       on_exit(fn -> Supervisor.stop(pid) end)
     end
@@ -201,7 +204,7 @@ if Code.ensure_loaded?(Plug.Test) do
 
     defp database(:sqlite) do
       %{
-        repo: AshHooks.Test.RegistryRepo,
+        repo: RegistryRepo,
         layer: AshSqlite.DataLayer,
         table: "x509_inbound",
         parameter: "?",
@@ -245,11 +248,13 @@ if Code.ensure_loaded?(Plug.Test) do
 
       on_exit(fn -> :inets.stop(:httpd, server) end)
 
-      ledger = Module.concat(test_module, Ledger)
-      storage = Module.concat(test_module, Subscription)
+      scenario = context.scenario |> Atom.to_string() |> Macro.camelize()
+      namespace = Module.concat(test_module, scenario)
+      ledger = Module.concat(namespace, Ledger)
+      storage = Module.concat(namespace, Subscription)
       west_topic = String.replace(original["TopicArn"], "us-east-2", "us-west-2")
       tenant? = Map.get(context, :tenant_fixture, false)
-      source = if tenant?, do: Module.concat(test_module, Enrollment)
+      source = if tenant?, do: Module.concat(namespace, Enrollment)
 
       on_exit(fn ->
         Enum.each(Enum.reject([ledger, storage, source], &is_nil/1), &unload/1)
@@ -275,9 +280,14 @@ if Code.ensure_loaded?(Plug.Test) do
 
       create_tables(db, tenant?)
 
-      if tenant?, do: enroll_topic(source, original["TopicArn"])
-
-      %{db: db, ledger: ledger, original: original, cert_path: cert_path, west_topic: west_topic}
+      %{
+        db: db,
+        ledger: ledger,
+        source: source,
+        original: original,
+        cert_path: cert_path,
+        west_topic: west_topic
+      }
     end
 
     def captured_deliveries(ctx) do
@@ -454,7 +464,9 @@ if Code.ensure_loaded?(Plug.Test) do
 
     def durable_confirmation(ctx) do
       bytes = fixture("01-SubscriptionConfirmation.body")
-      assert conn(ctx, bytes, :missing).status == 404
+      # An undeclared fixed route is host misconfiguration. The tenant case
+      # exercises an unknown enrollment on a declared route.
+      assert conn(ctx, bytes, :missing).status == 503
 
       Process.put(:x509_test_paused, true)
       assert conn(ctx, bytes, :events).status == 503
@@ -604,6 +616,18 @@ if Code.ensure_loaded?(Plug.Test) do
       correct = %{binding | tenant: 1}
 
       assert {:error, %UnknownSource{}} =
+               Ingress.ingest(ctx.ledger, :events, bytes, %{route_binding: correct})
+
+      refused = conn(ctx, bytes, correct)
+      assert refused.status == 404
+      assert Plug.Conn.get_resp_header(refused, "webhook-error-code") == ["unknown_source"]
+      assert_receive {:http_received, %{path: path}}
+      assert path == ctx.cert_path
+      refute_receive {:http_received, _}, 50
+
+      enroll_topic(ctx.source, binding.topic)
+
+      assert {:error, %UnknownSource{}} =
                Ingress.ingest(ctx.ledger, :events, bytes, %{
                  route_binding: correct,
                  actor: :declined
@@ -622,8 +646,6 @@ if Code.ensure_loaded?(Plug.Test) do
 
       assert [[1]] == ctx.db.repo.query!("SELECT tenant_id FROM #{ctx.db.table}_receipts").rows
       assert {:ok, 0} = Ingress.reap(ctx.ledger, tenant: 2)
-      assert_receive {:http_received, %{path: path}}
-      assert path == ctx.cert_path
       refute_receive {:http_received, _}, 50
 
       assert {:ok, 1} = Ingress.reap(ctx.ledger, tenant: 1)
@@ -631,9 +653,12 @@ if Code.ensure_loaded?(Plug.Test) do
       assert_confirmation_target(request, ctx.original)
     end
 
-    defp unload(module) do
-      :code.purge(module)
-      :code.delete(module)
+    defp unload(resource) do
+      for module <- [Module.concat(Inspect, resource), resource] do
+        :code.purge(module)
+        :code.delete(module)
+        :code.purge(module)
+      end
     end
 
     defp compile_tenant_source(db, ledger, source) do
@@ -863,10 +888,17 @@ if Code.ensure_loaded?(Plug.Test) do
     end
 
     defp conn(ctx, bytes, source, headers \\ []) do
-      opts = AshHooks.Plug.init(resource: ctx.ledger, source: source)
+      opts = AshHooks.Plug.init([resource: ctx.ledger] ++ route_options(source))
       conn = %{Plug.Test.conn(:post, "/", bytes) | req_headers: headers}
       AshHooks.Plug.call(conn, opts)
     end
+
+    defp route_options(%RouteBinding{} = route),
+      do: [resolve: {__MODULE__, :resolve_route, [route]}]
+
+    defp route_options(source), do: [source: source]
+
+    def resolve_route(_conn, route), do: {:ok, %{source: route.declaration, route_binding: route}}
 
     defp fixture(name), do: File.read!(Path.join(@fixtures, name))
     defp fixture_json(name), do: fixture(name <> ".body") |> Jason.decode!()
@@ -894,7 +926,9 @@ if Code.ensure_loaded?(Plug.Test) do
             defaults [:read]
 
             create :store do
-              accept [:reference, :topic_arn, :protected_token]
+              accept [:topic_arn, :protected_token]
+              argument :reference, :uuid, allow_nil?: false
+              change set_attribute(:reference, arg(:reference))
             end
 
             action :pending_subscription, :boolean do
