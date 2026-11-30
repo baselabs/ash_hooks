@@ -43,14 +43,10 @@ defmodule AshHooks.TestPostgres.RuntimeRole do
     config = Keyword.merge(connection, username: login, password: password)
     Application.put_env(:ash_hooks, Repo, config)
 
-    case Repo.start_link() do
-      {:ok, runtime} ->
-        fn -> stop!(admin, runtime, login) end
-
-      {:error, _reason} ->
-        stop!(admin, nil, login)
-        raise "could not start the PostgreSQL test runtime repo"
-    end
+    # Postgrex connects asynchronously, so start_link fails only when the repo is
+    # already running: a programming error, not a connection failure.
+    {:ok, runtime} = Repo.start_link()
+    fn -> stop!(admin, runtime, login) end
   end
 
   def identity(repo) do
@@ -81,7 +77,7 @@ defmodule AshHooks.TestPostgres.RuntimeRole do
   end
 
   defp stop!(admin, runtime, login) do
-    if runtime, do: Supervisor.stop(runtime)
+    Supervisor.stop(runtime)
     Application.delete_env(:ash_hooks, Repo)
 
     try do

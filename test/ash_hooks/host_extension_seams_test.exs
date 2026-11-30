@@ -29,6 +29,14 @@ defmodule AshHooks.HostExtensionSeamsTest do
         else: AshHooks.Test.Custodian
       )
 
+  # PostgreSQL's runtime role cannot delete custody rows, so its reset runs as the owner.
+  def reset_custody!,
+    do:
+      if(System.get_env("ASH_HOOKS_POSTGRES") == "1",
+        do: AshHooks.TestPostgres.Custodian.reset_store!(),
+        else: repo().query!("DELETE FROM custody_conformance_keys")
+      )
+
   def current_key, do: {:ok, "current-verification-key"}
   def previous_key, do: {:ok, "previous-verification-key"}
 
@@ -570,7 +578,7 @@ defmodule AshHooks.HostExtensionSeamsTest do
 
   setup do
     for resource <- @resources, do: repo().query!("DELETE FROM #{table(resource)}")
-    custodian().reset_store!()
+    reset_custody!()
     previous = Application.get_env(:ash_hooks, :host_extension_owner)
     Application.put_env(:ash_hooks, :host_extension_owner, self())
 

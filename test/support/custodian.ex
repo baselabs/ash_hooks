@@ -232,7 +232,6 @@ defmodule AshHooks.Test.Custodian do
 
   def setup_store!, do: TableCustodian.setup_store!(@store)
   def drop_store!, do: TableCustodian.drop_store!(@store)
-  def reset_store!, do: TableCustodian.reset_store!(@store)
 
   @impl true
   def store(ref, material, tenant, kind),
