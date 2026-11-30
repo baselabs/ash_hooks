@@ -366,6 +366,7 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
 
       unquote(static_cases())
       unquote(enrollment_cases())
+      unquote(runtime_cases())
       unquote(race_cases())
       unquote(recovery_cases())
       unquote(if postgres?, do: postgres_cases())
@@ -418,6 +419,63 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
         refute_receive {:jwks_request, _, _}, 30
       end
 
+      test "a known kid enrolled for another algorithm is an invalid signature", ctx do
+        {<<4, x::binary-size(32), y::binary-size(32)>>, _} =
+          :crypto.generate_key(:ecdh, :secp256r1)
+
+        jwk = %{
+          "kid" => "current",
+          "kty" => "EC",
+          "crv" => "P-256",
+          "x" => Receiver.encode(x),
+          "y" => Receiver.encode(y)
+        }
+
+        {_ed25519, signing} = Receiver.key("current")
+        bytes = token(signing, claims("deployment"))
+        task = Task.async(fn -> ingest(ctx.static, bytes) end)
+        assert_receive {:jwks_request, peer, "GET /keys HTTP/1.1" <> _}, 1_000
+        Receiver.reply(peer, Receiver.encode_jwks([jwk]))
+
+        assert {:error, %InvalidSignature{}} = Task.await(task)
+        assert {:error, %InvalidSignature{}} = ingest(ctx.static, bytes)
+        assert Ash.read!(ctx.static) == []
+        refute_received {:jwks_request, _, _}
+      end
+
+      test "invalid compact syntax and exhausted verification budgets do no egress", ctx do
+        {_jwk, signing} = Receiver.key("current")
+        payload = claims(["deployment"])
+        valid = token(signing, payload)
+
+        for header <- [
+              %{"kid" => ""},
+              %{"kid" => String.duplicate("a", 129)},
+              %{"alg" => "RS256"},
+              %{"alg" => nil},
+              %{"crit" => ["b64"], "b64" => false},
+              %{"b64" => false}
+            ] do
+          assert {:error, %InvalidSignature{}} =
+                   ingest(ctx.static, token(signing, payload, header))
+        end
+
+        for invalid <- ["unsegmented", valid <> ".extra", valid <> "="] do
+          assert {:error, %InvalidSignature{}} = ingest(ctx.static, invalid)
+        end
+
+        started = System.monotonic_time() - System.convert_time_unit(2_100, :millisecond, :native)
+
+        assert {_, {:error, %KeyUnavailable{}}} =
+                 Ingress.ingest_with_source(ctx.static, :publisher, valid, %{}, started)
+
+        refute_receive {:jwks_request, _, _}, 20
+      end
+    end
+  end
+
+  defp runtime_cases do
+    quote do
       test "runtime JWKS enrollment gates warming and verifies the current issuer and audience",
            ctx do
         ledger = Module.concat(__MODULE__, RuntimeStaticLedger)
@@ -494,63 +552,6 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
         refute_receive {:jwks_request, _, _}, 20
       end
 
-      test "a known kid enrolled for another algorithm is an invalid signature", ctx do
-        {<<4, x::binary-size(32), y::binary-size(32)>>, _} =
-          :crypto.generate_key(:ecdh, :secp256r1)
-
-        jwk = %{
-          "kid" => "current",
-          "kty" => "EC",
-          "crv" => "P-256",
-          "x" => Receiver.encode(x),
-          "y" => Receiver.encode(y)
-        }
-
-        {_ed25519, signing} = Receiver.key("current")
-        bytes = token(signing, claims("deployment"))
-        task = Task.async(fn -> ingest(ctx.static, bytes) end)
-        assert_receive {:jwks_request, peer, "GET /keys HTTP/1.1" <> _}, 1_000
-        Receiver.reply(peer, Receiver.encode_jwks([jwk]))
-
-        assert {:error, %InvalidSignature{}} = Task.await(task)
-        assert {:error, %InvalidSignature{}} = ingest(ctx.static, bytes)
-        assert Ash.read!(ctx.static) == []
-        refute_received {:jwks_request, _, _}
-      end
-
-      test "invalid compact syntax and exhausted verification budgets do no egress", ctx do
-        {_jwk, signing} = Receiver.key("current")
-        payload = claims(["deployment"])
-        valid = token(signing, payload)
-
-        for header <- [
-              %{"kid" => ""},
-              %{"kid" => String.duplicate("a", 129)},
-              %{"alg" => "RS256"},
-              %{"alg" => nil},
-              %{"crit" => ["b64"], "b64" => false},
-              %{"b64" => false}
-            ] do
-          assert {:error, %InvalidSignature{}} =
-                   ingest(ctx.static, token(signing, payload, header))
-        end
-
-        for invalid <- ["unsegmented", valid <> ".extra", valid <> "="] do
-          assert {:error, %InvalidSignature{}} = ingest(ctx.static, invalid)
-        end
-
-        started = System.monotonic_time() - System.convert_time_unit(2_100, :millisecond, :native)
-
-        assert {_, {:error, %KeyUnavailable{}}} =
-                 Ingress.ingest_with_source(ctx.static, :publisher, valid, %{}, started)
-
-        refute_receive {:jwks_request, _, _}, 20
-      end
-    end
-  end
-
-  defp enrollment_cases do
-    quote do
       test "source JWKS enrollment uses the resolved origin and its own audience", ctx do
         ledger = Module.concat(__MODULE__, RuntimeLedger)
         source = Module.concat(__MODULE__, RuntimeSource)
@@ -588,7 +589,11 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
         assert {:error, %KeyUnavailable{}} = ingest(ledger, bytes, %{tenant: 1})
         refute_receive {:jwks_request, _, _}, 20
       end
+    end
+  end
 
+  defp enrollment_cases do
+    quote do
       test "enrollment is exact, bounded, keyless and versioned", ctx do
         source = new_source(ctx, 1)
         opts = [tenant: 1]

@@ -1119,6 +1119,29 @@ if Code.ensure_loaded?(Plug.Test) do
       )
     end
 
+    defp enrollment_option(%{runtime: runtime}, _enrollment) when not is_nil(runtime),
+      do: quote(do: enrollment(unquote(RemoteKeyEnrollment)))
+
+    defp enrollment_option(_context, enrollment),
+      do: quote(do: topics(unquote(enrollment.topics)))
+
+    defp profile_authorities(%{runtime: :peers}),
+      do: [publisher: "certificate-test", secondary: "certificate-test-secondary"]
+
+    defp profile_authorities(_context), do: [publisher: "certificate-test"]
+
+    defp secondary_inbound(%{runtime: :peers}) do
+      quote do
+        inbound :secondary do
+          provider unquote(Sender)
+          verification_keys {:remote, :secondary}
+          replay_protection {:signed_timestamp, 600, 60, 665}
+        end
+      end
+    end
+
+    defp secondary_inbound(_context), do: nil
+
     defp compile_ledger(db, enrollment, context) do
       %{ledger: ledger, source: source, tls_cacerts: local_ca} = enrollment
       anchors = if context[:rollover], do: local_ca, else: [fixture("AmazonRootCA1.pem")]
@@ -1128,22 +1151,10 @@ if Code.ensure_loaded?(Plug.Test) do
       control = if context[:auto], do: {:confirm_subscription, policy}, else: :manual
       keyword_policy = if context[:keyword_policy], do: keyword_policy(enrollment)
 
-      options =
-        if context[:runtime] do
-          quote(do: enrollment(unquote(RemoteKeyEnrollment)))
-        else
-          quote(do: topics(unquote(enrollment.topics)))
-        end
-
-      profiles =
-        if context[:runtime] == :peers do
-          [publisher: "certificate-test", secondary: "certificate-test-secondary"]
-        else
-          [publisher: "certificate-test"]
-        end
+      options = enrollment_option(context, enrollment)
 
       key_profiles =
-        for {name, authority} <- profiles do
+        for {name, authority} <- profile_authorities(context) do
           quote do
             remote_key_profile unquote(name) do
               format :x509
@@ -1162,16 +1173,7 @@ if Code.ensure_loaded?(Plug.Test) do
           end
         end
 
-      secondary =
-        if context[:runtime] == :peers do
-          quote do
-            inbound :secondary do
-              provider unquote(Sender)
-              verification_keys {:remote, :secondary}
-              replay_protection {:signed_timestamp, 600, 60, 665}
-            end
-          end
-        end
+      secondary = secondary_inbound(context)
 
       source_opts =
         if source do

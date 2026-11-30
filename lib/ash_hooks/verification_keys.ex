@@ -118,17 +118,22 @@ defmodule AshHooks.VerificationKeys do
       end
 
     Enum.reduce_while(peers, :ok, fn peer, :ok ->
-      resolved =
-        if peer.name == profile.name, do: {:ok, profile}, else: RemoteKeyProfile.resolve(peer)
-
-      case resolved do
-        {:ok, other} ->
-          if overlaps?.(other), do: {:halt, {:error, :unknown_source}}, else: {:cont, :ok}
-
-        {:error, _} = error ->
-          {:halt, error}
+      case peer_overlap(peer, profile, overlaps?) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
       end
     end)
+  end
+
+  # A peer that cannot be resolved cannot prove exclusivity: refuse.
+  defp peer_overlap(peer, profile, overlaps?) do
+    resolved =
+      if peer.name == profile.name, do: {:ok, profile}, else: RemoteKeyProfile.resolve(peer)
+
+    case resolved do
+      {:ok, other} -> if overlaps?.(other), do: {:error, :unknown_source}, else: :ok
+      {:error, _} = error -> error
+    end
   end
 
   def key(profile, _source, %FieldSignature{url: url}, deadline),
