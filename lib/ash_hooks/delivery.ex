@@ -1202,7 +1202,10 @@ defmodule AshHooks.Delivery do
   `{:error, :not_resendable}`; a resource without `resend_tracking :on`
   fails with a named error (the columns are its migration). Every resend
   emits `[:ash_hooks, :delivery, :resend]` carrying the ids and
-  `requested_by`. Returns `{:ok, %{status: :resent, delivery: row}}`.
+  `requested_by`. Returns `{:ok, %{status: :resent, delivery: row}}`. A
+  failed, raising or invalid enqueue leaves the row re-armed and adds
+  `enqueue: {:error, reason}`, with `reason` classified as dispatch records
+  it in `last_error`: raised messages and thrown terms never reach the caller.
   """
   @spec resend(struct(), keyword()) ::
           {:ok, %{optional(:enqueue) => {:error, term()}, status: :resent, delivery: struct()}}
@@ -1306,12 +1309,14 @@ defmodule AshHooks.Delivery do
           }
         )
 
-        case enqueue_seam_result(opts[:enqueue], updated) do
-          :ok ->
-            {:ok, %{status: :resent, delivery: updated}}
-
+        # a raise/exit/throw is an enqueue failure, never a resend failure;
+        # the re-arm is durable and the reason is classified as dispatch's
+        case AshHooks.Dispatcher.enqueue_result(opts[:enqueue], updated, nil) do
           {:error, reason} ->
             {:ok, %{status: :resent, delivery: updated, enqueue: {:error, reason}}}
+
+          _enqueued_or_deferred ->
+            {:ok, %{status: :resent, delivery: updated}}
         end
 
       %Ash.BulkResult{status: :success, records: []} ->
@@ -1320,25 +1325,6 @@ defmodule AshHooks.Delivery do
       %Ash.BulkResult{} = result ->
         bulk_failure(result)
     end
-  end
-
-  # the enqueue seam, contained like the dispatcher's (a raise/exit/throw
-  # is an enqueue failure, never a resend failure; the re-arm is durable)
-  defp enqueue_seam_result(nil, _row), do: :ok
-
-  defp enqueue_seam_result({m, f}, row) when is_atom(m) and is_atom(f),
-    do: enqueue_seam_result(&apply(m, f, [&1, &2]), row)
-
-  defp enqueue_seam_result(enqueuer, row) when is_function(enqueuer, 2) do
-    case enqueuer.(row, nil) do
-      :ok -> :ok
-      {:error, _reason} = error -> error
-      _other -> {:error, :invalid_enqueue_result}
-    end
-  rescue
-    reason -> {:error, {:raised, reason}}
-  catch
-    kind, reason -> {:error, {kind, reason}}
   end
 
   defp claim_then_attempt(row, config, tenant) do

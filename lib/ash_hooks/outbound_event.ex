@@ -261,7 +261,8 @@ defmodule AshHooks.OutboundEvent do
   enqueue marks it `:enqueue_failed` (as dispatch does) and appends
   `{:enqueue_failed, reason}`, or `{:mark_failed, reason}` when that mark
   fails; a re-armed terminal row whose enqueue fails stays re-armed and
-  appends `{:enqueue_failed, reason}`. `reconcile_pending/3` recovers both. A delivery read error never
+  appends `{:enqueue_failed, reason}`. Both `reason` forms are the
+  classification dispatch records. `reconcile_pending/3` recovers both. A delivery read error never
   causes an attempt to create a replay row. Batches are spaced one second
   apart according to `:per_second`. Repeated calls can select skipped or
   failed rows again. This API returns no pagination cursor.

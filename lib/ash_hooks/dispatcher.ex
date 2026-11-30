@@ -528,12 +528,15 @@ defmodule AshHooks.Dispatcher do
     result(endpoint, subscription, status, error)
   end
 
-  defp enqueue_result(nil, _row, _event), do: :deferred
+  # The one enqueue seam: dispatch, reconcile and resend all classify a
+  # failure through it, so no caller returns a raw raised or thrown term.
+  @doc false
+  def enqueue_result(nil, _row, _event), do: :deferred
 
   # An enqueue seam that RAISES is an enqueue failure like any other,
   # caught HERE (not by dispatch_one's rescue) so it records
   # :enqueue_failed on the row instead of surfacing :endpoint_error.
-  defp enqueue_result(enqueuer, row, event) when is_function(enqueuer, 2) do
+  def enqueue_result(enqueuer, row, event) when is_function(enqueuer, 2) do
     case safe_enqueuer(enqueuer, row, event) do
       :ok -> :ok
       {:error, reason} -> {:error, error_string(reason)}
@@ -541,7 +544,7 @@ defmodule AshHooks.Dispatcher do
     end
   end
 
-  defp enqueue_result({m, f}, row, event) when is_atom(m) and is_atom(f) do
+  def enqueue_result({m, f}, row, event) when is_atom(m) and is_atom(f) do
     enqueue_result(&apply(m, f, [&1, &2]), row, event)
   end
 

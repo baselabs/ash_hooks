@@ -12,6 +12,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   do: `[2.0]` matches metadata `2`, as `2.0` already did. Stored filters no
   longer match differently by data layer when PostgreSQL `jsonb` returns an
   integral float in integer form.
+- `AshHooks.Delivery.resend/2` and the re-armed rows of
+  `AshHooks.OutboundEvent.replay/3` now report an enqueue failure with the
+  reason dispatch records, for example `"unclassified"` or
+  `"throw: unclassified"`, instead of the raw raised or thrown term. Created
+  and re-armed replay rows now report the same form.
 
 ## [3.15.0] - 2026-11-30
 

@@ -397,18 +397,20 @@ defmodule AshHooks.ResendTest do
     test "a failing enqueue seam is reported beside the re-arm, never fatal" do
       endpoint = endpoint!()
 
-      for {seam, n} <-
+      # reasons are classified as dispatch classifies them: a raised message
+      # or thrown term never reaches the caller
+      for {{seam, reason}, n} <-
             Enum.with_index([
-              &Seam.boom/2,
-              &Seam.crash/2,
-              &Seam.invalid/2,
-              &Seam.throw_/2,
-              &Seam.exit_/2
+              {&Seam.boom/2, "unclassified"},
+              {&Seam.crash/2, "unclassified"},
+              {&Seam.invalid/2, :invalid_enqueue_result},
+              {&Seam.throw_/2, "throw: unclassified"},
+              {&Seam.exit_/2, "exit: unclassified"}
             ]) do
         # a fresh terminal row per seam: each resend leaves the row pending
         row = dead_row!(endpoint, "msg_resend_seam_#{n}")
 
-        assert {:ok, %{status: :resent, enqueue: {:error, _}}} =
+        assert {:ok, %{status: :resent, enqueue: {:error, ^reason}}} =
                  DeliveryRuntime.resend(row,
                    requested_by: "ops-alice",
                    endpoints: Endpoint,

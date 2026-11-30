@@ -2876,7 +2876,7 @@ defmodule AshHooks.Test.RowSecurityCases do
             %{
               status: :resent,
               delivery: %{status: :pending},
-              enqueue: {:error, :inside_transaction}
+              enqueue: {:error, "inside_transaction"}
             }} =
              Delivery.resend(terminal,
                endpoints: ctx.endpoint,
@@ -2907,11 +2907,14 @@ defmodule AshHooks.Test.RowSecurityCases do
       change_fixture(row, %{status: :dead_letter}, tenant)
     end
 
-    # the driver's refusal is an enqueue failure: reported, never counted
-    reason =
-      if operation == :event_replay_missing, do: "inside_transaction", else: :inside_transaction
-
-    expected = %{created: 0, re_sent: 0, skipped: 0, errors: [{:enqueue_failed, reason}]}
+    # the driver's refusal is an enqueue failure: reported, never counted,
+    # in one classified form for created and re-armed rows alike
+    expected = %{
+      created: 0,
+      re_sent: 0,
+      skipped: 0,
+      errors: [{:enqueue_failed, "inside_transaction"}]
+    }
 
     assert {:ok, ^expected} =
              OutboundEvent.replay(ctx.event_log, endpoint,

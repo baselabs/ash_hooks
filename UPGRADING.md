@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Code that matched the raw reason in `enqueue: {:error, reason}` from
+  `AshHooks.Delivery.resend/2`, or in a re-armed row's
+  `{:enqueue_failed, reason}` from `AshHooks.OutboundEvent.replay/3`, now
+  receives the classified reason dispatch records in `last_error`: a string
+  such as `"unclassified"`, or `:invalid_enqueue_result`.
+- Any-of `event_filters` values compare numbers with `==`, as scalar values
+  already did: `[2.0]` now matches metadata `2`.
+
 <a id="upgrade-3-15"></a>
 
 ## 3.14.0 → 3.15.0
