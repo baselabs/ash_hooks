@@ -11,5 +11,6 @@ defmodule AshHooks.Errors.Invalid.UnknownKey do
 
   use Splode.Error, fields: [:ref], class: :invalid
 
+  @doc "Returns a diagnostic message for this exception."
   def message(_error), do: "unknown webhook key"
 end

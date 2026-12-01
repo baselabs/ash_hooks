@@ -29,7 +29,7 @@ defmodule AshHooks.Worker do
   binding before reading or writing any of the job's resources and cancels
   unrecognized bindings with `{:cancel, :unknown_binding}`. Jobs without the
   key use the calling process's repository selection. See the
-  [dynamic repository guide](tenancy-adoption-checklist.md#physical-database-bindings).
+  [dynamic repository guide](bind-databases.md#physical-database-bindings).
 
   Multitenant jobs store the row's tenant in `args["tenant"]`. The tenant must
   survive Oban's JSON encoding unchanged: strings (UUIDs and slugs) and integers
@@ -630,6 +630,12 @@ defmodule AshHooks.Worker do
     end
   end
 
+  @doc """
+  Defines the Oban worker and enqueue functions using the given options.
+
+  The options name the host's delivery and endpoint resources and configure
+  queue and delivery behavior. Invalid options fail during compilation.
+  """
   defmacro __using__(opts) do
     # resolved at macro time: `use Oban.Worker` needs literal options,
     # and the config is baked into the host module as a compile-time term.

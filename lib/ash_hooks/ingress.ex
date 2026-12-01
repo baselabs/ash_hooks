@@ -59,7 +59,7 @@ defmodule AshHooks.Ingress do
   Internal ledger operations use `authorize?: false`; callers must restrict
   access to these machine functions. Signature verification gates the sync
   ingest path. Your domain policies govern application read access to decoded
-  provider payloads and signed-body digests. See the README's retention and security section.
+  provider payloads and signed-body digests. See the [security policy](SECURITY.md).
   The returned row can remain `:received` or `:claimed` when this call did not
   obtain ownership. Inspect its status before choosing an HTTP acknowledgment.
   Handler and claimed-receipt parser exceptions, exits, and throws are recorded as
@@ -211,7 +211,7 @@ defmodule AshHooks.Ingress do
   Returns `{:ok, %{records:, next_cursor:}}`.
   The read action must enable keyset pagination. Ash caps the requested size
   at the action's `max_page_size` (default 250). A full page's cursor comes from
-  its last returned row. Rows filtered by policies do not affect the cursor.
+  its last returned row. Pass it unchanged as `:after` with the same query.
   A policy refusal returns the Ash forbidden error.
   """
   @spec list(module(), list_options()) ::

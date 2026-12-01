@@ -7,6 +7,7 @@ defmodule AshHooks.Errors.Invalid.UnknownEventType do
 
   use Splode.Error, fields: [:provider, :event_type], class: :invalid
 
+  @doc "Returns a diagnostic message for this exception."
   def message(%{provider: provider, event_type: event_type})
       when not is_nil(provider) and not is_nil(event_type) do
     "unknown event type #{inspect(event_type)} for provider #{inspect(provider)}"

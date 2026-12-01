@@ -172,7 +172,7 @@ Other attribute types require a `custody_tenant_key {module, function, args}`
 option on the endpoint or inbound source. Its cast-value callback must return
 equal UTF-8 binaries whenever the database treats two values as equal. The
 registry stores this canonical custody identity separately from its database
-tenant and uses it after owner deletion. See [the key guide](key-custody.md).
+tenant and uses it after owner deletion. See the [key custody guide](../how-to/key-custody.md).
 
 Source records use `AshHooks.Ingress.resolve_source/3` with both tenant and scope.
 It validates matching source/ledger tenancy and casts all scope fields before a

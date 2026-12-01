@@ -120,7 +120,7 @@ Dry-run `count` reports eligible new deliveries. Check `created`, `re_sent`,
 To allow replay through filters and payload pins, migrate the event table with a
 nullable `:replay_context` map column and set `replay_context(:on)` in the
 `outbound_event` block. When the context is unavailable, filtered or pinned rows
-return a per-event error. See [OutboundEvent](../../lib/ash_hooks/outbound_event.ex)
+return a per-event error. See `AshHooks.OutboundEvent`
 for the capture limits and error terms.
 
 For a queued application, pass the same `enqueue: {MyApp.WebhookDeliveryWorker,

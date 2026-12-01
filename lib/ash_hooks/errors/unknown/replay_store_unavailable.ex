@@ -7,5 +7,6 @@ defmodule AshHooks.Errors.Unknown.ReplayStoreUnavailable do
 
   use Splode.Error, fields: [], class: :unknown
 
+  @doc "Returns a diagnostic message for this exception."
   def message(_error), do: "webhook replay storage is unavailable"
 end

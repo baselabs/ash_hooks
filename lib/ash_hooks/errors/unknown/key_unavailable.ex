@@ -10,5 +10,6 @@ defmodule AshHooks.Errors.Unknown.KeyUnavailable do
 
   use Splode.Error, fields: [], class: :unknown
 
+  @doc "Returns a diagnostic message for this exception."
   def message(_error), do: "webhook key custody is unavailable"
 end

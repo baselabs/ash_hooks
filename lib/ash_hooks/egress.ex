@@ -14,7 +14,7 @@ defmodule AshHooks.Egress do
 
   `AshHooks.Egress.Error` distinguishes an unsent request from one that may
   have left. A send whose process or node dies returns no outcome.
-  See the [pinned egress guide](pinned-egress.html) for the API guarantees and
+  See the [pinned egress guide](pinned-egress.md) for the API guarantees and
   examples of client-library composition.
   """
 

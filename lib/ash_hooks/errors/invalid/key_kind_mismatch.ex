@@ -10,5 +10,6 @@ defmodule AshHooks.Errors.Invalid.KeyKindMismatch do
 
   use Splode.Error, fields: [], class: :invalid
 
+  @doc "Returns a diagnostic message for this exception."
   def message(_error), do: "webhook key kind does not support the requested operation"
 end

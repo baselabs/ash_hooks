@@ -5,6 +5,9 @@
 defmodule AshHooks.Info do
   @moduledoc """
   Reads compiled webhook declarations and delivery configuration.
+
+  Use `inbound/2` or `outbound/2` with the name declared on your resource.
+  Look up trust profiles and confirmation policies with their own functions.
   """
 
   alias AshHooks.{ConfirmationPolicy, Inbound, Outbound, RemoteKeyProfile}
@@ -16,7 +19,7 @@ defmodule AshHooks.Info do
     use Spark.InfoGenerator, extension: AshHooks, sections: [:webhooks]
   end
 
-  @doc "All webhook entities (inbound + outbound) declared on `resource`."
+  @doc "Returns the inbound and outbound declarations on `resource` as a list."
   @spec webhooks(Ash.Resource.t()) :: [AshHooks.Inbound.t() | AshHooks.Outbound.t()]
   def webhooks(resource) do
     resource
@@ -24,13 +27,13 @@ defmodule AshHooks.Info do
     |> Enum.filter(&(is_struct(&1, Inbound) or is_struct(&1, Outbound)))
   end
 
-  @doc "The inbound declaration for `provider`, if any."
+  @doc "Returns the inbound declaration with this name on `resource`, or `nil`."
   @spec inbound(Ash.Resource.t(), atom()) :: AshHooks.Inbound.t() | nil
   def inbound(resource, provider) do
     webhooks(resource) |> Enum.find(&(is_struct(&1, AshHooks.Inbound) and &1.name == provider))
   end
 
-  @doc "The named remote verification profile declared on the resource, if any."
+  @doc "Returns the named remote verification profile on `resource`, or `nil`."
   @spec remote_key_profile(Ash.Resource.t(), atom()) :: RemoteKeyProfile.t() | nil
   def remote_key_profile(resource, name) do
     resource
@@ -38,7 +41,7 @@ defmodule AshHooks.Info do
     |> Enum.find(&(is_struct(&1, RemoteKeyProfile) and &1.name == name))
   end
 
-  @doc "The named signed-confirmation policy declared on the resource, if any."
+  @doc "Returns the named signed-confirmation policy on `resource`, or `nil`."
   @spec confirmation_policy(Ash.Resource.t(), atom()) :: ConfirmationPolicy.t() | nil
   def confirmation_policy(resource, name) do
     resource
@@ -46,7 +49,7 @@ defmodule AshHooks.Info do
     |> Enum.find(&(is_struct(&1, ConfirmationPolicy) and &1.name == name))
   end
 
-  @doc "The outbound declaration for `event`, if any."
+  @doc "Returns the outbound declaration with this name on `resource`, or `nil`."
   @spec outbound(Ash.Resource.t(), atom()) :: AshHooks.Outbound.t() | nil
   def outbound(resource, event) do
     webhooks(resource) |> Enum.find(&(is_struct(&1, AshHooks.Outbound) and &1.name == event))

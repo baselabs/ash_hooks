@@ -44,6 +44,13 @@ defmodule AshHooks.VerificationKeys.Cache do
   @tick_ms 100
   @certificate_negative_ms 1_000
 
+  @doc """
+  Starts and links the named cache process with the limit overrides in `opts`.
+
+  Returns `{:ok, pid}` or a GenServer startup error, including
+  `{:already_started, pid}` when the cache already exists. Invalid limit
+  options fail initialization with a `Spark.Options.ValidationError`.
+  """
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
   @doc "Fetches and validates a declared JWKS profile's exact URL within its lookup budget."

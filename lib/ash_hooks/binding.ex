@@ -17,7 +17,7 @@ defmodule AshHooks.Binding do
   before running publication sweeps, delivery reconciliation, or reapers.
   Schedule each maintenance job once per binding and pass the binding name
   in its job args. See the
-  [maintenance example](tenancy-adoption-checklist.md#maintenance-jobs).
+  [maintenance example](bind-databases.md#maintenance-jobs).
   """
 
   @typedoc "A nonempty UTF-8 string without a null byte, safe to persist in Oban job args."

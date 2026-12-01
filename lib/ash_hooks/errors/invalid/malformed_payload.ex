@@ -7,6 +7,7 @@ defmodule AshHooks.Errors.Invalid.MalformedPayload do
 
   use Splode.Error, fields: [:provider, :detail], class: :invalid
 
+  @doc "Returns a diagnostic message for this exception."
   def message(%{provider: provider, detail: detail})
       when not is_nil(provider) and not is_nil(detail) do
     "malformed webhook payload for provider #{inspect(provider)}: #{detail}"

@@ -7,5 +7,6 @@ defmodule AshHooks.Errors.Invalid.UnknownSource do
 
   use Splode.Error, fields: [], class: :invalid
 
+  @doc "Returns a diagnostic message for this exception."
   def message(_error), do: "unknown webhook source"
 end

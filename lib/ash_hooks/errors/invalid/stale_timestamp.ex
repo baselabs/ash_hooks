@@ -11,6 +11,7 @@ defmodule AshHooks.Errors.Invalid.StaleTimestamp do
 
   use Splode.Error, fields: [:provider], class: :invalid
 
+  @doc "Returns a diagnostic message for this exception."
   def message(%{provider: provider}) when not is_nil(provider) do
     "webhook timestamp is outside the replay window for provider #{inspect(provider)}"
   end

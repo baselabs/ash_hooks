@@ -189,7 +189,7 @@ defmodule AshHooks.Delivery do
 
   Returns `{:ok, %{records: [row], next_cursor: binary | nil}}`.
   The read action must enable keyset pagination. A full page's cursor comes
-  from its last returned row. Rows filtered by policies do not affect the cursor.
+  from its last returned row. Pass it unchanged as `:after` with the same query.
   A policy refusal returns the Ash forbidden error.
   """
   @spec list(module(), list_options()) ::

@@ -3,7 +3,17 @@
 # SPDX-License-Identifier: MIT
 
 defmodule AshHooks.Type.EventType do
-  @moduledoc "The outbound event type stored verbatim in webhook ledgers."
+  @moduledoc """
+  Stores an outbound event type as its exact UTF-8 name.
+
+  The name must contain 1 to 255 bytes without leading or trailing whitespace.
+  Use this type for host-declared outbound ledger attributes so construction,
+  dispatch, and storage use the same contract.
+
+  <!-- not-run: This attribute declaration belongs in a host outbound ledger resource. -->
+
+      attribute :event_type, AshHooks.Type.EventType, allow_nil?: false
+  """
 
   use Ash.Type.NewType,
     subtype_of: :string,
