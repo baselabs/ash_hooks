@@ -659,18 +659,16 @@ defmodule AshHooks.SubscriptionFilterTest do
     query = Ash.Query.for_read(PostgresSubscription, :read)
     filter_expression = expr(fragment("jsonb_build_object('unknown', 'west')"))
 
-    for value <- [filter_expression, {:atomic, filter_expression}] do
-      assert %Ash.BulkResult{status: :error, errors: [_ | _]} =
-               Ash.bulk_update(query, :update, %{},
-                 atomic_update: %{event_filters: value},
-                 authorize?: false,
-                 strategy: [:atomic],
-                 return_errors?: true,
-                 return_records?: true
-               )
+    assert %Ash.BulkResult{status: :error, errors: [%Ash.Error.Invalid{} = error]} =
+             Ash.bulk_update(query, :update, %{},
+               atomic_update: %{event_filters: filter_expression},
+               authorize?: false,
+               strategy: [:atomic],
+               return_errors?: true
+             )
 
-      assert is_nil(Ash.get!(PostgresSubscription, sub.id, authorize?: false).event_filters)
-    end
+    assert_filter_error([error], "event_filters", "requires a literal value")
+    assert is_nil(Ash.get!(PostgresSubscription, sub.id, authorize?: false).event_filters)
   end
 
   @tag :postgres

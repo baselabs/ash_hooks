@@ -39,7 +39,9 @@ reports duplicate names during verification.
 Pass a literal filter map to an atomic update. Update changesets and stream
 bulk updates also validate filter values marked as pre-cast. To compute filters
 from the current row, use a non-atomic Ash action that computes a map and
-validates it before writing.
+validates it before writing. When Ash casts an atomic expression for a filter
+or event type, it returns `Ash.Error.Changes.InvalidAttribute`. Pass literals
+directly to an atomic query bulk update so Ash runs type validation.
 
 ### Publication changes
 

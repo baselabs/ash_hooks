@@ -11,7 +11,7 @@ defmodule AshHooks.Type.EventType do
       allow_empty?: true
     ]
 
-  @expression_error {:not_atomic, "event type constraints require a literal value"}
+  @expression_error {:error, "event type requires a literal value"}
 
   @impl Ash.Type
   def apply_constraints(value, constraints) when is_binary(value) do

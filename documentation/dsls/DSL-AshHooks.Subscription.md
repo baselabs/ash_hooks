@@ -63,8 +63,9 @@ speeds type selection. Malformed filter containers never match.
 
 When `filter_attributes` is nonempty, the injected `event_filters` type checks
 literal writes. Host-declared map attributes are checked on ordinary writes
-and when an atomic action provides a literal filter. Atomic expressions
-are refused because their result cannot be checked before the write.
+and when an atomic action provides a literal filter. Checked writes refuse
+atomic expressions. Pass literal filters directly to an atomic query
+bulk update so Ash runs the type's validation.
 
 The package injects NO read action and NO read policies: read surfaces
 are the consumer's to open through their own domain policies; internal

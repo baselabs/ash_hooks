@@ -767,6 +767,18 @@ defmodule AshHooks.AttemptHistoryTest do
       assert {:error, :invalid_cursor} = AshHooks.Delivery.list(Delivery, after: cursor)
     end
 
+    test "an atomic event type expression is an invalid attribute" do
+      require Ash.Expr
+      row = pending_row!(endpoint!(), "msg_atomic_type")
+
+      changeset =
+        row
+        |> Ash.Changeset.new()
+        |> Ash.Changeset.atomic_update(:event_type, Ash.Expr.expr(event_type))
+
+      assert [%Ash.Error.Changes.InvalidAttribute{field: :event_type}] = changeset.errors
+    end
+
     test "history actions require keyset pagination" do
       assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Query.InvalidArgument{}]}} =
                AshHooks.Delivery.list(Delivery, action: :offset_history)

@@ -18,7 +18,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   domain's authorization default and accept Ash scope, context, and tracer options.
 - Spark reports duplicate names within each webhook declaration kind.
 - Subscription filter writes refuse computed expressions on update changesets
-  and stream bulk updates, including expressions marked as pre-cast.
+  and stream bulk updates, including expressions marked as pre-cast. The
+  filter and event types return attribute errors for atomic expressions.
 - Operational reads return Ash errors for invalid actions and authorization
   options. A nil action selects the primary read.
 - History page cursors now use Ash's keysets, including composite primary
