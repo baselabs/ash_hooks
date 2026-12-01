@@ -8,6 +8,28 @@ defmodule AshHooks.Phase do
   alias Ash.Error.Unknown.UnknownError
 
   @read_options [:action, :actor, :authorize?, :context, :scope, :tracer]
+  @read_options_schema Spark.Options.new!(
+                         action: [type: :atom],
+                         authorize?: [type: :boolean],
+                         context: [type: :map],
+                         scope: [type: {:or, [nil, {:protocol, Ash.Scope.ToOpts}]}],
+                         tracer: [type: {:wrap_list, {:behaviour, Ash.Tracer}}],
+                         limit: [type: :pos_integer, default: 50],
+                         after: [type: {:or, [nil, :string]}]
+                       )
+  @read_option_keys Keyword.keys(@read_options_schema.schema)
+
+  def validate_read_options(opts) do
+    if Keyword.keyword?(opts) do
+      with {:ok, validated} <-
+             Spark.Options.validate(Keyword.take(opts, @read_option_keys), @read_options_schema) do
+        {:ok, Keyword.merge(opts, validated)}
+      end
+    else
+      {:error,
+       Spark.Options.ValidationError.exception(message: "expected read options as a keyword list")}
+    end
+  end
 
   def read_tenant(resource, opts) do
     tenant = Keyword.get_lazy(opts, :tenant, fn -> scope_tenant(opts[:scope]) end)

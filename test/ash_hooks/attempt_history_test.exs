@@ -757,13 +757,15 @@ defmodule AshHooks.AttemptHistoryTest do
                AshHooks.OutboundAttempt.list(Attempt, to: DateTime.add(now, 60, :second))
     end
 
-    test "non-binary and 3.x cursors are invalid" do
+    test "non-binary cursors are option errors and 3.x cursors are invalid" do
       cursor =
         %{"time" => DateTime.to_iso8601(DateTime.utc_now()), "id" => Ash.UUID.generate()}
         |> Jason.encode!()
         |> Base.url_encode64(padding: false)
 
-      assert {:error, :invalid_cursor} = AshHooks.Delivery.list(Delivery, after: 42)
+      assert {:error, %Spark.Options.ValidationError{key: :after}} =
+               AshHooks.Delivery.list(Delivery, after: 42)
+
       assert {:error, :invalid_cursor} = AshHooks.Delivery.list(Delivery, after: cursor)
     end
 
@@ -883,9 +885,12 @@ defmodule AshHooks.AttemptHistoryTest do
       assert Ash.read!(Attempt, authorize?: false) == []
     end
 
-    test "an out-of-band limit or malformed cursor is a named error" do
-      assert {:error, :invalid_limit} = AshHooks.Delivery.list(Delivery, limit: 0)
-      assert {:error, :invalid_limit} = AshHooks.OutboundAttempt.list(Attempt, limit: 501)
+    test "invalid limit options and malformed cursors return errors" do
+      assert {:error, %Spark.Options.ValidationError{key: :limit}} =
+               AshHooks.Delivery.list(Delivery, limit: 0)
+
+      assert {:error, %Spark.Options.ValidationError{key: :limit}} =
+               AshHooks.OutboundAttempt.list(Attempt, limit: "3")
 
       assert {:error, :invalid_cursor} =
                AshHooks.Delivery.list(Delivery, after: "not-a-cursor")

@@ -181,7 +181,8 @@ defmodule AshHooks.Delivery do
     * `:action`: the Ash read action name. Omit it or pass `nil` for the primary read.
     * `:authorize?`: an override of the Ash domain's default.
 
-  Invalid read options and actions return Ash errors.
+  Invalid read options return `{:error, %Spark.Options.ValidationError{}}`.
+  Unknown actions or actions of the wrong kind return Ash errors.
 
   The resource needs `inserted_at` (add `timestamps()`). The primary key
   breaks ties between rows with the same timestamp.
@@ -195,7 +196,8 @@ defmodule AshHooks.Delivery do
   @spec list(module(), list_options()) ::
           {:ok, %{records: [struct()], next_cursor: binary() | nil}} | {:error, term()}
   def list(deliv_mod, opts \\ []) do
-    with {:ok, tenant} <- AshHooks.Phase.read_tenant(deliv_mod, opts),
+    with {:ok, opts} <- AshHooks.Phase.validate_read_options(opts),
+         {:ok, tenant} <- AshHooks.Phase.read_tenant(deliv_mod, opts),
          :ok <- require_list_columns(deliv_mod) do
       deliv_mod
       |> Ash.Query.new()

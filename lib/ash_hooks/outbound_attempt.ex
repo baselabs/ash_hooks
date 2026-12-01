@@ -112,7 +112,8 @@ defmodule AshHooks.OutboundAttempt do
     * `:action`: the Ash read action name. Omit it or pass `nil` for the primary read.
     * `:authorize?`: an override of the Ash domain's default.
 
-  Invalid read options and actions return Ash errors.
+  Invalid read options return `{:error, %Spark.Options.ValidationError{}}`.
+  Unknown actions or actions of the wrong kind return Ash errors.
 
   Returns `{:ok, %{records: [row], next_cursor: binary | nil}}`.
   The read action must enable keyset pagination. Ash applies the action's
@@ -123,7 +124,8 @@ defmodule AshHooks.OutboundAttempt do
   @spec list(module(), list_options()) ::
           {:ok, %{records: [struct()], next_cursor: binary() | nil}} | {:error, term()}
   def list(resource, opts \\ []) do
-    with {:ok, tenant} <- AshHooks.Phase.read_tenant(resource, opts) do
+    with {:ok, opts} <- AshHooks.Phase.validate_read_options(opts),
+         {:ok, tenant} <- AshHooks.Phase.read_tenant(resource, opts) do
       resource
       |> Ash.Query.new()
       |> attempt_filters(opts)

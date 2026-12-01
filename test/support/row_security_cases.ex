@@ -69,7 +69,7 @@ defmodule AshHooks.Test.RowSecurityCases do
   import ExUnit.Assertions
   require Ash.Tracer
   import ExUnit.Callbacks, only: [on_exit: 1, start_supervised!: 1]
-  alias Ash.Error.{Forbidden, Invalid, Unknown}
+  alias Ash.Error.{Forbidden, Invalid}
   alias Ash.Error.Invalid.{InvalidActionType, NoSuchAction}
   alias Ash.Resource.Info
 
@@ -1110,7 +1110,16 @@ defmodule AshHooks.Test.RowSecurityCases do
     assert {:error, %Invalid{errors: [%InvalidActionType{}]}} =
              read.(opts ++ [action: :destroy])
 
-    assert {:error, %Unknown{}} = read.(opts ++ [authorize?: "true"])
+    for {key, invalid} <- [
+          action: "read",
+          authorize?: "true",
+          context: [],
+          scope: 1,
+          tracer: "trace"
+        ] do
+      assert {:error, %Spark.Options.ValidationError{key: ^key}} =
+               read.(Keyword.put(opts, key, invalid))
+    end
   end
 
   def policy_history_sweep(ctx) do

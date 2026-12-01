@@ -11,15 +11,11 @@ defmodule AshHooks.Keyset do
   alias Ash.Resource.Info
   alias AshHooks.Phase
 
-  @default_limit 50
-  @max_limit 500
-
   def read_page(query, opts, time_field, tenant) do
-    with {:ok, limit} <- fetch_limit(opts),
-         {:ok, page} <- page_opts(limit, opts[:after]),
-         {:ok, action} <- Ash.Helpers.get_action(query.resource, opts, :read, query.action),
+    with {:ok, action} <- Ash.Helpers.get_action(query.resource, opts, :read, query.action),
          {:ok, action} <- keyset_action(action) do
       keys = Info.primary_key(query.resource) -- [time_field]
+      page = page_opts(opts[:limit], opts[:after])
 
       query
       |> Ash.Query.sort([{time_field, :desc} | Enum.map(keys, &{&1, :desc})])
@@ -31,17 +27,8 @@ defmodule AshHooks.Keyset do
     end
   end
 
-  defp fetch_limit(opts) do
-    case opts[:limit] do
-      nil -> {:ok, @default_limit}
-      n when is_integer(n) and n in 1..@max_limit -> {:ok, n}
-      _invalid -> {:error, :invalid_limit}
-    end
-  end
-
-  defp page_opts(limit, nil), do: {:ok, [limit: limit]}
-  defp page_opts(limit, cursor) when is_binary(cursor), do: {:ok, [limit: limit, after: cursor]}
-  defp page_opts(_limit, _cursor), do: {:error, :invalid_cursor}
+  defp page_opts(limit, nil), do: [limit: limit]
+  defp page_opts(limit, cursor), do: [limit: limit, after: cursor]
 
   # A read action can support both pagination modes. Select keysets even
   # on the first page, where Ash has no cursor to choose the mode from.

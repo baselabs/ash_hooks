@@ -66,8 +66,9 @@ defmodule AshHooks.EndpointHealth do
 
   `:actor`, `:scope`, `:context`, and `:tracer` supply Ash read context.
   `:action` names an Ash read action. Omit it or pass `nil` for the primary read.
-  `:authorize?` overrides the Ash domain's default. Invalid read options and
-  actions return Ash errors.
+  `:authorize?` overrides the Ash domain's default. Invalid read options return
+  `{:error, %Spark.Options.ValidationError{}}`. Unknown actions or actions of
+  the wrong kind return Ash errors.
 
   Statistics use only the rows the action and its policies admit. A policy
   refusal returns the Ash forbidden error.
@@ -79,7 +80,8 @@ defmodule AshHooks.EndpointHealth do
   """
   @spec stats(module(), stats_options()) :: {:ok, stats()} | {:error, term()}
   def stats(attempts_mod, opts \\ []) do
-    with {:ok, endpoint_id} <- require_endpoint_id(opts[:endpoint_id]),
+    with {:ok, opts} <- Phase.validate_read_options(opts),
+         {:ok, endpoint_id} <- require_endpoint_id(opts[:endpoint_id]),
          :ok <- validate_bounds(opts),
          {:ok, tenant} <- Phase.read_tenant(attempts_mod, opts),
          {:ok, rows} <- window_attempts(attempts_mod, endpoint_id, opts, tenant, opts) do

@@ -18,9 +18,11 @@ History lists and endpoint health statistics use your Ash domain's authorization
 default. Pass an actor or scope for user reads. For trusted system reads, pass
 `authorize?: false` on domains that permit the override.
 
-Match Ash read errors in place of `{:error, :invalid_action}` and
-`{:error, :invalid_authorize?}`. Omit `:action` or pass `action: nil`
-to select the primary read.
+Match `{:error, %Spark.Options.ValidationError{}}` for invalid read option
+types or non-positive page limits. An undecodable binary cursor still returns
+`{:error, :invalid_cursor}`. Ash returns its action errors for an unknown
+action name or a name of the wrong action kind. Omit `:action` or pass
+`action: nil` to select the primary read.
 
 Discard any stored 3.x cursors and restart from the first page. Treat
 `:next_cursor` as opaque. Remove calls to the former `AshHooks.Keyset` cursor

@@ -20,8 +20,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Subscription filter writes refuse computed expressions on update changesets
   and stream bulk updates, including expressions marked as pre-cast. The
   filter and event types return attribute errors for atomic expressions.
-- Operational reads return Ash errors for invalid actions and authorization
-  options. A nil action selects the primary read.
+- Operational reads return Spark errors for invalid read options and Ash errors
+  for action resolution. A nil action selects the primary read.
 - History page cursors now use Ash's keysets, including composite primary
   keys. History actions must enable keyset pagination and their page size
   caps apply.

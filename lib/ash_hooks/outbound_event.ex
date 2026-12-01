@@ -83,8 +83,9 @@ defmodule AshHooks.OutboundEvent do
 
   `:actor`, `:scope`, `:context`, and `:tracer` supply Ash read context.
   `:action` names an Ash read action. Omit it or pass `nil` for the primary read.
-  `:authorize?` overrides the Ash domain's default. Invalid read options and
-  actions return Ash errors.
+  `:authorize?` overrides the Ash domain's default. Invalid read options return
+  `{:error, %Spark.Options.ValidationError{}}`. Unknown actions or actions of
+  the wrong kind return Ash errors.
 
   Returns `{:ok, %{records:, next_cursor:}}`.
   The read action must enable keyset pagination. Ash applies the action's
@@ -95,7 +96,8 @@ defmodule AshHooks.OutboundEvent do
   @spec list(module(), list_options()) ::
           {:ok, %{records: [struct()], next_cursor: binary() | nil}} | {:error, term()}
   def list(resource, opts \\ []) do
-    with {:ok, tenant} <- AshHooks.Phase.read_tenant(resource, opts),
+    with {:ok, opts} <- AshHooks.Phase.validate_read_options(opts),
+         {:ok, tenant} <- AshHooks.Phase.read_tenant(resource, opts),
          :ok <- require_timestamps(resource) do
       resource
       |> Ash.Query.new()
