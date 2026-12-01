@@ -1103,6 +1103,7 @@ defmodule AshHooks.Test.RowSecurityCases do
 
     assert {:error, %Forbidden{}} =
              Ingress.counts(ctx.inbound, opts ++ [action: :blocked_history])
+
     assert {:error, %Forbidden{}} = Ingress.counts(ctx.inbound, system_opts)
 
     assert {:ok, %{received: 5}} =
@@ -1120,7 +1121,8 @@ defmodule AshHooks.Test.RowSecurityCases do
              Ingress.counts(ctx.inbound, now: opts[:now], scope: scope, tracer: [], action: nil)
 
     aggregate_span = Ash.Domain.Info.span_name(ctx.domain, ctx.inbound, :aggregate)
-    assert_received {:span, %{pid: ^parent, context: ^context, type: :action, name: ^aggregate_span}}
+    assert_received {:span,
+                     %{pid: ^parent, context: ^context, type: :action, name: ^aggregate_span}}
 
     assert {:ok, %{records: [_, _]}} = Delivery.list(ctx.delivery, scope: scope, tracer: [])
     assert_received {:span, %{pid: ^parent, context: ^context, type: :action}}

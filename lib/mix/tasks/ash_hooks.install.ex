@@ -239,7 +239,7 @@ else
 
           {:igniter, "~> 0.6", only: [:dev, :test], runtime: false}
 
-      Then rerun the installer. See the AshHooks Get started guide for manual setup.
+      Then rerun the installer. Manual steps are in the AshHooks Get started guide.
       """)
     end
   end
