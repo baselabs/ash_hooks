@@ -82,6 +82,7 @@ end
 
 defmodule AshHooks.OutboxSafetyTest do
   use ExUnit.Case, async: false
+  alias Ash.Resource.Change
   alias AshHooks.Changes.Publish
   alias AshHooks.OutboxAcceptance, as: Cases
   alias AshHooks.OutboxFixtures.Postgres.Emitter, as: PostgresEmitter
@@ -163,7 +164,7 @@ defmodule AshHooks.OutboxSafetyTest do
     action = Enum.find(Transformer.get_entities(state, [:actions]), &(&1.name == :create))
     [%{change: {Publish, opts}} = change] = action.changes
     invalid_opts = Keyword.put(opts, :build, :invalid)
-    assert {:error, message} = Ash.Resource.Change.init(Publish, invalid_opts)
+    assert {:error, message} = Change.init(Publish, invalid_opts)
     assert message =~ "build"
 
     invalid_action = %{action | changes: [%{change | change: {Publish, invalid_opts}}]}
