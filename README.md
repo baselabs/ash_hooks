@@ -46,7 +46,7 @@ AshHooks.Ingress.ingest(MyApp.WebhookLedger, :orders, raw_body, %{
 
 ## Documentation
 
-[Tutorials](documentation/tutorials/get-started.md) · [Topics](documentation/topics/delivery/delivery-lifecycle.md) · [How-to](documentation/how-to/index.md) · [Reference](documentation/dsls/DSL-AshHooks.md)
+Tutorials ([Get started](documentation/tutorials/get-started.md) · [Livebook](documentation/livebooks/get-started.livemd)) · [Topics](documentation/topics/delivery/delivery-lifecycle.md) · [How-to](documentation/how-to/index.md) · [Reference](documentation/dsls/DSL-AshHooks.md)
 
 See [Compatibility](documentation/topics/support/compatibility.md) for supported runtimes and dependencies.
 
