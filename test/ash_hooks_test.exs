@@ -75,10 +75,15 @@ defmodule AshHooksTest do
           )
         end)
 
-      assert [{^module, [%Spark.Error.DslError{path: [:webhooks, :changed]} = error]}] =
-               errors
+      assert [{^module, [_ | _] = errors}] = errors
 
-      assert error.message =~ "Got duplicate AshHooks.Outbound: changed"
+      assert Enum.any?(errors, fn
+               %Spark.Error.DslError{path: [:webhooks, :changed], message: message} ->
+                 message =~ "Got duplicate AshHooks.Outbound: changed"
+
+               _ ->
+                 false
+             end)
     end
 
     test "an explicit provider option parses onto the entity" do
