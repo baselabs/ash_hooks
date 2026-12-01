@@ -12,14 +12,16 @@ any weakness in those boundaries.
 
 ## Supported versions
 
-Security fixes are released for the newest minor release in the current major line.
+Security fixes ship as patches for the latest released minor. See the
+[support policy](https://github.com/baselabs/ash_hooks/blob/main/docs/adr/0010-semver-and-support-policy.md).
 
 | Release line | Supported |
 | --- | --- |
-| >= 3.18.0 and < 3.19.0 | Yes |
-| < 3.18.0 | No |
+| 4.0.x | Supported on release |
+| 3.18.x | Supported until 4.0.0 is released |
+| Earlier than 3.18.0 | Unsupported |
 
-Upgrade to a supported release before requesting a backport. Safety corrections may
+Use the newest patch on the supported line. Safety corrections may
 tighten behavior in a patch release when the previous behavior accepted unsafe input or
 misclassified an incomplete operation.
 

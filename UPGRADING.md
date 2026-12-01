@@ -6,7 +6,16 @@ SPDX-License-Identifier: MIT
 
 # Upgrading
 
-## Unreleased
+## Contents
+
+- [3.x to 4.0.0](#upgrade-4-0)
+- [3.x minor upgrades](#upgrade-3-18)
+- [2.x to 3.0.0](#upgrade-3-0)
+- [2.x minor upgrades](#upgrade-2-3)
+- [1.x to 2.0.1](#upgrade-2-0-1)
+- [1.x minor upgrades](#upgrade-1-3)
+- [Required Ash string configuration](#ash-string-configuration)
+- [0.2.x to 1.0.0](#upgrade-1-0)
 
 <a id="upgrade-4-0"></a>
 
@@ -182,7 +191,7 @@ write repository. Migrate its remote enrollment fields and the all-tenant
 through a host Ash action and enroll its location with
 `AshHooks.InboundSource.enroll_remote_keys/4`. Existing local sources need no
 database migration. See the
-[remote sender recipe](documentation/tutorials/verify-any-sender.md#verify-with-a-remote-jwks).
+[remote sender recipe](documentation/how-to/verify-remote-keys.md#verify-with-a-remote-jwks).
 
 ### Signed timestamp replay protection
 
@@ -199,7 +208,7 @@ confirm its previous cleanup retained every receipt whose request is still valid
 under the new policy. Purged receipts cannot be recovered by the package.
 Apply the same check before widening the accepted age or future skew. If the
 sender freshly signs retries, include its entire retry horizon in retention.
-See [the provider recipe](documentation/tutorials/verify-any-sender.md#enforce-a-signed-send-time).
+See [the provider recipe](documentation/how-to/protect-against-replay.md#enforce-a-signed-send-time).
 
 <a id="upgrade-3-9"></a>
 
@@ -215,7 +224,7 @@ index, including the tenant and every scope slot. Add `inserted_at` and
 
 Apply the migration before deploying `inbound_delivery retain_replay_identities
 :on`. Update host Ash policies and database privileges as described in the
-[sender tutorial](documentation/tutorials/verify-any-sender.md#retain-replay-identities).
+[sender tutorial](documentation/how-to/protect-against-replay.md#retain-replay-identities).
 Deploy the prune protection to every running copy before enabling protected
 admission. This includes any independent cleanup job.
 
@@ -263,7 +272,7 @@ in the processes that enqueue them.
 Select the database in the calling process before publishing, sending returned
 notifications, or running a sweep. Keep binding names valid while jobs
 reference them. This change requires no schema migration. See the
-[physical database guide](documentation/tutorials/tenancy-adoption-checklist.md#physical-database-bindings).
+[physical database guide](documentation/how-to/bind-databases.md#physical-database-bindings).
 
 ### Event-log replay
 
@@ -718,7 +727,7 @@ Existing job arguments and delivery rows need no conversion.
 
 ## 3.1.0 → 3.2.0
 
-For a first implementation, read [key custody and lifecycle](documentation/tutorials/key-custody.md)
+For a first implementation, read [key custody and lifecycle](documentation/how-to/key-custody.md)
 and run the [Livebook](documentation/livebooks/get-started.livemd). This section
 covers the schema and operational changes for existing applications.
 
@@ -1173,7 +1182,7 @@ Nothing else changes for this reason: no schema change and no API change.
 `AshHooks.Plug` is new and optional. An existing controller that calls
 `AshHooks.Ingress.ingest/4` keeps working unchanged. To move to the plug, forward
 the webhook route to it and delete the controller; the
-[README](README.md#mounting-the-plug) shows both the fixed-source and the
+[HTTP guide](documentation/how-to/receive-http.md#mounting-the-plug) shows both the fixed-source and the
 resolver form. If that controller passes `ctx.signature` itself for a hand-written
 provider, set the plug's `signature_header:` to the header it read. Code that
 read `conn.private[:ash_hooks_raw_body]` should call
@@ -1222,6 +1231,8 @@ same status filter. Then decide how to handle each row.
 passed a function for `:transport` compiled before but sent every delivery
 through the HTTP adapter; move the function into a module and pass
 `{module, function}`.
+
+<a id="upgrade-3-0"></a>
 
 ## Versions >= 2.0.1 and < 3.0.0 → 3.0.0
 
@@ -1284,10 +1295,10 @@ Pass the exact raw body and ordered request headers to ingress. For a scheme
 that signs the URL or method, also pass the original HTTP method and public
 request URI, preserving percent encodings, query order, scheme, host, and port.
 Behind a proxy, use the application's configured public base URL as described in
-the [verification guide](documentation/tutorials/verify-any-sender.md).
+the [verification guide](documentation/how-to/verify-any-sender.md).
 
 The blocks below are executed by the known-answer recipe tests. The
-[generic verification guide](documentation/tutorials/verify-any-sender.md) covers
+[generic verification guide](documentation/how-to/verify-any-sender.md) covers
 scheme options and host integration. The historical 2.3.0
 [event-type mapping source](https://github.com/baselabs/ash_hooks/blob/v2.3.0/lib/ash_hooks/provider/comply_cube.ex)
 and [batch-provider source](https://github.com/baselabs/ash_hooks/blob/v2.3.0/lib/ash_hooks/provider/hub_spot_v3.ex)
@@ -1886,6 +1897,8 @@ identity fails ingestion rather than falling back to the body digest.
 - `AshHooks.Provider.Signature` is now public: `hmac/4`, `rsa/4`, `ecdsa/4`,
   `ed25519/4`, `jws/3`, `compare/2`, `header/2`, and `check_timestamp/3`.
 
+<a id="upgrade-2-3"></a>
+
 ## 2.2.1 → 2.3.0
 
 **Nothing is required for existing adopters.** No migration, dependency, or
@@ -2025,6 +2038,8 @@ No schema or DSL changes. Two observable deltas:
   check is the only remaining SSRF layer). Configs that compiled in 2.0.4
   while silently truncating the retry ladder, walling off slow sends, or
   disabling adapter pinning now raise `ArgumentError`.
+
+<a id="upgrade-2-0-1"></a>
 
 ## Versions >= 1.0.0 and < 2.0.0 → 2.0.1
 
@@ -2176,6 +2191,8 @@ surface; repeated provider retries cannot repair a terminal row.
   Its body cap ends reading immediately; interim 1xx responses precede the final
   response. Special-purpose IP ranges are rejected and IPv6 Host values are bracketed.
 
+<a id="upgrade-1-3"></a>
+
 ## 1.2.1 → 1.3.0
 
 **Nothing breaks and nothing is required.** This release is additive:
@@ -2208,7 +2225,7 @@ to your domain" section shows each.
 
 Declare the same attribute multitenancy contract on every resource used by an
 operation, including optional attempt-history and event-log resources. If you do, read the adoption
-checklist (`documentation/tutorials/tenancy-adoption-checklist.md`);
+checklist (`documentation/how-to/tenancy-adoption-checklist.md`);
 the ordered transition for populated tables is **backfill the tenant
 attribute → regenerate identity indexes → enable multitenant
 dispatch**. A NULL-tenant legacy row forms a shadow partition: new
@@ -2281,6 +2298,8 @@ invalid UTF-8 previously made the failure-recording write itself fail, so
 the delivery stayed re-drivable with no record. It now records `[binary]`
 as the error class.
 
+<a id="ash-string-configuration"></a>
+
 ## Required `default_string_length_count` configuration
 
 Every Ash version supported by ash_hooks requires this configuration
@@ -2332,6 +2351,8 @@ passed it with a wrong shape could start behaving differently (correctly); see t
 option in `AshHooks.Http.Bounded.request/5` and `AshHooks.Http.Httpc.request/5`, passed through
 `AshHooks.Worker`'s `:http_opts` contract. Private CA bundles can be compile-time
 literals or `{m, f, a}` values resolved per perform.
+
+<a id="upgrade-1-0"></a>
 
 ## 0.2.0 through 0.2.2 → 1.0.0
 

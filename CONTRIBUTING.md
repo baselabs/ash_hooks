@@ -68,9 +68,9 @@ Coverage is 100% of the surface declared in `mix.exs`; whole-module exclusions a
 outside that denominator. Do not add an exclusion to hide reachable runtime behavior.
 Add a meaningful test for reachable behavior or remove an unreachable branch.
 
-Run `mix check` from the repository root before pushing. It uses the pinned toolchain
-and needs `pipx` for the REUSE license check, which runs
-reuse 6.3.0 exactly as `.check.exs` pins it.
+GitHub-hosted runners build and test the project. `mix check` defines the
+project checks in `.check.exs`, including formatting, compilation, Credo,
+ExDoc, and packaging. The REUSE check uses `pipx` and pins reuse 6.3.0.
 
 Push your work branch outside `main` and `kci/**` for quick checks on GitHub-hosted runners.
 Read the result once after it finishes, without polling, and fix failures in a new commit.
@@ -159,6 +159,13 @@ checks, and requires them in `qualified`.
 Local optional-service runs remain focused unless their flags are enabled.
 
 ## Code and documentation
+
+- Follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+- Use a tutorial for a first working integration, a how-to guide for a task,
+  and a topic for behavior or guarantees. Define DSL reference text in the
+  extension module and regenerate it with the existing Spark task.
+- Keep each example's disposition marker with its code. Use the existing
+  documentation examples runner for executable examples.
 
 - Keep consumer-owned boundaries explicit: applications own migrations, Ash policies,
   secret storage, business effects, queue scheduling, and retention scheduling.

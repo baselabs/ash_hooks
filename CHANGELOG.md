@@ -42,6 +42,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Subscription event-name matching uses Ash's array intersection on PostgreSQL,
   ETS, and Simple. SQLite uses Ash's array membership predicate.
 
+### Documentation
+
+- Organize the 4.0 documentation by tutorial, integration task, topic, and reference.
+
 ## [3.18.0] - 2026-12-01
 
 ### Added
