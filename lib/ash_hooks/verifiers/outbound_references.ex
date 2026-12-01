@@ -8,6 +8,7 @@ defmodule AshHooks.Verifiers.OutboundReferences do
   use Spark.Dsl.Verifier
 
   alias Ash.Resource.Info, as: ResourceInfo
+  alias AshHooks.Changes.Publish
   alias Spark.Dsl.{Extension, Verifier}
   alias Spark.Error.DslError
 
@@ -26,8 +27,16 @@ defmodule AshHooks.Verifiers.OutboundReferences do
     layer = Verifier.get_persisted(state, :data_layer)
 
     for action <- Verifier.get_entities(state, [:actions]),
-        %{change: {AshHooks.Changes.Publish, opts}} <- Map.get(action, :changes, []) do
-      outbox = Keyword.fetch!(opts, :outbox)
+        %{change: {Publish, opts}} <- Map.get(action, :changes, []) do
+      outbox =
+        case Publish.validate_options(opts) do
+          {:ok, opts} ->
+            opts[:outbox]
+
+          {:error, error} ->
+            raise DslError, module: owner, path: [:actions, action.name], message: Exception.message(error)
+        end
+
       Code.ensure_compiled!(outbox)
       outbox_layer = Ash.DataLayer.data_layer(outbox)
 

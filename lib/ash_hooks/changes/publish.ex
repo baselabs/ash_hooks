@@ -11,7 +11,8 @@ defmodule AshHooks.Changes.Publish do
   builder receives `(record, changeset.context)` and returns `{:ok, event}`
   or an error. It runs in `after_action`, inside the action transaction,
   after the result record is available. A refusal rolls back that action.
-  Tenant and context come from its changeset. Normal, bulk, and atomic
+  Known outbox refusals are returned as `AshHooks.Errors.Invalid.Publication`
+  inside an Ash invalid error. Tenant and context come from the changeset. Normal, bulk, and atomic
   writes all use this same hook and `AshHooks.publish/4` operation.
 
   Use the `AshHooks` extension on the publishing resource for compile-time
@@ -30,6 +31,40 @@ defmodule AshHooks.Changes.Publish do
 
   use Ash.Resource.Change
 
+  alias AshHooks.Errors.Invalid.Publication
+
+  @options Spark.Options.new!(
+             outbox: [type: :module, required: true],
+             declaration: [type: {:tuple, [:module, :atom]}, required: true],
+             build: [type: {:tuple, [:module, :atom]}, required: true],
+             route: [type: :atom, default: :default]
+           )
+
+  @refusals [
+    :invalid_enqueue_key,
+    :invalid_enqueuer,
+    :invalid_event,
+    :invalid_publication_metadata,
+    :nontransactional_outbox,
+    :publication_conflict,
+    :publication_repository_mismatch,
+    :tenancy_mismatch,
+    :tenant_required,
+    :unknown_declaration,
+    :unresolved_route
+  ]
+
+  @doc false
+  def validate_options(opts), do: Spark.Options.validate(opts, @options)
+
+  @impl true
+  def init(opts) do
+    case validate_options(opts) do
+      {:ok, opts} -> {:ok, opts}
+      {:error, error} -> {:error, Exception.message(error)}
+    end
+  end
+
   @impl true
   def change(changeset, opts, _context) do
     Ash.Changeset.after_action(changeset, fn changeset, result ->
@@ -46,9 +81,15 @@ defmodule AshHooks.Changes.Publish do
                tenant: changeset.tenant,
                context: changeset.context,
                caller_resource: changeset.resource,
-               route: Keyword.get(opts, :route, :default)
+               route: opts[:route]
              ) do
         {:ok, result, notifications}
+      else
+        {:error, reason} when reason in @refusals ->
+          {:error, Publication.exception(reason: reason)}
+
+        {:error, _reason} = error ->
+          error
       end
     end)
   end

@@ -1877,8 +1877,12 @@ for {module, namespace} <- [
       assert record.value == "created"
       assert [%{payload: "created"}] = Cases.rows(f, :outbox)
       # Stable IDs intentionally conflict on an update, rolling the action back.
-      assert {:error, _} =
+      assert {:error, %Ash.Error.Invalid{errors: errors}} =
                Ash.update(record, %{value: "updated"}, authorize?: false, tenant: "tenant-a")
+
+      assert Enum.any?(errors, fn error ->
+               match?(%AshHooks.Errors.Invalid.Publication{reason: :publication_conflict}, error)
+             end)
 
       assert Enum.find(Cases.rows(f, :emitter), &(&1.id == record.id)).value ==
                "created"

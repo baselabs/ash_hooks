@@ -23,6 +23,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - History page cursors now use Ash's keysets, including composite primary
   keys. History actions must enable keyset pagination and their page size
   caps apply.
+- The Publish change validates its options with Spark and returns an Ash
+  invalid error for known outbox refusals.
 
 ## [3.18.0] - 2026-12-01
 

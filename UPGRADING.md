@@ -40,6 +40,14 @@ helpers and use the history list functions to obtain cursors. Add
 `pagination keyset?: true` to any custom read action used for a history list.
 Set its `max_page_size` if you need pages larger than Ash's default of 250.
 
+### Publication changes
+
+Use the declared `:outbox`, `:declaration`, `:build`, and optional `:route`
+options for `AshHooks.Changes.Publish`. Match
+`AshHooks.Errors.Invalid.Publication` within the Ash invalid error and read its
+`:reason` field for known outbox refusals. Direct publish calls still return
+their documented refusal atoms.
+
 <a id="upgrade-3-18"></a>
 
 ## 3.17.0 → 3.18.0
