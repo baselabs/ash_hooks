@@ -34,7 +34,7 @@ defmodule AshHooks.OutboundDelivery.Transformers.AddDeliveryFields do
   end
 
   def attributes_spec(state) do
-    payload = Extension.get_opt(state, [:outbound_delivery], :payload_attribute, :payload)
+    payload = AshHooks.OutboundDelivery.Info.outbound_delivery_payload_attribute!(state)
 
     resend =
       if Extension.get_opt(state, [:outbound_delivery], :resend_tracking, :off) == :on,
@@ -67,7 +67,7 @@ defmodule AshHooks.OutboundDelivery.Transformers.AddDeliveryFields do
     resource = Transformer.get_persisted(dsl_state, :resource)
 
     payload_attribute =
-      Extension.get_opt(dsl_state, [:outbound_delivery], :payload_attribute, :payload)
+      AshHooks.OutboundDelivery.Info.outbound_delivery_payload_attribute!(dsl_state)
 
     reserved =
       (Enum.map(base_attributes_spec(payload_attribute), &elem(&1, 0)) -- [payload_attribute]) ++

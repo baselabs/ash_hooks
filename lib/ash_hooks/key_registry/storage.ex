@@ -10,7 +10,10 @@ defmodule AshHooks.KeyRegistry.Storage do
   alias Spark.Dsl.Extension
 
   def section(owner) do
-    if Extension.get_opt(owner, [:inbound_source], :ledger), do: :inbound_source, else: :endpoint
+    case AshHooks.InboundSource.Info.inbound_source_ledger(owner) do
+      {:ok, _ledger} -> :inbound_source
+      :error -> :endpoint
+    end
   end
 
   def option(owner, name, default \\ nil),

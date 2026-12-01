@@ -1003,7 +1003,7 @@ defmodule AshHooks.Ingress do
 
   defp receipt_scope(resource, scope) do
     if retain_replay_identities?(resource) do
-      slots = Extension.get_opt(resource, [:inbound_delivery], :scope_identity, [])
+      slots = AshHooks.InboundDelivery.Info.inbound_delivery_scope_identity!(resource)
       Map.take(scope, Enum.flat_map(slots, &[&1, Atom.to_string(&1)]))
     else
       scope
@@ -3119,7 +3119,7 @@ defmodule AshHooks.Ingress do
   # are rejected rather than silently shaping the ingest input.
   defp cast_scope(resource, supplied, mode \\ :complete) do
     scope = Map.new(supplied || %{})
-    declared = Extension.get_opt(resource, [:inbound_delivery], :scope_identity, [])
+    declared = AshHooks.InboundDelivery.Info.inbound_delivery_scope_identity!(resource)
     known = Enum.flat_map(declared, &[&1, Atom.to_string(&1)])
 
     if Enum.any?(Map.keys(scope), &(&1 not in known)) do

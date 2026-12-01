@@ -152,7 +152,7 @@ defmodule AshHooks.Subscription do
   """
   @spec validate_filters(module(), term()) :: :ok | {:error, Exception.t()}
   def validate_filters(resource, filters) do
-    keys = Extension.get_opt(resource, [:subscription], :filter_attributes, [])
+    keys = AshHooks.Subscription.Info.subscription_filter_attributes!(resource)
 
     case EventFilters.cast_input(filters, keys: keys) do
       {:ok, _filters} ->

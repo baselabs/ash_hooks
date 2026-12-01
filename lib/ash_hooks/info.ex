@@ -7,14 +7,20 @@ defmodule AshHooks.Info do
   Reads compiled webhook declarations and delivery configuration.
   """
 
-  alias AshHooks.{ConfirmationPolicy, RemoteKeyProfile}
+  alias AshHooks.{ConfirmationPolicy, Inbound, Outbound, RemoteKeyProfile}
+  alias AshHooks.OutboundDelivery.Info, as: DeliveryInfo
   alias Spark.Dsl.Extension
+
+  defmodule Declarations do
+    @moduledoc false
+    use Spark.InfoGenerator, extension: AshHooks, sections: [:webhooks]
+  end
 
   @doc "All webhook entities (inbound + outbound) declared on `resource`."
   @spec webhooks(Ash.Resource.t()) :: [AshHooks.Inbound.t() | AshHooks.Outbound.t()]
-  def webhooks(resource),
-    do:
-      Enum.reject(Extension.get_entities(resource, [:webhooks]), &is_struct(&1, RemoteKeyProfile))
+  def webhooks(resource) do
+    Enum.filter(Declarations.webhooks(resource), &(is_struct(&1, Inbound) or is_struct(&1, Outbound)))
+  end
 
   @doc "The inbound declaration for `provider`, if any."
   @spec inbound(Ash.Resource.t(), atom()) :: AshHooks.Inbound.t() | nil
@@ -26,7 +32,7 @@ defmodule AshHooks.Info do
   @spec remote_key_profile(Ash.Resource.t(), atom()) :: RemoteKeyProfile.t() | nil
   def remote_key_profile(resource, name) do
     resource
-    |> Extension.get_entities([:webhooks])
+    |> Declarations.webhooks()
     |> Enum.find(&(is_struct(&1, RemoteKeyProfile) and &1.name == name))
   end
 
@@ -34,7 +40,7 @@ defmodule AshHooks.Info do
   @spec confirmation_policy(Ash.Resource.t(), atom()) :: ConfirmationPolicy.t() | nil
   def confirmation_policy(resource, name) do
     resource
-    |> Extension.get_entities([:webhooks])
+    |> Declarations.webhooks()
     |> Enum.find(&(is_struct(&1, ConfirmationPolicy) and &1.name == name))
   end
 
@@ -50,7 +56,7 @@ defmodule AshHooks.Info do
   """
   @spec payload_attribute(module()) :: atom()
   def payload_attribute(resource),
-    do: Extension.get_opt(resource, [:outbound_delivery], :payload_attribute, :payload)
+    do: DeliveryInfo.outbound_delivery_payload_attribute!(resource)
 
   @doc """
   Returns whether the compiled ingest or dispatch action accepts a

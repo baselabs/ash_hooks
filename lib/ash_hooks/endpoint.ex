@@ -6,6 +6,7 @@ defmodule AshHooks.Endpoint do
   alias Ash.Resource.Info, as: ResourceInfo
   alias AshHooks.Endpoint.Url
   alias AshHooks.Keys
+  alias AshHooks.Endpoint.Info
   alias Spark.Dsl.Extension
 
   @moduledoc """
@@ -147,7 +148,7 @@ defmodule AshHooks.Endpoint do
   @doc false
   @spec destination_schemes(module() | map()) :: [:http | :https]
   def destination_schemes(resource_or_state) do
-    Extension.get_opt(resource_or_state, [:endpoint], :destination_schemes, @destination_schemes)
+    Info.endpoint_destination_schemes!(resource_or_state)
   end
 
   @doc """
@@ -168,12 +169,12 @@ defmodule AshHooks.Endpoint do
   def enabled?(endpoint) do
     resource = endpoint.__struct__
 
-    case Extension.get_opt(resource, [:endpoint], :status_attribute, nil) do
-      nil ->
+    case Info.endpoint_status_attribute(resource) do
+      :error ->
         Map.get(endpoint, :status) == :enabled
 
-      attribute ->
-        values = Extension.get_opt(resource, [:endpoint], :enabled_values, [:enabled])
+      {:ok, attribute} ->
+        values = Info.endpoint_enabled_values!(resource)
         definition = ResourceInfo.attribute(resource, attribute)
 
         Enum.any?(values, fn enabled ->
@@ -391,12 +392,6 @@ defmodule AshHooks.Endpoint do
           {:ok, non_neg_integer()} | {:error, term()}
   def expire_previous_secrets(resource, opts \\ []) do
     AshHooks.KeyLifecycle.expire_previous_secrets(resource, opts)
-  end
-
-  # the warning share defaults to the disable share when unset
-  defp warning_share(resource) do
-    Extension.get_opt(resource, [:endpoint, :auto_disable], :warning_share, nil) ||
-      Extension.get_opt(resource, [:endpoint, :auto_disable], :failure_share, 0.95)
   end
 
   @auto_disable %Spark.Dsl.Section{
@@ -647,26 +642,12 @@ defmodule AshHooks.Endpoint do
   """
   @spec auto_disable_policy(module()) :: map() | nil
   def auto_disable_policy(resource) do
-    alias Spark.Dsl.Extension
+    if match?({:ok, _}, Extension.fetch_opt(resource, [:endpoint, :auto_disable], :failure_share)) do
+      policy = Info.endpoint_auto_disable_options(resource)
 
-    if Extension.get_opt(resource, [:endpoint, :auto_disable], :failure_share, :__missing__) !=
-         :__missing__ do
-      %{
-        failure_window_seconds:
-          Extension.get_opt(resource, [:endpoint, :auto_disable], :failure_window_seconds, 3_600),
-        failure_share:
-          Extension.get_opt(resource, [:endpoint, :auto_disable], :failure_share, 0.95),
-        min_attempts: Extension.get_opt(resource, [:endpoint, :auto_disable], :min_attempts, 10),
-        warning_interval_seconds:
-          Extension.get_opt(resource, [:endpoint, :auto_disable], :warning_interval_seconds, 60),
-        warning_share: warning_share(resource),
-        warning_min_attempts:
-          Extension.get_opt(resource, [:endpoint, :auto_disable], :warning_min_attempts, nil) ||
-            max(
-              div(Extension.get_opt(resource, [:endpoint, :auto_disable], :min_attempts, 10), 2),
-              1
-            )
-      }
+      policy
+      |> Map.put_new(:warning_share, policy.failure_share)
+      |> Map.put_new(:warning_min_attempts, max(div(policy.min_attempts, 2), 1))
     end
   end
 

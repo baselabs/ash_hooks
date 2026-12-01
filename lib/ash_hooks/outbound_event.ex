@@ -403,7 +403,7 @@ defmodule AshHooks.OutboundEvent do
 
   defp replay_event(%resource{} = logged) do
     context =
-      case {Extension.get_opt(resource, [:outbound_event], :replay_context, :off),
+      case {AshHooks.OutboundEvent.Info.outbound_event_replay_context!(resource),
             Map.get(logged, :replay_context)} do
         {:on, %{complete: complete} = context} when is_boolean(complete) -> context
         _ -> nil

@@ -60,6 +60,11 @@ the read query.
 Typed subscription event arrays use Ash's array intersection for matching the
 event name or wildcard. Custom storage retains row-level matching.
 
+### Webhook introspection
+
+Use `AshHooks.Info.confirmation_policy/2` for a named confirmation policy.
+`AshHooks.Info.webhooks/1` returns inbound and outbound declarations only.
+
 <a id="upgrade-3-18"></a>
 
 ## 3.17.0 → 3.18.0

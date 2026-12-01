@@ -2030,7 +2030,7 @@ defmodule AshHooks.Delivery do
       })
 
     input =
-      if Extension.get_opt(attempts_mod, [:outbound_attempt], :record_signing_provenance, :off) ==
+      if AshHooks.OutboundAttempt.Info.outbound_attempt_record_signing_provenance!(attempts_mod) ==
            :on,
          do: Map.put(input, :signing_key_refs, history[:signing_key_refs]),
          else: input

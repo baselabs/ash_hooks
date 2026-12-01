@@ -928,6 +928,8 @@ if Code.ensure_loaded?(Plug.Test) do
       assert %AshHooks.ConfirmationPolicy{} =
                Info.confirmation_policy(ctx.ledger, :keyword_policy)
 
+      refute Enum.any?(Info.webhooks(ctx.ledger), &is_struct(&1, AshHooks.ConfirmationPolicy))
+
       ctx.db.repo.query!("DROP TABLE #{ctx.db.table}_subscriptions")
 
       bytes = fixture("01-SubscriptionConfirmation.body")
