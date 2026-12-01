@@ -36,9 +36,10 @@ reports duplicate names during verification.
 
 ### Subscription filters
 
-Pass a literal filter map to an atomic update. To compute filters from the
-current row, use a non-atomic Ash action that computes a map and validates it
-before writing.
+Pass a literal filter map to an atomic update. Update changesets and stream
+bulk updates also validate filter values marked as pre-cast. To compute filters
+from the current row, use a non-atomic Ash action that computes a map and
+validates it before writing.
 
 ### Publication changes
 

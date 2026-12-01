@@ -673,6 +673,40 @@ defmodule AshHooks.SubscriptionFilterTest do
     end
   end
 
+  @tag :postgres
+  test "a streamed bulk update refuses a pre-cast filter expression" do
+    sub = Ash.create!(PostgresSubscription, %{endpoint_id: endpoint!().id}, authorize?: false)
+    filter_expression = expr(fragment("jsonb_build_object('unknown', 'west')"))
+
+    assert %Ash.BulkResult{status: :error, errors: [error]} =
+             Ash.bulk_update([sub], :update, %{},
+               atomic_update: %{event_filters: {:atomic, filter_expression}},
+               authorize?: false,
+               strategy: [:stream],
+               return_errors?: true
+             )
+
+    assert_filter_error([error], "event_filters", "requires a literal value")
+    assert is_nil(Ash.get!(PostgresSubscription, sub.id, authorize?: false).event_filters)
+  end
+
+  @tag :postgres
+  test "a non-atomic update refuses a pre-cast filter expression" do
+    sub = Ash.create!(PostgresSubscription, %{endpoint_id: endpoint!().id}, authorize?: false)
+    filter_expression = expr(fragment("jsonb_build_object('unknown', 'west')"))
+
+    changeset =
+      sub
+      |> Ash.Changeset.for_update(:replace_filters, %{filters: %{region: "west"}})
+      |> Ash.Changeset.atomic_update(:event_filters, {:atomic, filter_expression})
+
+    assert {:error, %Ash.Error.Invalid{errors: errors}} =
+             Ash.update(changeset, authorize?: false, atomic_upgrade?: false)
+
+    assert_filter_error(errors, "event_filters", "requires a literal value")
+    assert is_nil(Ash.get!(PostgresSubscription, sub.id, authorize?: false).event_filters)
+  end
+
   defp string_keys(nil), do: nil
   defp string_keys(filters), do: Map.new(filters, fn {key, value} -> {to_string(key), value} end)
 

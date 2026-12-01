@@ -6,13 +6,18 @@ defmodule AshHooks.Subscription.Changes.CheckHostFilters do
   @moduledoc false
   use Ash.Resource.Change
 
+  alias Ash.Error.Changes.InvalidAttribute
   alias AshHooks.Subscription
+
+  @expression_message "event_filters requires a literal value"
 
   @impl true
   def change(changeset, _opts, _context) do
     Ash.Changeset.before_action(changeset, fn changeset ->
-      case check_attribute(changeset) do
-        :ok -> changeset
+      with :ok <- check_attribute(changeset),
+           :ok <- check_atomic(changeset, &invalid_expression/0) do
+        changeset
+      else
         {:error, error} -> Ash.Changeset.add_error(changeset, error)
       end
     end)
@@ -21,7 +26,7 @@ defmodule AshHooks.Subscription.Changes.CheckHostFilters do
   @impl true
   def atomic(changeset, _opts, _context) do
     with :ok <- check_attribute(changeset),
-         :ok <- check_atomic(changeset) do
+         :ok <- check_atomic(changeset, fn -> {:not_atomic, @expression_message} end) do
       {:ok, changeset}
     end
   end
@@ -36,11 +41,15 @@ defmodule AshHooks.Subscription.Changes.CheckHostFilters do
     end
   end
 
-  defp check_atomic(changeset) do
+  defp invalid_expression do
+    {:error, InvalidAttribute.exception(field: :event_filters, message: @expression_message)}
+  end
+
+  defp check_atomic(changeset, on_expression) do
     case Keyword.fetch(changeset.atomics, :event_filters) do
       {:ok, filters} ->
         if Ash.Expr.expr?(filters) do
-          {:not_atomic, "event_filters constraints require a literal value"}
+          on_expression.()
         else
           Subscription.validate_filters(changeset.resource, filters)
         end

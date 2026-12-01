@@ -32,8 +32,7 @@ defmodule AshHooks.Subscription.Transformers.AddSubscriptionFields do
   end
 
   defp check_host_filters(state) do
-    if filter_attributes(state) != [] and
-         Enum.any?(Transformer.get_entities(state, [:attributes]), &(&1.name == :event_filters)) do
+    if filter_attributes(state) != [] do
       Builder.add_change(state, CheckHostFilters, on: [:create, :update])
     else
       {:ok, state}
