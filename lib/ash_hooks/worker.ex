@@ -263,7 +263,9 @@ defmodule AshHooks.Worker do
                           type: {:custom, AshHooks.Delivery, :validate_status_list, []}
                         ],
                         delivery_headers: [
-                          type: {:or, [nil, @callback_type, :map, {:list, {:tuple, [:string, :string]}}]}
+                          type:
+                            {:or,
+                             [nil, @callback_type, :map, {:list, {:tuple, [:string, :string]}}]}
                         ],
                         certificate_pin: [
                           type: {:or, [nil, @callback_type, :boolean, {:tuple, [:atom, :string]}]}

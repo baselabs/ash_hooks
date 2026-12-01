@@ -477,10 +477,11 @@ defmodule AshHooks.Delivery do
   @spec run(map(), keyword()) ::
           :ok | {:snooze, pos_integer()} | {:cancel, term()} | {:error, term()}
   def run(args, config) when is_map(args) do
-    with {:ok, _} <- Spark.Options.validate(
-           Keyword.take(config, [:retryable_statuses]),
-           @retry_options
-         ),
+    with {:ok, _} <-
+           Spark.Options.validate(
+             Keyword.take(config, [:retryable_statuses]),
+             @retry_options
+           ),
          :ok <- AshHooks.Phase.outside_transaction(config[:deliveries]) do
       run_configured(args, config)
     end

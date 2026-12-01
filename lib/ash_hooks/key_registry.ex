@@ -187,6 +187,7 @@ defmodule AshHooks.KeyRegistry do
     with {:ok, cutoff} <- Spark.Options.validate(cutoff_opts, @cutoff_options),
          {:ok, tenant} <- Tenancy.resolve([registry], opts[:tenant]) do
       before = cutoff[:before]
+
       query =
         registry
         |> Storage.query()

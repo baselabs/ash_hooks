@@ -281,7 +281,8 @@ defmodule AshHooks.Signing do
   defp standard_headers(msg_id, unix_ts, payload, opts) do
     if Enum.all?(@standard_keys, &is_nil(opts[&1])) do
       raise ValidationError,
-        message: "headers/4 needs at least one of :whsec, :previous_whsec, :whsk or :previous_whsk"
+        message:
+          "headers/4 needs at least one of :whsec, :previous_whsec, :whsk or :previous_whsk"
     end
 
     signatures =

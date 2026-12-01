@@ -1160,6 +1160,7 @@ if Code.ensure_loaded?(Plug.Conn) do
       end
 
       resolver = {__MODULE__, :resolve, []}
+
       assert AshHooks.Plug.init(resource: Ledger, source: nil, resolve: resolver)[:resolve] ==
                resolver
 

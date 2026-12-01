@@ -647,7 +647,9 @@ defmodule AshHooks.AttemptHistoryTest do
       pending_row!(endpoint, "msg_cap_2")
 
       opts = [action: :small_history, limit: 501]
-      assert {:ok, %{records: [first], next_cursor: cursor}} = AshHooks.Delivery.list(Delivery, opts)
+
+      assert {:ok, %{records: [first], next_cursor: cursor}} =
+               AshHooks.Delivery.list(Delivery, opts)
 
       assert {:ok, %{records: [second]}} =
                AshHooks.Delivery.list(Delivery, opts ++ [after: cursor])

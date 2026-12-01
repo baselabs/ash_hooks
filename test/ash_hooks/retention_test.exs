@@ -198,6 +198,7 @@ defmodule AshHooks.RetentionTest do
           &AshHooks.OutboundEvent.prune/2
         ] do
       assert {:error, %Spark.Options.ValidationError{key: :older_than}} = operation.(nil, [])
+
       assert {:error, %Spark.Options.ValidationError{key: :older_than}} =
                operation.(nil, older_than: "yesterday")
     end

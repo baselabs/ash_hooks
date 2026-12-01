@@ -1366,8 +1366,7 @@ if Code.ensure_loaded?(Oban) do
       test "function literals for resolver options are refused at compilation" do
         for {option, value, message} <- [
               {:transport, "fn endpoint, tenant -> nil end", ~r/transport/},
-              {:transport, "&AshHooks.WorkerTest.Secrets.webhook_secret/2",
-               ~r/transport/},
+              {:transport, "&AshHooks.WorkerTest.Secrets.webhook_secret/2", ~r/transport/},
               {:transport, "AshHooks.WorkerTest.Secrets", ~r/transport/},
               {:delivery_headers, "fn delivery, endpoint, tenant -> [] end",
                ~r/:delivery_headers must be/},
