@@ -24,6 +24,12 @@ Give each inbound declaration, outbound declaration, remote key profile, and
 confirmation policy a unique name within its kind on the resource. Spark
 reports duplicate names during verification.
 
+### Subscription filters
+
+Pass a literal filter map to an atomic update. To compute filters from the
+current row, use a non-atomic Ash action that computes a map and validates it
+before writing.
+
 <a id="upgrade-3-18"></a>
 
 ## 3.17.0 → 3.18.0

@@ -63,8 +63,7 @@ defmodule AshHooks.Subscription do
   When `filter_attributes` is nonempty, the injected `event_filters` type checks
   literal writes. Host-declared map attributes are checked on ordinary writes
   and when an atomic action provides a literal filter. Atomic expressions
-  bypass the check. Use `validate_filters/2` to check stored or imported values
-  before writing them.
+  are refused because their result cannot be checked before the write.
 
   The package injects NO read action and NO read policies: read surfaces
   are the consumer's to open through their own domain policies; internal

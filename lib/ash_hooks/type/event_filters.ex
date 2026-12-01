@@ -36,14 +36,16 @@ defmodule AshHooks.Type.EventFilters do
   def apply_constraints(_filters, _constraints),
     do: {:error, "event_filters must be nil or a plain map"}
 
+  @expression_error {:not_atomic, "event_filters constraints require a literal value"}
+
   @impl Ash.Type
   def cast_atomic(value, constraints) do
-    if Ash.Expr.expr?(value), do: {:atomic, value}, else: cast_input(value, constraints)
+    if Ash.Expr.expr?(value), do: @expression_error, else: cast_input(value, constraints)
   end
 
   @impl Ash.Type
   def apply_atomic_constraints(value, constraints) do
-    if Ash.Expr.expr?(value), do: {:ok, value}, else: apply_constraints(value, constraints)
+    if Ash.Expr.expr?(value), do: @expression_error, else: apply_constraints(value, constraints)
   end
 
   defp filter_error(key, value, declared) do

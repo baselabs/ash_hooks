@@ -37,11 +37,16 @@ defmodule AshHooks.Subscription.Changes.CheckHostFilters do
   end
 
   defp check_atomic(changeset) do
-    with {:ok, filters} <- Keyword.fetch(changeset.atomics, :event_filters),
-         false <- Ash.Expr.expr?(filters) do
-      Subscription.validate_filters(changeset.resource, filters)
-    else
-      _ -> :ok
+    case Keyword.fetch(changeset.atomics, :event_filters) do
+      {:ok, filters} ->
+        if Ash.Expr.expr?(filters) do
+          {:not_atomic, "event_filters constraints require a literal value"}
+        else
+          Subscription.validate_filters(changeset.resource, filters)
+        end
+
+      :error ->
+        :ok
     end
   end
 end

@@ -607,7 +607,7 @@ defmodule AshHooks.SubscriptionFilterTest do
              %{"region" => "west"}
   end
 
-  test "the host atomic change checks literal atomics and leaves expressions alone" do
+  test "the host atomic change checks literals and refuses expressions" do
     base = Ash.Changeset.new(EtsSubscription)
     context = %Ash.Resource.Change.Context{}
 
@@ -617,7 +617,7 @@ defmodule AshHooks.SubscriptionFilterTest do
     assert_filter_error([error], ~s("region"), "nonempty list")
 
     expression = Ash.Changeset.atomic_update(base, :event_filters, {:atomic, expr(event_filters)})
-    assert {:ok, ^expression} = CheckHostFilters.atomic(expression, [], context)
+    assert {:not_atomic, _reason} = CheckHostFilters.atomic(expression, [], context)
   end
 
   test "the host filter change is declared safe for temporal actions" do
@@ -654,16 +654,13 @@ defmodule AshHooks.SubscriptionFilterTest do
   end
 
   @tag :postgres
-  test "atomic filter expressions retain Ash's unchecked write path" do
+  test "atomic filter expressions are refused before writing" do
     sub = Ash.create!(PostgresSubscription, %{endpoint_id: endpoint!().id}, authorize?: false)
     query = Ash.Query.for_read(PostgresSubscription, :read)
     filter_expression = expr(fragment("jsonb_build_object('unknown', 'west')"))
 
     for value <- [filter_expression, {:atomic, filter_expression}] do
-      assert %Ash.BulkResult{
-               status: :success,
-               records: [%{event_filters: %{"unknown" => "west"}}]
-             } =
+      assert %Ash.BulkResult{status: :error, errors: [_ | _]} =
                Ash.bulk_update(query, :update, %{},
                  atomic_update: %{event_filters: value},
                  authorize?: false,
@@ -672,8 +669,7 @@ defmodule AshHooks.SubscriptionFilterTest do
                  return_records?: true
                )
 
-      assert Ash.get!(PostgresSubscription, sub.id, authorize?: false).event_filters ==
-               %{"unknown" => "west"}
+      assert is_nil(Ash.get!(PostgresSubscription, sub.id, authorize?: false).event_filters)
     end
   end
 
