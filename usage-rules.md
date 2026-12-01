@@ -107,10 +107,11 @@ AshHooks.Ingress.ingest(MyApp.WebhookLedger, :orders, Jason.encode!(conn.body_pa
 - Write literal subscription filter maps and event types. Compute values in
   a non-atomic action when they depend on the current row. Avoid the
   `{:atomic, value}` form of a bulk query update, which bypasses Ash type checks.
-- Use the history list functions and `AshHooks.EndpointHealth.stats/2`
-  through the caller's Ash policy. Pass `:scope` or explicit `:actor`,
-  `:tenant`, `:context`, and `:tracer` as needed. Use `authorize?: false`
-  for trusted system reads only when the domain permits it.
+- Use the history list functions, `AshHooks.EndpointHealth.stats/2`,
+  `AshHooks.Ingress.counts/2`, `AshHooks.OutboundOutbox.list/2`, and
+  `AshHooks.KeyRegistry.pending/2` through the caller's Ash policy. Pass
+  `:scope` or explicit `:actor`, `:tenant`, `:context`, and `:tracer` as needed.
+  Use `authorize?: false` for trusted system reads only when the domain permits it.
 - Pass `:action` to select a custom Ash read. Enable keyset pagination on
   history actions. Choose an unpaginated action for health statistics.
 - Pass a positive `:limit` for history pages. Ash caps it at the action's

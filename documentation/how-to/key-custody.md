@@ -202,8 +202,10 @@ Unavailable destruction retries with exponential backoff capped at one hour.
 Other failures park only that reference in `:destroy_failed`. Alert on
 `[:ash_hooks, :key_registry, :destroy_failed]`, measurement `%{count: 1}`,
 metadata `registry`, `ref`, and fixed `reason`. Backend terms never enter
-telemetry or rows. Inspect `pending/2`, repair the cause, then `rearm/3` with
-registry, reference, and tenant.
+telemetry or rows. Inspect `AshHooks.KeyRegistry.pending/2` with the operator's
+Ash scope, repair the cause, then call `rearm/3` with the registry, reference,
+and tenant. See
+[scope history and health to a reader](observe-deliveries.md#scope-history-and-health-to-a-reader).
 
 Its generation fence rejects delayed results from before rearming. `prune/2`
 with `before: timestamp` removes only old destroyed audit rows, never pending

@@ -6,9 +6,9 @@ SPDX-License-Identifier: MIT
 
 # Inspect delivery history and endpoint health
 
-Inspect history with your Ash read policies, attach telemetry, and configure
-sustained-failure disablement. Start with the attempt resource and migration in
-the [outbound tutorial](../tutorials/get-started.md#create-an-outbound-delivery).
+Inspect delivery history and inbound counts under your Ash read policies.
+For outbound monitoring, start with the attempt resource and migration in the
+[outbound tutorial](../tutorials/get-started.md#create-an-outbound-delivery).
 
 ## Migrate and configure sustained-failure disablement
 
@@ -81,9 +81,9 @@ investigation.
 
 ## Scope history and health to a reader
 
-Enable `Ash.Policy.Authorizer` and declare a read policy on each history resource
-whose rows readers can access. For example, if the resource has a host-managed
-`owner_id`, this policy admits rows owned by the current reader.
+Enable `Ash.Policy.Authorizer` and declare a read policy on each resource whose
+rows readers can access. If the resource has a host-managed `owner_id`, this
+policy admits rows owned by the current reader.
 
 <!-- not-run: This fragment requires a host history resource with an owner_id attribute. -->
 ```elixir
@@ -94,10 +94,11 @@ policies do
 end
 ```
 
-Pass `actor: current_user` to `AshHooks.Ingress.list/2`,
+Pass `actor: current_user` to `AshHooks.Ingress.list/2`, `AshHooks.Ingress.counts/2`,
 `AshHooks.OutboundEvent.list/2`, `AshHooks.Delivery.list/2`,
-`AshHooks.OutboundAttempt.list/2`, or `AshHooks.EndpointHealth.stats/2`. On
-multitenant resources, also pass `tenant:`. The primary read action is the
+`AshHooks.OutboundAttempt.list/2`, `AshHooks.EndpointHealth.stats/2`,
+`AshHooks.OutboundOutbox.list/2`, or `AshHooks.KeyRegistry.pending/2`. On
+multitenant resources, also supply a tenant. The primary read action is the
 default. To select another read action, pass `action: :your_read_action`. Use
 actions that can run without required arguments.
 
@@ -117,6 +118,18 @@ its last returned row, even when it is the last nonempty page.
 
 Rows excluded by policies do not affect the cursor. Scheduled health sweeps
 use all attempts in the tenant's window through the system read.
+
+## Count inbound observations
+
+Pass your reader's Ash scope to `AshHooks.Ingress.counts/2`. Select an inbound
+declaration with `:source` and an inclusive window with `:from` and `:to`.
+The data layer counts only ledger rows admitted by the read action and its policies.
+See `AshHooks.Ingress.counts/2` for the returned counters and tracking options.
+
+<!-- not-run: This call needs a configured inbound ledger, an authorized reader scope, and a time window. -->
+```elixir
+{:ok, counts} = AshHooks.Ingress.counts(MyApp.InboundDelivery, scope: reader_scope, from: since)
+```
 
 ## Record and inspect attempts
 

@@ -28,9 +28,11 @@ dependency requirements.
 
 ### Operational reads
 
-History lists and endpoint health statistics use your Ash domain's authorization
-default. Pass an actor or scope for user reads. For trusted system reads, pass
-`authorize?: false` on domains that permit the override.
+History lists, endpoint health statistics, `AshHooks.Ingress.counts/2`,
+`AshHooks.OutboundOutbox.list/2`, and `AshHooks.KeyRegistry.pending/2` use your
+Ash domain's authorization default. Pass an actor or scope for user reads.
+For trusted system reads, pass `authorize?: false` on domains that permit
+the override.
 
 Match `{:error, %Spark.Options.ValidationError{}}` for invalid read option
 types or non-positive page limits. An undecodable binary cursor still returns
