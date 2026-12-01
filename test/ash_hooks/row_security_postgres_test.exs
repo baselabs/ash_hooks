@@ -117,7 +117,8 @@ defmodule AshHooks.RowSecurityPostgresTest do
       context.owner.query!("GRANT SELECT ON #{table} TO #{context.role}", [], log: false)
     end
 
-    assert {:ok, %{records: []}} = AshHooks.Delivery.list(context.delivery, tenant: tenant)
+    assert {:ok, %{records: []}} =
+             AshHooks.Delivery.list(context.delivery, tenant: tenant, authorize?: false)
   end
 
   if Code.ensure_loaded?(Oban) do

@@ -3,7 +3,13 @@ defmodule AshHooks.Type.EventType do
 
   use Ash.Type.NewType,
     subtype_of: :string,
-    constraints: [min_length: 1, max_length: 255, length_count: :bytes, trim?: false, allow_empty?: true]
+    constraints: [
+      min_length: 1,
+      max_length: 255,
+      length_count: :bytes,
+      trim?: false,
+      allow_empty?: true
+    ]
 
   @expression_error {:not_atomic, "event type constraints require a literal value"}
 
@@ -33,5 +39,7 @@ defmodule AshHooks.Type.EventType do
   end
 
   @doc false
-  def valid?(value), do: is_binary(value) and match?({:ok, ^value}, cast_input(value, []))
+  def valid?(value) do
+    is_binary(value) and match?({:ok, ^value}, Ash.Type.cast_input(__MODULE__, value))
+  end
 end

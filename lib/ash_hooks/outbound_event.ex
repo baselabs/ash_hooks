@@ -162,7 +162,9 @@ defmodule AshHooks.OutboundEvent do
   """
   @spec prune(module(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
   def prune(resource, opts) do
-    with {:ok, cutoff} <- Spark.Options.validate(Keyword.take(opts, [:older_than]), @cutoff_options),
+    cutoff_opts = Keyword.take(opts, [:older_than])
+
+    with {:ok, cutoff} <- Spark.Options.validate(cutoff_opts, @cutoff_options),
          older_than = DateTime.truncate(cutoff[:older_than], :microsecond),
          {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
          :ok <- require_timestamps(resource) do

@@ -34,7 +34,10 @@ defmodule AshHooks.Verifiers.OutboundReferences do
             opts[:outbox]
 
           {:error, error} ->
-            raise DslError, module: owner, path: [:actions, action.name], message: Exception.message(error)
+            raise DslError,
+              module: owner,
+              path: [:actions, action.name],
+              message: Exception.message(error)
         end
 
       Code.ensure_compiled!(outbox)

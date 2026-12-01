@@ -231,7 +231,7 @@ defmodule AshHooks.OutboundOptionsTest do
         :code.delete(AshHooks.OutboundOptionsTest.InvalidRetryWorker)
       end)
 
-      assert_raise ArgumentError, ~r/retryable_statuses/, fn ->
+      assert_raise Spark.Options.ValidationError, ~r/retryable_statuses/, fn ->
         Code.compile_string("""
         defmodule AshHooks.OutboundOptionsTest.InvalidRetryWorker do
           use AshHooks.Worker,
@@ -342,7 +342,8 @@ defmodule AshHooks.OutboundOptionsTest do
     {row, _} = row!(port, 200)
 
     for statuses <- [:all, ["409"], [99], [600], [1..999], [nil]] do
-      assert {:error, :invalid_retryable_statuses} = run(row, retryable_statuses: statuses)
+      assert {:error, %Spark.Options.ValidationError{key: :retryable_statuses}} =
+               run(row, retryable_statuses: statuses)
     end
 
     assert reload(row).attempts == 0

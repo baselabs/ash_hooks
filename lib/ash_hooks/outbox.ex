@@ -12,7 +12,8 @@ defmodule AshHooks.Outbox do
   alias AshHooks.OutboundOutbox.{Metadata, Notifier}
   alias Spark.Dsl.Extension
 
-  def option(resource, key), do: Map.get(AshHooks.OutboundOutbox.Info.outbox_options(resource), key)
+  def option(resource, key),
+    do: Map.get(AshHooks.OutboundOutbox.Info.outbox_options(resource), key)
 
   def publish(resource, declaration, event, opts) do
     tenant = opts[:tenant]

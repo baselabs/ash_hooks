@@ -451,7 +451,7 @@ if Code.ensure_loaded?(Oban) do
     end
 
     test "an INVALID snippet_redactor shape is rejected at compile time (fail-closed config)" do
-      assert_raise ArgumentError, ~r/snippet_redactor/, fn ->
+      assert_raise Spark.Options.ValidationError, ~r/snippet_redactor/, fn ->
         defmodule BadRedactorWorker do
           @moduledoc false
           use AshHooks.Worker,
@@ -646,7 +646,7 @@ if Code.ensure_loaded?(Oban) do
         job = runtime_job!("msg_runtime_not_positive")
         Application.put_env(:ash_hooks, :runtime_overrides, base_backoff_seconds: 0)
 
-        assert {:error, {:invalid_runtime_config, :not_positive_integer}} =
+        assert {:error, %Spark.Options.ValidationError{key: :base_backoff_seconds}} =
                  RuntimeWorker.perform(job)
       end
 
@@ -685,7 +685,7 @@ if Code.ensure_loaded?(Oban) do
         job = runtime_job!("msg_runtime_unknown_key")
         Application.put_env(:ash_hooks, :runtime_overrides, http: NotAModule)
 
-        assert {:error, {:invalid_runtime_config, {:unknown_key, :http}}} =
+        assert {:error, %Spark.Options.ValidationError{}} =
                  RuntimeWorker.perform(job)
       end
 
@@ -1092,7 +1092,7 @@ if Code.ensure_loaded?(Oban) do
             "secret_resolver: {AshHooks.WorkerTest.Secrets, :webhook_secret},\n        snippet_redactor: {\"not-a-module\", :call}"
           )
 
-        assert_raise ArgumentError, ~r/must be \{module, function\}/, fn ->
+        assert_raise Spark.Options.ValidationError, ~r/snippet_redactor/, fn ->
           Code.compile_string(source)
         end
       after
@@ -1193,7 +1193,7 @@ if Code.ensure_loaded?(Oban) do
             "secret_resolver: {AshHooks.WorkerTest.Secrets, :webhook_secret},\n        attempt_timeout: 0"
           )
 
-        assert_raise ArgumentError, ~r/:attempt_timeout must be a positive integer/, fn ->
+        assert_raise Spark.Options.ValidationError, ~r/attempt_timeout/, fn ->
           Code.compile_string(source)
         end
       after
@@ -1225,7 +1225,7 @@ if Code.ensure_loaded?(Oban) do
             "secret_resolver: {AshHooks.WorkerTest.Secrets, :webhook_secret},\n        runtime_config: \"nope\""
           )
 
-        assert_raise ArgumentError, ~r/:runtime_config must be \{module, function\}/, fn ->
+        assert_raise Spark.Options.ValidationError, ~r/runtime_config/, fn ->
           Code.compile_string(source)
         end
       after
@@ -1241,7 +1241,7 @@ if Code.ensure_loaded?(Oban) do
             "secret_resolver: {AshHooks.WorkerTest.Secrets, :webhook_secret},\n        runtime_config: {\"not-a-module\", :call}"
           )
 
-        assert_raise ArgumentError, ~r/:runtime_config must be \{module, function\}/, fn ->
+        assert_raise Spark.Options.ValidationError, ~r/runtime_config/, fn ->
           Code.compile_string(source)
         end
       after
@@ -1257,7 +1257,7 @@ if Code.ensure_loaded?(Oban) do
             "secret_resolver: {AshHooks.WorkerTest.Secrets, :webhook_secret},\n        destination_policy: {AshHooks.WorkerTest.Secrets, 123}"
           )
 
-        assert_raise ArgumentError, ~r/:destination_policy must be \{module, function\}/, fn ->
+        assert_raise Spark.Options.ValidationError, ~r/destination_policy/, fn ->
           Code.compile_string(source)
         end
       after
@@ -1273,7 +1273,7 @@ if Code.ensure_loaded?(Oban) do
             "secret_resolver: {AshHooks.WorkerTest.Secrets, :webhook_secret},\n        destination_policy: :not_a_policy"
           )
 
-        assert_raise ArgumentError, ~r/:destination_policy must be \{module, function\}/, fn ->
+        assert_raise Spark.Options.ValidationError, ~r/destination_policy/, fn ->
           Code.compile_string(source)
         end
       after
@@ -1289,7 +1289,7 @@ if Code.ensure_loaded?(Oban) do
             "secret_resolver: {AshHooks.WorkerTest.Secrets, :webhook_secret},\n        destination_policy: \"not-a-policy\""
           )
 
-        assert_raise ArgumentError, ~r/:destination_policy must be \{module, function\}/, fn ->
+        assert_raise Spark.Options.ValidationError, ~r/destination_policy/, fn ->
           Code.compile_string(source)
         end
       after
@@ -1330,7 +1330,7 @@ if Code.ensure_loaded?(Oban) do
             "secret_resolver: {AshHooks.WorkerTest.Secrets, :webhook_secret},\n        transport: {AshHooks.WorkerTest.Secrets, 123}"
           )
 
-        assert_raise ArgumentError, ~r/:transport must be/, fn ->
+        assert_raise Spark.Options.ValidationError, ~r/transport/, fn ->
           Code.compile_string(invalid)
         end
       after
@@ -1365,10 +1365,10 @@ if Code.ensure_loaded?(Oban) do
 
       test "function literals for resolver options are refused at compilation" do
         for {option, value, message} <- [
-              {:transport, "fn endpoint, tenant -> nil end", ~r/:transport must be/},
+              {:transport, "fn endpoint, tenant -> nil end", ~r/transport/},
               {:transport, "&AshHooks.WorkerTest.Secrets.webhook_secret/2",
-               ~r/:transport must be/},
-              {:transport, "AshHooks.WorkerTest.Secrets", ~r/:transport must be/},
+               ~r/transport/},
+              {:transport, "AshHooks.WorkerTest.Secrets", ~r/transport/},
               {:delivery_headers, "fn delivery, endpoint, tenant -> [] end",
                ~r/:delivery_headers must be/},
               {:certificate_pin, "&AshHooks.WorkerTest.Secrets.webhook_secret/2",
@@ -1381,7 +1381,10 @@ if Code.ensure_loaded?(Oban) do
               "secret_resolver: {AshHooks.WorkerTest.Secrets, :webhook_secret},\n        #{option}: #{value}"
             )
 
-          assert_raise ArgumentError, message, fn -> Code.compile_string(source) end
+          error_module =
+            if option == :transport, do: Spark.Options.ValidationError, else: ArgumentError
+
+          assert_raise error_module, message, fn -> Code.compile_string(source) end
         end
 
         literal =
@@ -1395,6 +1398,19 @@ if Code.ensure_loaded?(Oban) do
       after
         _ = :code.purge(RuntimeWorker)
         _ = :code.delete(RuntimeWorker)
+      end
+
+      test "a misspelled worker option fails compilation" do
+        source =
+          String.replace(
+            @worker_base,
+            "secret_resolver:",
+            "attemp_timeout: 25_000, secret_resolver:"
+          )
+
+        assert_raise Spark.Options.ValidationError, ~r/attemp_timeout/, fn ->
+          Code.compile_string(source)
+        end
       end
 
       test "defaults (no :oban, no :snippet_redactor, no :http) compile clean" do
@@ -1416,7 +1432,7 @@ if Code.ensure_loaded?(Oban) do
             "secret_resolver: {AshHooks.WorkerTest.Secrets, :webhook_secret}, delivery_max_attempts: #{inspect(value)}"
           )
 
-        assert_raise ArgumentError, ~r/delivery_max_attempts must be a positive integer/, fn ->
+        assert_raise Spark.Options.ValidationError, ~r/delivery_max_attempts/, fn ->
           Code.compile_string(source)
         end
       end
@@ -1437,7 +1453,7 @@ if Code.ensure_loaded?(Oban) do
             "secret_resolver: {AshHooks.WorkerTest.Secrets, :webhook_secret}, #{key}: 100_000.5"
           )
 
-        assert_raise ArgumentError, ~r/#{key} must be a positive integer/, fn ->
+        assert_raise Spark.Options.ValidationError, ~r/#{key}/, fn ->
           Code.compile_string(source)
         end
       after

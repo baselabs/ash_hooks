@@ -89,6 +89,7 @@ defmodule AshHooks.Delivery do
   alias AshHooks.Errors.Unknown.{KeyUnavailable, UnknownError}
   alias AshHooks.Http.{Headers, Request}
   alias AshHooks.KeyRegistry.Transitions
+  alias AshHooks.OutboundAttempt.Info, as: AttemptInfo
   alias AshHooks.{Keyset, OutboundBinding, PrimaryKey, RepoBinding, Signing, Tenancy}
   alias Spark.Dsl.Extension
 
@@ -288,7 +289,9 @@ defmodule AshHooks.Delivery do
   """
   @spec prune(module(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
   def prune(deliv_mod, opts) do
-    with {:ok, cutoff} <- Spark.Options.validate(Keyword.take(opts, [:older_than]), @cutoff_options),
+    cutoff_opts = Keyword.take(opts, [:older_than])
+
+    with {:ok, cutoff} <- Spark.Options.validate(cutoff_opts, @cutoff_options),
          older_than = DateTime.truncate(cutoff[:older_than], :microsecond),
          {:ok, tenant} <-
            Tenancy.resolve(Enum.reject([deliv_mod, opts[:attempts]], &is_nil/1), opts[:tenant]) do
@@ -407,6 +410,10 @@ defmodule AshHooks.Delivery do
     )
   end
 
+  @retry_options Spark.Options.new!(
+                   retryable_statuses: [type: {:custom, __MODULE__, :validate_status_list, []}]
+                 )
+
   @doc """
   Drives one delivery from the worker's JSON-safe args. Current jobs carry
   `delivery_pk`, `delivery_resource`, `endpoint_resource`, `endpoint_id`,
@@ -449,7 +456,7 @@ defmodule AshHooks.Delivery do
   Optional `:retryable_statuses` replaces the retry set with a list of HTTP
   status integers/ranges. `nil` preserves the default; `[]` retries no ordinary
   HTTP failures. 2xx success, redirect refusal, and 410 disablement remain fixed.
-  Invalid sets return `{:error, :invalid_retryable_statuses}` before any claim.
+  Invalid sets return `{:error, %Spark.Options.ValidationError{}}` before any claim.
 
   `:delivery_headers` is a map/list, `{module, function}`, or three-argument
   function `(delivery, endpoint, tenant) -> headers`. Package signature,
@@ -469,21 +476,25 @@ defmodule AshHooks.Delivery do
   @spec run(map(), keyword()) ::
           :ok | {:snooze, pos_integer()} | {:cancel, term()} | {:error, term()}
   def run(args, config) when is_map(args) do
-    with :ok <- AshHooks.Phase.outside_transaction(config[:deliveries]),
-         :ok <- validate_retryable_statuses(config[:retryable_statuses]),
-         do: run_configured(args, config)
+    with {:ok, _} <- Spark.Options.validate(
+           Keyword.take(config, [:retryable_statuses]),
+           @retry_options
+         ),
+         :ok <- AshHooks.Phase.outside_transaction(config[:deliveries]) do
+      run_configured(args, config)
+    end
   end
 
   @doc false
-  def validate_retryable_statuses(nil), do: :ok
+  def validate_status_list(nil), do: {:ok, nil}
 
-  def validate_retryable_statuses(statuses) when is_list(statuses) do
+  def validate_status_list(statuses) when is_list(statuses) do
     if Enum.all?(statuses, &valid_retry_status?/1),
-      do: :ok,
-      else: {:error, :invalid_retryable_statuses}
+      do: {:ok, statuses},
+      else: validate_status_list(:invalid)
   end
 
-  def validate_retryable_statuses(_), do: {:error, :invalid_retryable_statuses}
+  def validate_status_list(_), do: {:error, "expected a list of HTTP statuses or ranges"}
 
   defp valid_retry_status?(code) when is_integer(code), do: code in 100..599
 
@@ -2035,7 +2046,7 @@ defmodule AshHooks.Delivery do
       })
 
     input =
-      if AshHooks.OutboundAttempt.Info.outbound_attempt_record_signing_provenance!(attempts_mod) ==
+      if AttemptInfo.outbound_attempt_record_signing_provenance!(attempts_mod) ==
            :on,
          do: Map.put(input, :signing_key_refs, history[:signing_key_refs]),
          else: input
@@ -2279,7 +2290,7 @@ defmodule AshHooks.Delivery do
       end
     end
   rescue
-    ArgumentError -> {:error, :signing_failed}
+    _ in [ArgumentError, Spark.Options.ValidationError] -> {:error, :signing_failed}
   end
 
   defp legacy_signing_options(false, legacy, previous), do: legacy_secret(legacy, previous)
@@ -2316,7 +2327,7 @@ defmodule AshHooks.Delivery do
     do: resolve_slot(endpoint, :secret_ref, ref, config, tenant)
 
   defp native_headers(false, mode, id, timestamp, body, opts),
-    do: Signing.headers_for_mode(mode, id, timestamp, body, opts)
+    do: Signing.headers_for_mode(mode, id, timestamp, body, signing_options(mode, opts))
 
   defp native_headers(true, mode, id, timestamp, body, opts) do
     base = %{"webhook-id" => id, "webhook-timestamp" => Integer.to_string(timestamp)}
@@ -2326,17 +2337,30 @@ defmodule AshHooks.Delivery do
 
     with standard when is_map(standard) <-
            if(mode in [:standard, :dual] and standard?,
-             do: Signing.headers(id, timestamp, body, opts),
+             do: Signing.headers(id, timestamp, body, signing_options(:standard, opts)),
              else: base
            ),
          legacy when is_map(legacy) <-
            if(mode in [:legacy, :dual] and opts[:legacy_secret],
-             do: Signing.headers_for_mode(:legacy, id, timestamp, body, opts),
+             do:
+               Signing.headers_for_mode(
+                 :legacy,
+                 id,
+                 timestamp,
+                 body,
+                 signing_options(:legacy, opts)
+               ),
              else: %{}
            ) do
       Map.merge(standard, legacy)
     end
   end
+
+  @legacy_signing_keys [:legacy_secret, :legacy_previous_secret]
+
+  defp signing_options(:standard, opts), do: Keyword.drop(opts, @legacy_signing_keys)
+  defp signing_options(:legacy, opts), do: Keyword.take(opts, @legacy_signing_keys)
+  defp signing_options(:dual, opts), do: opts
 
   # an empty optional slot signs nothing; an empty current slot reaches the
   # resolver and fails as :no_secret, as before custody

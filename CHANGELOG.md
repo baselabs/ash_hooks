@@ -31,6 +31,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Raw DSL accessors and defaults come from Spark's schemas.
 - Retention and compaction require typed cutoff options. Both replay APIs
   validate the rate before querying, and egress requires a boolean capture flag.
+- Worker, provider, signing, Plug, and verification key cache configuration
+  use Spark validation. A nil Plug source does not select a declaration.
 
 ### Changed
 

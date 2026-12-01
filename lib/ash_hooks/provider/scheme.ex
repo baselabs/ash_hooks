@@ -102,82 +102,71 @@ defmodule AshHooks.Provider.Scheme do
     ecdsa_p384_sha384: {:ecdsa, :sha384, "ES384"},
     ed25519: {:ed25519, :none, "EdDSA"}
   }
-  @options [
-    :algorithm,
-    :signature,
-    :encoding,
-    :ecdsa_format,
-    :key_encoding,
-    :key_prefix,
-    :signed_input,
-    :timestamp,
-    :timestamp_unit,
-    :tolerance_seconds,
-    :signed_timestamp
-  ]
-  defstruct @options
+  @nonempty_string {:custom, __MODULE__, :validate_nonempty_string, []}
+  @header_options Spark.Options.new!(prefix: [type: :string, required: true])
+  @structured_header_options Spark.Options.new!(
+                               signature_key: [type: @nonempty_string, required: true],
+                               pair_separator: [type: @nonempty_string, default: ","],
+                               key_value_separator: [type: @nonempty_string, default: "="]
+                             )
+
+  @scheme_options Spark.Options.new!(
+                    algorithm: [type: {:in, Map.keys(@algorithms)}, required: true],
+                    signature: [
+                      type: {:custom, __MODULE__, :validate_signature_options, []},
+                      required: true
+                    ],
+                    encoding: [type: {:in, [:hex, :hex_upper, :hex_any, :base64, :base64url]}],
+                    ecdsa_format: [type: {:in, [:der, :raw]}],
+                    key_encoding: [type: {:in, [:raw, :hex, :base64, :base64url]}],
+                    key_prefix: [type: {:or, [nil, :string]}],
+                    signed_input: [type: {:custom, __MODULE__, :validate_signed_input, []}],
+                    timestamp: [type: {:custom, __MODULE__, :validate_timestamp_option, []}],
+                    timestamp_unit: [type: {:in, [:seconds, :milliseconds]}],
+                    tolerance_seconds: [type: :pos_integer],
+                    signed_timestamp: [
+                      type:
+                        {:or,
+                         [
+                           nil,
+                           {:tuple,
+                            [
+                              {:or,
+                               [
+                                 {:literal, :timestamp},
+                                 {:tuple, [{:literal, :body_field}, @nonempty_string]}
+                               ]},
+                              :pos_integer,
+                              :non_neg_integer,
+                              :non_neg_integer
+                            ]}
+                         ]}
+                    ]
+                  )
+
+  defstruct Keyword.keys(@scheme_options.schema)
   @type t :: %__MODULE__{}
 
-  @doc "Validates trusted options and returns a normalized scheme; invalid configuration raises `ArgumentError`."
+  @doc """
+  Validates trusted options and returns a normalized scheme.
+  Invalid configuration raises `Spark.Options.ValidationError`.
+  """
   @spec new!(term()) :: t()
-  def new!(opts) when is_list(opts) do
-    validate_suboptions(opts, @options, "scheme")
-
+  def new!(opts) do
+    opts = validate_suboptions(opts, @scheme_options, "scheme")
     algorithm = opts[:algorithm]
-
-    require_option(
-      Map.has_key?(@algorithms, algorithm),
-      "algorithm must be one of #{inspect(Map.keys(@algorithms))}"
-    )
-
     {type, _, _} = @algorithms[algorithm]
-    signature = normalize_signature(opts[:signature])
+    signature = opts[:signature]
     encoding = Keyword.get(opts, :encoding, if(type == :hmac, do: :hex, else: :base64))
-
-    require_option(
-      encoding in [:hex, :hex_upper, :hex_any, :base64, :base64url],
-      "encoding must be :hex, :hex_upper, :hex_any, :base64, or :base64url"
-    )
+    tolerance = Keyword.get(opts, :tolerance_seconds, 300)
 
     require_option(
       not Keyword.has_key?(opts, :ecdsa_format) or type == :ecdsa,
       "ecdsa_format is only valid for ECDSA algorithms"
     )
 
-    require_option(
-      Keyword.get(opts, :ecdsa_format, :der) in [:der, :raw],
-      "ecdsa_format must be :der or :raw"
-    )
-
-    require_option(
-      Keyword.get(opts, :key_encoding, :raw) in [:raw, :hex, :base64, :base64url],
-      "key_encoding must be :raw, :hex, :base64, or :base64url"
-    )
-
-    require_option(
-      is_nil(opts[:key_prefix]) or is_binary(opts[:key_prefix]),
-      "key_prefix must be a binary"
-    )
-
-    require_option(
-      Keyword.get(opts, :timestamp_unit, :seconds) in [:seconds, :milliseconds],
-      "timestamp_unit must be :seconds or :milliseconds"
-    )
-
-    tolerance = Keyword.get(opts, :tolerance_seconds, 300)
-
-    require_option(
-      is_integer(tolerance) and tolerance > 0,
-      "tolerance_seconds must be a positive integer"
-    )
-
     validate_timestamp(opts[:timestamp], signature)
     signed_input = Keyword.get(opts, :signed_input, :body)
-
-    require_option(
-      valid_input?(signed_input),
-      "signed_input must be :body, a nonempty list of valid parts, or a two-argument callback"
-    )
 
     require_option(
       not uses_timestamp?(signed_input) or match?({:header, _}, opts[:timestamp]) or
@@ -205,13 +194,12 @@ defmodule AshHooks.Provider.Scheme do
     |> validate_signed_timestamp!()
   end
 
-  def new!(_opts), do: raise(ArgumentError, "options must be a keyword list")
-
   @doc """
   Verifies exact request bytes using a validated scheme or trusted keyword options.
 
   Keyword options are validated first: an invalid configuration raises
-  `ArgumentError`, as `new!/1` does. Request data never raises; it returns an error.
+  `Spark.Options.ValidationError`, as `new!/1` does. Invalid request data
+  returns an error.
   A trusted `signed_timestamp?: true` context requests a timestamp projection
   from a configured scheme. The caller must enforce its freshness policy.
   """
@@ -351,85 +339,68 @@ defmodule AshHooks.Provider.Scheme do
 
   defp canonical_json(value), do: Jason.encode!(value)
 
-  defp normalize_signature({:header, name}) do
+  @doc false
+  def validate_signature_options({:header, name}) do
     require_option(nonempty?(name), "signature header name must be a nonempty binary")
-    {:header, name, []}
+    {:ok, {:header, name, []}}
   end
 
-  defp normalize_signature({:header, name, opts}) do
-    validate_suboptions(opts, [:prefix], "signature header")
+  def validate_signature_options({:header, name, opts}) do
     require_option(nonempty?(name), "signature header name must be a nonempty binary")
-    require_option(is_binary(opts[:prefix]), "signature prefix must be a binary")
-    {:header, name, opts}
+    {:ok, {:header, name, validate_suboptions(opts, @header_options, "signature header")}}
   end
 
-  defp normalize_signature({:structured_header, name, opts}) do
-    validate_suboptions(
-      opts,
-      [:signature_key, :pair_separator, :key_value_separator],
-      "structured_header"
-    )
-
+  def validate_signature_options({:structured_header, name, opts}) do
     require_option(nonempty?(name), "structured_header name must be a nonempty binary")
-
-    require_option(
-      nonempty?(opts[:signature_key]),
-      "structured_header requires a nonempty signature_key"
-    )
-
-    pair = Keyword.get(opts, :pair_separator, ",")
-    separator = Keyword.get(opts, :key_value_separator, "=")
-    require_option(nonempty?(pair), "pair_separator must be a nonempty binary")
-    require_option(nonempty?(separator), "key_value_separator must be a nonempty binary")
-
-    {:structured_header, name,
-     [signature_key: opts[:signature_key], pair_separator: pair, key_value_separator: separator]}
+    opts = validate_suboptions(opts, @structured_header_options, "structured_header")
+    {:ok, {:structured_header, name, opts}}
   end
 
-  defp normalize_signature(:jws_body), do: :jws_body
+  def validate_signature_options(:jws_body), do: {:ok, :jws_body}
 
-  defp normalize_signature({:sns_v2, format}) when format in [:line, :json],
-    do: {:sns_v2, format}
+  def validate_signature_options({:sns_v2, format} = signature) when format in [:line, :json],
+    do: {:ok, signature}
 
-  defp normalize_signature(_),
-    do:
-      raise(
-        ArgumentError,
-        "signature must be a header, structured_header, :jws_body, or {:sns_v2, :line | :json}"
-      )
+  def validate_signature_options(_) do
+    {:error, "expected a header, structured_header, :jws_body, or {:sns_v2, :line | :json}"}
+  end
 
-  defp validate_suboptions(opts, allowed, label) do
+  defp validate_suboptions(opts, schema, label) do
     require_option(Keyword.keyword?(opts), "#{label} options must be a keyword list")
     keys = Keyword.keys(opts)
-    unknown = Enum.uniq(keys) -- allowed
-    require_option(unknown == [], "unknown #{label} options: #{inspect(unknown)}")
-
-    require_option(
-      length(keys) == length(Enum.uniq(keys)),
-      "duplicate #{label} options"
-    )
+    require_option(length(keys) == length(Enum.uniq(keys)), "duplicate #{label} options")
+    Spark.Options.validate!(opts, schema)
   end
 
-  defp validate_timestamp(nil, _), do: :ok
+  @doc false
+  def validate_timestamp_option(nil), do: {:ok, nil}
 
-  defp validate_timestamp({:header, name}, _),
-    do: require_option(nonempty?(name), "timestamp header must be a nonempty binary")
+  def validate_timestamp_option({:header, name} = timestamp) do
+    if nonempty?(name),
+      do: {:ok, timestamp},
+      else: {:error, "timestamp header must be a nonempty binary"}
+  end
 
-  defp validate_timestamp({:signature_field, key}, signature) do
+  def validate_timestamp_option({:signature_field, key} = timestamp) do
+    if nonempty?(key),
+      do: {:ok, timestamp},
+      else: {:error, "timestamp signature_field key must be a nonempty binary"}
+  end
+
+  def validate_timestamp_option(callback) do
+    if callback?(callback),
+      do: {:ok, callback},
+      else: {:error, "expected a header, signature_field, or two-argument callback"}
+  end
+
+  defp validate_timestamp({:signature_field, _key}, signature) do
     require_option(
       match?({:structured_header, _, _}, signature),
       "timestamp signature_field requires a structured_header signature"
     )
-
-    require_option(nonempty?(key), "timestamp signature_field key must be a nonempty binary")
   end
 
-  defp validate_timestamp(callback, _),
-    do:
-      require_option(
-        callback?(callback),
-        "timestamp must be a header, signature_field, or two-argument callback"
-      )
+  defp validate_timestamp(_timestamp, _signature), do: :ok
 
   defp validate_signed_timestamp!(%{signed_timestamp: nil} = scheme), do: scheme
 
@@ -499,6 +470,18 @@ defmodule AshHooks.Provider.Scheme do
     )
   end
 
+  @doc false
+  def validate_signed_input(input) do
+    if valid_input?(input),
+      do: {:ok, input},
+      else: {:error, "expected :body, nonempty valid parts, or a two-argument callback"}
+  end
+
+  @doc false
+  def validate_nonempty_string(value) do
+    if nonempty?(value), do: {:ok, value}, else: {:error, "expected a nonempty string"}
+  end
+
   defp valid_input?(:body), do: true
 
   defp valid_input?(parts) when is_list(parts),
@@ -522,7 +505,7 @@ defmodule AshHooks.Provider.Scheme do
   defp callback?(fun), do: is_function(fun, 2)
   defp nonempty?(value), do: is_binary(value) and value != ""
   defp require_option(true, _), do: :ok
-  defp require_option(false, message), do: raise(ArgumentError, message)
+  defp require_option(false, message), do: raise(Spark.Options.ValidationError, message: message)
 
   defp decode_keys(keys, scheme) do
     with {:ok, keys} <- Key.list(keys) do

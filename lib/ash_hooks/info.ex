@@ -19,7 +19,9 @@ defmodule AshHooks.Info do
   @doc "All webhook entities (inbound + outbound) declared on `resource`."
   @spec webhooks(Ash.Resource.t()) :: [AshHooks.Inbound.t() | AshHooks.Outbound.t()]
   def webhooks(resource) do
-    Enum.filter(Declarations.webhooks(resource), &(is_struct(&1, Inbound) or is_struct(&1, Outbound)))
+    resource
+    |> Declarations.webhooks()
+    |> Enum.filter(&(is_struct(&1, Inbound) or is_struct(&1, Outbound)))
   end
 
   @doc "The inbound declaration for `provider`, if any."

@@ -352,6 +352,8 @@ defmodule AshHooks.Provider do
                       webhook_secret_scope: 0,
                       timestamp_header: 0
 
+  @provider_options Spark.Options.new!(verify: [type: :any])
+
   @doc """
   Defines a provider. With `verify: opts`, generates overridable verification,
   timestamp, signature-source, event-parsing, and handling callbacks from an
@@ -373,6 +375,12 @@ defmodule AshHooks.Provider do
   unchanged (`webhook_signing_secret/3` resolves both).
   """
   defmacro __using__(opts) do
+    unless Keyword.keyword?(opts) do
+      raise Spark.Options.ValidationError, message: "expected provider options as a keyword list"
+    end
+
+    opts = Spark.Options.validate!(opts, @provider_options)
+
     configured =
       case Keyword.fetch(opts, :verify) do
         :error -> nil

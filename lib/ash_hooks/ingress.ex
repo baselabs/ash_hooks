@@ -1229,7 +1229,9 @@ defmodule AshHooks.Ingress do
   def prune(resource, opts) do
     batch_size = Keyword.get(opts, :batch_size, @prune_default_batch_size)
 
-    with {:ok, cutoff} <- Spark.Options.validate(Keyword.take(opts, [:older_than]), @cutoff_options),
+    cutoff_opts = Keyword.take(opts, [:older_than])
+
+    with {:ok, cutoff} <- Spark.Options.validate(cutoff_opts, @cutoff_options),
          older_than = normalize_cutoff(cutoff[:older_than]),
          {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
          :ok <- require_timestamps!(resource),
@@ -1303,7 +1305,9 @@ defmodule AshHooks.Ingress do
   def compact_replay_receipts(resource, opts) do
     batch_size = Keyword.get(opts, :batch_size, @prune_default_batch_size)
 
-    with {:ok, cutoff} <- Spark.Options.validate(Keyword.take(opts, [:older_than]), @cutoff_options),
+    cutoff_opts = Keyword.take(opts, [:older_than])
+
+    with {:ok, cutoff} <- Spark.Options.validate(cutoff_opts, @cutoff_options),
          cutoff = normalize_cutoff(cutoff[:older_than]),
          {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
          :ok <- require_replay_retention(resource),

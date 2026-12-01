@@ -1153,9 +1153,17 @@ if Code.ensure_loaded?(Plug.Conn) do
     end
 
     test "init rejects both or neither source and resolver" do
-      assert_raise ArgumentError, ~r/exactly one/, fn -> AshHooks.Plug.init(resource: Ledger) end
+      for opts <- [[resource: Ledger], [resource: Ledger, source: nil]] do
+        assert_raise Spark.Options.ValidationError, ~r/exactly one/, fn ->
+          AshHooks.Plug.init(opts)
+        end
+      end
 
-      assert_raise ArgumentError, ~r/exactly one/, fn ->
+      resolver = {__MODULE__, :resolve, []}
+      assert AshHooks.Plug.init(resource: Ledger, source: nil, resolve: resolver)[:resolve] ==
+               resolver
+
+      assert_raise Spark.Options.ValidationError, ~r/exactly one/, fn ->
         AshHooks.Plug.init(resource: Ledger, source: :orders, resolve: {__MODULE__, :resolve, []})
       end
     end

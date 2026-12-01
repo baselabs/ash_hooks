@@ -728,7 +728,7 @@ if Code.ensure_loaded?(Oban) do
           end
         end
 
-      assert_raise ArgumentError, ~r/:binding must implement AshHooks.Binding/, fn ->
+      assert_raise Spark.Options.ValidationError, ~r/must implement AshHooks.Binding/, fn ->
         Code.compile_quoted(definition)
       end
     end

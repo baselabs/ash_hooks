@@ -90,7 +90,7 @@ defmodule AshHooks.Telemetry do
       :gone_410, tenant}`
     * `[:ash_hooks, :worker, :invalid_runtime_config]`: `%{reason:
       binary}` (the fixed validation vocabulary: `callback_failed`,
-      `unknown_key`, `not_positive_integer`, `backoff_inversion`,
+      `invalid_options`, `backoff_inversion`,
       `envelope_exceeded`, `oban_ceiling_exceeded`); the job failed before
       any delivery work and the delivery row is untouched
     * `[:ash_hooks, :attempt, :record_failed]`: `%{endpoint_id,

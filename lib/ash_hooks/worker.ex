@@ -185,7 +185,7 @@ defmodule AshHooks.Worker do
       ceiling, is not a positive integer, inverts the backoff ladder,
       collides a literal `:http_opts` `timeout:` with a lowered
       `:attempt_timeout`, or names an unknown key fails
-      `perform/1` with `{:error, {:invalid_runtime_config, reason}}` BEFORE
+      `perform/1` with a Spark validation error or a runtime budget error before
       any delivery work; the row is untouched, Oban re-drives the job, and
       a `[:ash_hooks, :worker, :invalid_runtime_config]` telemetry event
       carries the reason. A callback that raises or returns a non-keyword
@@ -217,39 +217,95 @@ defmodule AshHooks.Worker do
   require Ash.Query
 
   alias AshHooks.RepoBinding
+  alias Spark.Options.ValidationError
 
   @binding_arg :ash_hooks_binding
   @binding_arg_key Atom.to_string(@binding_arg)
 
-  defp maybe_expand(nil, _expand), do: nil
-  defp maybe_expand(value, expand), do: expand.(value)
+  @callback_type {:custom, __MODULE__, :validate_callback, []}
+  @optional_callback {:or, [nil, @callback_type]}
+  @module_type {:custom, __MODULE__, :validate_module, []}
+  @module_options [:deliveries, :endpoints, :attempts, :http, :oban, :outbox, :binding]
+  @callback_options [
+    :transport,
+    :secret_resolver,
+    :snippet_redactor,
+    :destination_policy,
+    :runtime_config,
+    :delivery_headers,
+    :certificate_pin
+  ]
 
-  defp validate_binding!(nil), do: nil
+  @budget_options [
+    attempt_timeout: [type: :pos_integer, default: 25_000],
+    finalization_allowance: [type: :pos_integer, default: 5_000],
+    delivery_max_attempts: [type: :pos_integer, default: 10],
+    base_backoff_seconds: [type: :pos_integer, default: 2],
+    max_backoff_seconds: [type: :pos_integer, default: 3600],
+    retry_after_cap_seconds: [type: :pos_integer, default: 86_400]
+  ]
 
-  defp validate_binding!(module) do
+  @runtime_options Spark.Options.new!(
+                     Enum.map(@budget_options, fn {key, schema} ->
+                       {key, Keyword.delete(schema, :default)}
+                     end)
+                   )
+
+  @worker_options Spark.Options.new!(
+                    @budget_options ++
+                      [
+                        deliveries: [type: @module_type, required: true],
+                        endpoints: [type: @module_type, required: true],
+                        attempts: [type: :module],
+                        transport: [type: @optional_callback],
+                        secret_resolver: [type: @optional_callback],
+                        retryable_statuses: [
+                          type: {:custom, AshHooks.Delivery, :validate_status_list, []}
+                        ],
+                        delivery_headers: [
+                          type: {:or, [nil, @callback_type, :map, {:list, {:tuple, [:string, :string]}}]}
+                        ],
+                        certificate_pin: [
+                          type: {:or, [nil, @callback_type, :boolean, {:tuple, [:atom, :string]}]}
+                        ],
+                        snippet_redactor: [type: @optional_callback],
+                        tenant_aware_secrets: [type: :boolean, default: false],
+                        http: [type: :module],
+                        http_opts: [type: {:or, [nil, :keyword_list, :mfa]}],
+                        runtime_config: [type: @optional_callback],
+                        destination_policy: [type: @optional_callback],
+                        outbox: [type: :module],
+                        oban: [type: :any, default: Oban],
+                        binding: [type: {:custom, __MODULE__, :validate_binding, []}],
+                        queue: [type: {:or, [:atom, :string]}, default: :ash_hooks],
+                        timeout: [type: :pos_integer, default: 35_000],
+                        max_attempts: [type: :pos_integer, default: 20]
+                      ]
+                  )
+
+  @doc false
+  def validate_module(value) when is_atom(value) and not is_nil(value), do: {:ok, value}
+  def validate_module(_value), do: {:error, "expected a module"}
+
+  @doc false
+  def validate_callback({module, function} = callback)
+      when is_atom(module) and not is_nil(module) and is_atom(function) and not is_nil(function),
+      do: {:ok, callback}
+
+  def validate_callback(_callback), do: {:error, "expected {module, function}"}
+
+  @doc false
+  def validate_binding(nil), do: {:ok, nil}
+
+  def validate_binding(module) do
     if is_atom(module) and Code.ensure_compiled(module) == {:module, module} and
          Enum.all?(AshHooks.Binding.behaviour_info(:callbacks), fn {name, arity} ->
            function_exported?(module, name, arity)
          end) do
-      module
+      {:ok, module}
     else
-      raise ArgumentError,
-            "AshHooks.Worker :binding must implement AshHooks.Binding " <>
-              "(current/0, bind/1, and oban/1), got #{inspect(module)}"
+      {:error, "must implement AshHooks.Binding (current/0, bind/1, and oban/1)"}
     end
-  end
-
-  defp validate_redactor(m, f) when is_atom(m) and is_atom(f), do: {m, f}
-
-  defp validate_redactor(m, f), do: raise(ArgumentError, redactor_error(m, f))
-
-  defp validate_positive_budgets!(budgets) do
-    Enum.each(budgets, fn {key, value} ->
-      unless is_integer(value) and value > 0 do
-        raise ArgumentError,
-              "AshHooks.Worker #{inspect(key)} must be a positive integer, got #{inspect(value)}"
-      end
-    end)
   end
 
   # a literal driver timeout at or above the attempt budget walls off every
@@ -282,29 +338,6 @@ defmodule AshHooks.Worker do
     end
   end
 
-  defp redactor_error(m, f) do
-    "AshHooks.Worker :snippet_redactor must be {module, function} " <>
-      "(a 1-arity fn is accepted in the delivery config); got {#{inspect(m)}, #{inspect(f)}}"
-  end
-
-  defp runtime_config_error(other) do
-    "AshHooks.Worker :runtime_config must be {module, function} " <>
-      "(f receives the job args and returns a keyword of timing overrides); " <>
-      "got #{inspect(other)}"
-  end
-
-  defp destination_policy_error(other) do
-    "AshHooks.Worker :destination_policy must be {module, function} " <>
-      "(f receives the URL and a context map; see AshHooks.DestinationPolicy); " <>
-      "got #{inspect(other)}"
-  end
-
-  defp transport_error(other) do
-    "AshHooks.Worker :transport must be nil or {module, function} " <>
-      "(f receives the endpoint record and tenant; a 2-arity function is " <>
-      "accepted in the direct delivery config). Got: #{Macro.to_string(other)}"
-  end
-
   # Function literals (`fn ... end`, `&fun/arity`) reach the macro as AST and
   # cannot be baked into the compiled config; refuse them at compile time
   # instead of letting the runtime receive quoted syntax. Literal data passes.
@@ -325,10 +358,10 @@ defmodule AshHooks.Worker do
   one) and its overrides are merged over the compiled defaults. Then
   the compiled-budget misfit checks re-run as runtime validation.
 
-  Returns `{:ok, config}` (the driver-ready keyword list) or
-  `{:error, {:invalid_runtime_config, reason}}`, where `reason` is
-  `:callback_failed` (a crash or a non-keyword return, contained and never
-  raised through), `{:unknown_key, key}`, `:not_positive_integer`,
+  Returns `{:ok, config}` (the driver-ready keyword list) or a
+  `{:error, %Spark.Options.ValidationError{}}` for unknown or invalid overrides.
+  Cross-option errors return `{:error, {:invalid_runtime_config, reason}}`.
+  The reason is `:callback_failed` (a crash or a non-keyword return),
   `:backoff_inversion`, `:envelope_exceeded` (the resolved attempt
   deadline overruns the baked Oban job timeout, or a literal
   `:http_opts` `timeout:` collides with a lowered `:attempt_timeout`),
@@ -338,7 +371,7 @@ defmodule AshHooks.Worker do
   leaves the delivery row untouched.
   """
   @spec resolve_config(keyword(), map()) ::
-          {:ok, keyword()} | {:error, {:invalid_runtime_config, term()}}
+          {:ok, keyword()} | {:error, ValidationError.t() | {:invalid_runtime_config, term()}}
   def resolve_config(config, args) do
     case config[:runtime_config] do
       nil ->
@@ -354,7 +387,7 @@ defmodule AshHooks.Worker do
 
   defp resolve_runtime_seam(seam, config, args) do
     with {:ok, overrides} <- runtime_overrides(seam, args),
-         :ok <- check_unknown_keys(overrides) do
+         {:ok, overrides} <- Spark.Options.validate(overrides, @runtime_options) do
       merged = merge_runtime_overrides(config, overrides)
       resolve_merged_config(merged)
     else
@@ -389,9 +422,6 @@ defmodule AshHooks.Worker do
 
   # the overridable set, in the WORKER'S option vocabulary; the delivery
   # ceiling maps onto the driver's :max_attempts key
-  @runtime_budget_keys ~w(delivery_max_attempts base_backoff_seconds max_backoff_seconds
-     retry_after_cap_seconds attempt_timeout finalization_allowance)a
-
   defp merge_runtime_overrides(config, overrides) do
     Enum.reduce(overrides, config, fn
       {:delivery_max_attempts, value}, config ->
@@ -409,35 +439,9 @@ defmodule AshHooks.Worker do
   # dead-letter). The Oban job timeout and ceiling stay the compiled
   # envelope the overrides must fit inside.
   defp validate_runtime_budgets(config) do
-    with :ok <- check_runtime_positive(config),
-         :ok <- check_runtime_backoff(config),
+    with :ok <- check_runtime_backoff(config),
          :ok <- check_runtime_envelope(config) do
       check_runtime_oban_ceiling(config)
-    end
-  end
-
-  defp check_unknown_keys(overrides) do
-    case Enum.find(overrides, fn {key, _} -> key not in @runtime_budget_keys end) do
-      nil -> :ok
-      {key, _} -> {:error, {:unknown_key, key}}
-    end
-  end
-
-  defp check_runtime_positive(config) do
-    budgets = [
-      attempt_timeout: config[:attempt_timeout],
-      finalization_allowance: config[:finalization_allowance],
-      max_attempts: config[:max_attempts],
-      base_backoff_seconds: config[:base_backoff_seconds],
-      max_backoff_seconds: config[:max_backoff_seconds],
-      retry_after_cap_seconds: config[:retry_after_cap_seconds]
-    ]
-
-    case Enum.find(budgets, fn {_key, value} ->
-           not (is_integer(value) and value > 0)
-         end) do
-      nil -> :ok
-      {_key, _value} -> {:error, :not_positive_integer}
     end
   end
 
@@ -492,12 +496,15 @@ defmodule AshHooks.Worker do
       %{reason: classify_rejection(reason)}
     )
 
-    {:error, {:invalid_runtime_config, reason}}
+    case reason do
+      %ValidationError{} = error -> {:error, error}
+      _ -> {:error, {:invalid_runtime_config, reason}}
+    end
   end
 
   # the event's reason is the fixed validation vocabulary; a contained
   # callback failure's arbitrary term never rides the metadata
-  defp classify_rejection({:unknown_key, _key}), do: "unknown_key"
+  defp classify_rejection(%ValidationError{}), do: "invalid_options"
   defp classify_rejection(reason) when is_atom(reason), do: Atom.to_string(reason)
 
   @doc false
@@ -634,33 +641,18 @@ defmodule AshHooks.Worker do
       other -> other
     end
 
-    oban_opts = [
-      queue: Keyword.get(opts, :queue, :ash_hooks),
-      max_attempts: Keyword.get(opts, :max_attempts, 20)
-    ]
+    opts = normalize_options(opts, expand)
+    opts = Spark.Options.validate!(opts, @worker_options)
 
-    job_timeout = Keyword.get(opts, :timeout, 35_000)
-    attempt_timeout = Keyword.get(opts, :attempt_timeout, 25_000)
-    finalization_allowance = Keyword.get(opts, :finalization_allowance, 5_000)
-    oban_max_attempts = Keyword.get(opts, :max_attempts, 20)
-    delivery_max_attempts = Keyword.get(opts, :delivery_max_attempts, 10)
-    base_backoff = Keyword.get(opts, :base_backoff_seconds, 2)
-    max_backoff = Keyword.get(opts, :max_backoff_seconds, 3600)
-    retry_after_cap = Keyword.get(opts, :retry_after_cap_seconds, 86_400)
-
-    # compiled budget tripwires: these are related budgets, and a silent
-    # misfit either stalls rows or walls off every slow send; refuse at
-    # compile time, where every value but an MFA-resolved http_opts is
-    # in hand
-    validate_positive_budgets!(
-      attempt_timeout: attempt_timeout,
-      finalization_allowance: finalization_allowance,
-      delivery_max_attempts: delivery_max_attempts,
-      timeout: job_timeout,
-      max_backoff_seconds: max_backoff,
-      base_backoff_seconds: base_backoff,
-      retry_after_cap_seconds: retry_after_cap
-    )
+    oban_opts = Keyword.take(opts, [:queue, :max_attempts])
+    job_timeout = opts[:timeout]
+    attempt_timeout = opts[:attempt_timeout]
+    finalization_allowance = opts[:finalization_allowance]
+    oban_max_attempts = opts[:max_attempts]
+    delivery_max_attempts = opts[:delivery_max_attempts]
+    base_backoff = opts[:base_backoff_seconds]
+    max_backoff = opts[:max_backoff_seconds]
+    retry_after_cap = opts[:retry_after_cap_seconds]
 
     if job_timeout <= attempt_timeout + finalization_allowance do
       raise ArgumentError,
@@ -682,64 +674,13 @@ defmodule AshHooks.Worker do
               ":delivery_max_attempts (the row-owned retry ceiling)"
     end
 
-    resolver = Keyword.get(opts, :secret_resolver)
+    resolver = opts[:secret_resolver]
 
     if Application.get_env(:ash_hooks, :key_material) == :custody_only and resolver do
       raise ArgumentError, "key_material: :custody_only refuses worker secret_resolver"
     end
 
-    resolver =
-      case resolver do
-        nil -> nil
-        {module, function} -> {expand.(module), function}
-      end
-
-    destination_policy =
-      case Keyword.get(opts, :destination_policy) do
-        nil ->
-          nil
-
-        # the module half arrives as alias AST; expand against the caller
-        # (the secret_resolver precedent)
-        {m, f} = pair ->
-          case {expand.(m), f} do
-            {module, function} when is_atom(module) and is_atom(function) ->
-              {module, function}
-
-            _malformed ->
-              raise ArgumentError, destination_policy_error(pair)
-          end
-
-        other ->
-          raise ArgumentError, destination_policy_error(other)
-      end
-
-    runtime_config =
-      case Keyword.get(opts, :runtime_config) do
-        nil ->
-          nil
-
-        # the module half arrives as alias AST; expand against the caller
-        # (the secret_resolver precedent); anything that does not resolve
-        # to a module atom is the malformed shape, fail-closed at compile
-        {m, f} = pair ->
-          case {expand.(m), f} do
-            {module, function} when is_atom(module) and is_atom(function) ->
-              {module, function}
-
-            _malformed ->
-              raise ArgumentError, runtime_config_error(pair)
-          end
-
-        other ->
-          raise ArgumentError, runtime_config_error(other)
-      end
-
-    http_opts =
-      case Keyword.get(opts, :http_opts) do
-        {:{}, _, [m, f, a]} when is_atom(f) and is_list(a) -> {expand.(m), f, a}
-        other -> other
-      end
+    http_opts = opts[:http_opts]
 
     case http_opts do
       literal when is_list(literal) ->
@@ -753,63 +694,19 @@ defmodule AshHooks.Worker do
     worker_module = caller.module
     dispatch_route = AshHooks.OutboundBinding.named_route(worker_module, :enqueue)
 
-    snippet_redactor =
-      case Keyword.get(opts, :snippet_redactor) do
-        nil ->
-          nil
-
-        # the module half arrives as alias AST; expand against the caller
-        # (the secret_resolver precedent)
-        {m, f} when is_atom(f) ->
-          validate_redactor(expand.(m), f)
-
-        other ->
-          raise ArgumentError,
-                "AshHooks.Worker :snippet_redactor must be {module, function} " <>
-                  "(a 1-arity fn is accepted in the delivery config); got #{inspect(other)}"
-      end
-
     delivery_config =
       [
-        deliveries: expand.(Keyword.fetch!(opts, :deliveries)),
-        endpoints: expand.(Keyword.fetch!(opts, :endpoints)),
-        attempts: maybe_expand(Keyword.get(opts, :attempts), expand),
-        transport:
-          case Keyword.get(opts, :transport) do
-            # the module half arrives as alias AST; expand, then check both
-            {m, f} = pair ->
-              case {expand.(m), f} do
-                {module, function} when is_atom(module) and is_atom(function) ->
-                  {module, function}
-
-                _malformed ->
-                  raise ArgumentError, transport_error(pair)
-              end
-
-            nil ->
-              nil
-
-            # a function literal arrives as AST and cannot be baked into the
-            # compiled config; it would reach the runtime as data and silently
-            # keep the HTTP adapter
-            other ->
-              raise ArgumentError, transport_error(other)
-          end,
+        deliveries: opts[:deliveries],
+        endpoints: opts[:endpoints],
+        attempts: opts[:attempts],
+        transport: opts[:transport],
         secret_resolver: resolver,
-        retryable_statuses: retryable_statuses!(Keyword.get(opts, :retryable_statuses)),
-        delivery_headers:
-          case Keyword.get(opts, :delivery_headers) do
-            {m, f} when is_atom(f) -> {expand.(m), f}
-            other -> refuse_function_literal!(:delivery_headers, other)
-          end,
-        certificate_pin:
-          case Keyword.get(opts, :certificate_pin) do
-            {m, f} when is_atom(f) -> {expand.(m), f}
-            other -> refuse_function_literal!(:certificate_pin, other)
-          end,
-        snippet_redactor: snippet_redactor,
-        tenant_aware_secrets: Keyword.get(opts, :tenant_aware_secrets, false),
-        http: maybe_expand(Keyword.get(opts, :http), expand),
+        retryable_statuses: opts[:retryable_statuses],
+        delivery_headers: opts[:delivery_headers],
+        certificate_pin: opts[:certificate_pin],
+        snippet_redactor: opts[:snippet_redactor],
+        tenant_aware_secrets: opts[:tenant_aware_secrets],
+        http: opts[:http],
         # the adapter-opts seam (timeout overrides, :cacerts private-CA
         # bundles). Compile-time LITERALS bake as-is; anything computed
         # must arrive as {m, f, a} and is applied per-perform (a macro-time
@@ -821,8 +718,8 @@ defmodule AshHooks.Worker do
         # the runtime-config seam (per-perform overrides) and the baked
         # envelope those overrides must fit inside; the compile-time misfit
         # checks re-run against every resolved set
-        runtime_config: runtime_config,
-        destination_policy: destination_policy,
+        runtime_config: opts[:runtime_config],
+        destination_policy: opts[:destination_policy],
         job_timeout: job_timeout,
         oban_max_attempts: oban_max_attempts,
         max_attempts: delivery_max_attempts,
@@ -832,9 +729,9 @@ defmodule AshHooks.Worker do
       ]
       |> Macro.escape()
 
-    oban_instance = maybe_expand(Keyword.get(opts, :oban, Oban), expand)
-    outbox = maybe_expand(Keyword.get(opts, :outbox), expand)
-    binding = opts |> Keyword.get(:binding) |> maybe_expand(expand) |> validate_binding!()
+    oban_instance = opts[:oban]
+    outbox = opts[:outbox]
+    binding = opts[:binding]
 
     delivery_unique_keys =
       ~w(delivery_pk delivery_resource endpoint_resource endpoint_id event_uuid dispatch_source
@@ -1017,27 +914,32 @@ defmodule AshHooks.Worker do
 
   def perform_fanout(_outbox, _args, _binding), do: {:cancel, :invalid_event}
 
-  defp retryable_statuses!(statuses) do
-    resolved =
-      if is_list(statuses) do
-        Enum.map(statuses, fn
-          {:.., _, [first, last]} when is_integer(first) and is_integer(last) ->
-            Range.new(first, last)
+  defp normalize_options(opts, expand) do
+    unless Keyword.keyword?(opts), do: raise(ValidationError, message: "expected worker options")
 
-          value ->
-            value
-        end)
-      else
-        statuses
-      end
-
-    case AshHooks.Delivery.validate_retryable_statuses(resolved) do
-      :ok ->
-        resolved
-
-      {:error, _} ->
-        raise ArgumentError,
-              "AshHooks.Worker :retryable_statuses must be a literal list of HTTP status integers or ranges"
-    end
+    Enum.map(opts, fn {key, value} -> {key, normalize_option(key, value, expand)} end)
   end
+
+  defp normalize_option(key, value, expand) when key in @module_options, do: expand.(value)
+
+  defp normalize_option(key, {module, function}, expand) when key in @callback_options,
+    do: {expand.(module), function}
+
+  defp normalize_option(key, value, _expand) when key in [:delivery_headers, :certificate_pin],
+    do: refuse_function_literal!(key, value)
+
+  defp normalize_option(:http_opts, {:{}, _, [module, function, args]}, expand),
+    do: {expand.(module), function, args}
+
+  defp normalize_option(:retryable_statuses, statuses, _expand) when is_list(statuses) do
+    Enum.map(statuses, fn
+      {:.., _, [first, last]} when is_integer(first) and is_integer(last) ->
+        Range.new(first, last)
+
+      value ->
+        value
+    end)
+  end
+
+  defp normalize_option(_key, value, _expand), do: value
 end

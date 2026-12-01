@@ -182,7 +182,9 @@ defmodule AshHooks.KeyRegistry do
   """
   @spec prune(module(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
   def prune(registry, opts) do
-    with {:ok, cutoff} <- Spark.Options.validate(Keyword.take(opts, [:before]), @cutoff_options),
+    cutoff_opts = Keyword.take(opts, [:before])
+
+    with {:ok, cutoff} <- Spark.Options.validate(cutoff_opts, @cutoff_options),
          {:ok, tenant} <- Tenancy.resolve([registry], opts[:tenant]) do
       before = cutoff[:before]
       query =

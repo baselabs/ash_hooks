@@ -170,10 +170,7 @@ defmodule AshHooks.Endpoint do
     resource = endpoint.__struct__
 
     case Info.endpoint_status_attribute(resource) do
-      :error ->
-        Map.get(endpoint, :status) == :enabled
-
-      {:ok, attribute} ->
+      {:ok, attribute} when not is_nil(attribute) ->
         values = Info.endpoint_enabled_values!(resource)
         definition = ResourceInfo.attribute(resource, attribute)
 
@@ -185,6 +182,9 @@ defmodule AshHooks.Endpoint do
             definition.constraints
           )
         end)
+
+      _ ->
+        Map.get(endpoint, :status) == :enabled
     end
   end
 
@@ -642,7 +642,9 @@ defmodule AshHooks.Endpoint do
   """
   @spec auto_disable_policy(module()) :: map() | nil
   def auto_disable_policy(resource) do
-    if match?({:ok, _}, Extension.fetch_opt(resource, [:endpoint, :auto_disable], :failure_share)) do
+    configured = Extension.fetch_opt(resource, [:endpoint, :auto_disable], :failure_share)
+
+    if match?({:ok, _}, configured) do
       policy = Info.endpoint_auto_disable_options(resource)
 
       policy

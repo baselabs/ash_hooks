@@ -21,6 +21,7 @@ defmodule AshHooks.Signing do
       `whpk_` + base64 of the 32-byte public key (verification). Prefixes are
       required; they are what `verify/4` dispatches on.
 
+  Invalid signing option sets raise `Spark.Options.ValidationError`.
   `headers_for_mode/5` emits `:standard`, `:dual` (Standard Webhooks and
   legacy), or `:legacy` headers for the delivery runtime. Rotation options
   include the previous key's signature alongside the current signature.
@@ -35,6 +36,7 @@ defmodule AshHooks.Signing do
   alias AshHooks.Custody
   alias AshHooks.Custody.{Fingerprint, Key}
   alias AshHooks.Legacy
+  alias Spark.Options.ValidationError
 
   @secret_prefix "whsec_"
   @priv_prefix "whsk_"
@@ -247,6 +249,17 @@ defmodule AshHooks.Signing do
 
   # -- Header assembly -----------------------------------------------
 
+  @standard_key_type {:or, [nil, :string, {:struct, Key}]}
+  @standard_keys [:whsec, :previous_whsec, :whsk, :previous_whsk]
+  @standard_schema Enum.map(@standard_keys, &{&1, [type: @standard_key_type]})
+  @legacy_schema [
+    legacy_secret: [type: {:custom, __MODULE__, :validate_legacy_key, []}, required: true],
+    legacy_previous_secret: [type: @standard_key_type]
+  ]
+  @standard_options Spark.Options.new!(@standard_schema)
+  @legacy_options Spark.Options.new!(@legacy_schema)
+  @dual_options Spark.Options.new!(@standard_schema ++ @legacy_schema)
+
   @doc """
   The three Standard Webhooks headers. `:whsec` and/or `:whsk` select the
   signature schemes; `:previous_whsec` / `:previous_whsk`
@@ -261,6 +274,16 @@ defmodule AshHooks.Signing do
     do: headers(msg_id, unix_ts, payload, whsec: key)
 
   def headers(msg_id, unix_ts, payload, opts) do
+    opts = validate_header_options(opts, @standard_options)
+    standard_headers(msg_id, unix_ts, payload, opts)
+  end
+
+  defp standard_headers(msg_id, unix_ts, payload, opts) do
+    if Enum.all?(@standard_keys, &is_nil(opts[&1])) do
+      raise ValidationError,
+        message: "headers/4 needs at least one of :whsec, :previous_whsec, :whsk or :previous_whsk"
+    end
+
     signatures =
       []
       |> append_signature(&sign/4, [msg_id, unix_ts, payload], opts[:whsec])
@@ -271,10 +294,6 @@ defmodule AshHooks.Signing do
     case signatures do
       {:error, _} = error ->
         error
-
-      [] ->
-        raise ArgumentError,
-              "headers/4 needs at least one of :whsec, :previous_whsec, :whsk or :previous_whsk"
 
       signatures ->
         %{
@@ -305,26 +324,28 @@ defmodule AshHooks.Signing do
     do: headers(msg_id, unix_ts, body, opts)
 
   def headers_for_mode(:legacy, _msg_id, unix_ts, body, opts) do
-    unless signing_key?(opts[:legacy_secret]) do
-      raise ArgumentError, ":legacy signing_mode requires :legacy_secret (the incumbent secret)"
-    end
-
+    opts = validate_header_options(opts, @legacy_options)
     Legacy.headers(opts[:legacy_secret], opts[:legacy_previous_secret], body, unix_ts)
   end
 
   def headers_for_mode(:dual, msg_id, unix_ts, body, opts) do
-    unless signing_key?(opts[:legacy_secret]) do
-      raise ArgumentError, ":dual signing_mode requires :legacy_secret (the incumbent secret)"
-    end
+    opts = validate_header_options(opts, @dual_options)
 
-    with standard when is_map(standard) <- headers(msg_id, unix_ts, body, opts),
+    with standard when is_map(standard) <- standard_headers(msg_id, unix_ts, body, opts),
          legacy when is_map(legacy) <-
            Legacy.headers(opts[:legacy_secret], opts[:legacy_previous_secret], body, unix_ts),
          do: Map.merge(standard, legacy)
   end
 
-  defp signing_key?(%Key{}), do: true
-  defp signing_key?(bytes), do: is_binary(bytes) and bytes != ""
+  defp validate_header_options(opts, schema) do
+    unless Keyword.keyword?(opts), do: raise(ValidationError, message: "expected signing options")
+    Spark.Options.validate!(opts, schema)
+  end
+
+  @doc false
+  def validate_legacy_key(%Key{} = key), do: {:ok, key}
+  def validate_legacy_key(bytes) when is_binary(bytes) and bytes != "", do: {:ok, bytes}
+  def validate_legacy_key(_), do: {:error, "expected nonempty key bytes or a custody key"}
 
   # -- Generation ----------------------------------------------------
 

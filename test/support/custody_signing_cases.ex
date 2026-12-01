@@ -283,7 +283,7 @@ defmodule AshHooks.Test.CustodySigningCases do
     assert_raise ArgumentError, fn -> Signing.sign("invalid.id", timestamp, @body, key) end
     expected = Signing.sign(id, timestamp, @body, "whsec_" <> Base.encode64(material))
     assert Signing.sign(id, timestamp, @body, key) == expected
-    assert_raise ArgumentError, fn -> Signing.headers(id, timestamp, @body) end
+    assert_raise Spark.Options.ValidationError, fn -> Signing.headers(id, timestamp, @body) end
     headers = Signing.headers(id, timestamp, @body, key)
     assert headers["webhook-signature"] == expected
 
@@ -328,11 +328,12 @@ defmodule AshHooks.Test.CustodySigningCases do
     assert Legacy.headers(legacy, @body, timestamp) ==
              Legacy.headers(material, nil, @body, timestamp)
 
-    for mode <- [:standard, :dual, :legacy] do
-      result =
-        Signing.headers_for_mode(mode, id, timestamp, @body, whsec: key, legacy_secret: legacy)
-
-      assert is_map(result)
+    for {mode, opts} <- [
+          standard: [whsec: key],
+          dual: [whsec: key, legacy_secret: legacy],
+          legacy: [legacy_secret: legacy]
+        ] do
+      assert is_map(Signing.headers_for_mode(mode, id, timestamp, @body, opts))
     end
 
     assert {:ok, _} = AnswerCustodian.public_key(ed.ref, "17", ed.kind)

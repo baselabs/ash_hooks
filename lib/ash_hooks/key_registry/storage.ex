@@ -11,8 +11,8 @@ defmodule AshHooks.KeyRegistry.Storage do
 
   def section(owner) do
     case AshHooks.InboundSource.Info.inbound_source_ledger(owner) do
-      {:ok, _ledger} -> :inbound_source
-      :error -> :endpoint
+      {:ok, ledger} when not is_nil(ledger) -> :inbound_source
+      _ -> :endpoint
     end
   end
 

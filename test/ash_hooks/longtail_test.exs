@@ -105,7 +105,7 @@ defmodule AshHooks.LongTailTest do
     end
 
     test "headers/4 with no secret material raises" do
-      assert_raise ArgumentError, ~r/at least one/, fn ->
+      assert_raise Spark.Options.ValidationError, ~r/at least one/, fn ->
         AshHooks.Signing.headers("m1", 1_700_000_000, "body")
       end
     end

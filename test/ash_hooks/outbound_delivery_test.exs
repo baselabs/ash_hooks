@@ -52,7 +52,7 @@ defmodule AshHooks.OutboundDeliveryTest do
       assert attrs.event_uuid.allow_nil? == false
       assert attrs.event_uuid.constraints[:max_length] == 255
 
-      assert attrs.event_type.type == Ash.Type.String
+      assert attrs.event_type.type == AshHooks.Type.EventType
       assert attrs.event_type.allow_nil? == false
 
       assert attrs.payload.type == Ash.Type.Binary

@@ -130,11 +130,15 @@ if Code.ensure_loaded?(Plug.Conn) do
     def init(options) do
       options = Spark.Options.validate!(options, @options)
 
-      if Keyword.has_key?(options, :source) == Keyword.has_key?(options, :resolve) do
-        raise ArgumentError, "expected exactly one of :source or :resolve"
+      source? = not is_nil(options[:source])
+      resolver? = Keyword.has_key?(options, :resolve)
+
+      if source? == resolver? do
+        raise Spark.Options.ValidationError,
+          message: "expected exactly one of :source or :resolve"
       end
 
-      options
+      if source?, do: options, else: Keyword.delete(options, :source)
     end
 
     @doc false

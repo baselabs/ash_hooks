@@ -134,9 +134,12 @@ defmodule AshHooks.Event do
     do: cast_type(%{type: Atom.to_string(type)})
 
   defp cast_type(%{type: type}) when is_binary(type) and type != "" do
-    case EventType.cast_input(type, []) do
-      {:error, [message: _message, max: max]} -> {:error, "event type must be at most #{max} bytes"}
-      result -> result
+    case Ash.Type.cast_input(EventType, type) do
+      {:error, [message: _message, max: max]} ->
+        {:error, "event type must be at most #{max} bytes"}
+
+      result ->
+        result
     end
   end
 

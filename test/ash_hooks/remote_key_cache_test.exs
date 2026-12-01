@@ -204,10 +204,8 @@ defmodule AshHooks.RemoteKeyCacheTest do
 
   test "cache startup refuses limits above the ceiling or below one" do
     for {limit, value} <- [max_entries: 0, max_flights: 9] do
-      assert {:error, {%ArgumentError{message: message}, _}} =
+      assert {:error, {%Spark.Options.ValidationError{key: ^limit}, _}} =
                GenServer.start(Cache, [{limit, value}])
-
-      assert message == "invalid verification key cache limit #{limit}"
     end
   end
 

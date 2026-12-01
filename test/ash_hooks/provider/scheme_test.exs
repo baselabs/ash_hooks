@@ -337,12 +337,12 @@ defmodule AshHooks.Provider.SchemeTest do
            ~r/timestamp/},
           {[algorithm: :hmac_sha256, signature: {:structured_header, "x", []}], ~r/signature_key/}
         ] do
-      assert_raise ArgumentError, pattern, fn -> Scheme.new!(opts) end
+      assert_raise Spark.Options.ValidationError, pattern, fn -> Scheme.new!(opts) end
     end
 
-    assert_raise ArgumentError, ~r/options/, fn -> Scheme.new!(:bad) end
+    assert_raise Spark.Options.ValidationError, ~r/options/, fn -> Scheme.new!(:bad) end
 
-    assert_raise ArgumentError, ~r/algorithm/, fn ->
+    assert_raise Spark.Options.ValidationError, ~r/algorithm/, fn ->
       Code.compile_string(
         "defmodule BadScheme#{System.unique_integer([:positive])} do use AshHooks.Provider, verify: [algorithm: :bad, signature: {:header, \"x\"}] end"
       )
@@ -355,7 +355,7 @@ defmodule AshHooks.Provider.SchemeTest do
     for {option, value, pattern} <- [
           {:signature, {:header, ""}, ~r/header name/},
           {:signature, {:header, "sig", prefix: nil}, ~r/prefix/},
-          {:signature, {:header, "sig", bad: true}, ~r/unknown.*header/},
+          {:signature, {:header, "sig", bad: true}, ~r/unknown.*bad/},
           {:signature, {:header, "sig", [:bad]}, ~r/keyword/},
           {:signature, {:structured_header, "sig", signature_key: "v1", pair_separator: ""},
            ~r/pair_separator/},
@@ -368,18 +368,20 @@ defmodule AshHooks.Provider.SchemeTest do
           {:signed_input, [{:header, ""}], ~r/signed_input/},
           {:signed_input, [{:base64, :unknown}], ~r/signed_input/}
         ] do
-      assert_raise ArgumentError, pattern, fn -> Scheme.new!(Keyword.put(base, option, value)) end
+      assert_raise Spark.Options.ValidationError, pattern, fn ->
+        Scheme.new!(Keyword.put(base, option, value))
+      end
     end
 
-    assert_raise ArgumentError, ~r/duplicate/, fn ->
+    assert_raise Spark.Options.ValidationError, ~r/duplicate/, fn ->
       Scheme.new!(base ++ [algorithm: :hmac_sha256])
     end
 
-    assert_raise ArgumentError, ~r/duplicate/, fn ->
+    assert_raise Spark.Options.ValidationError, ~r/duplicate/, fn ->
       Scheme.new!(Keyword.put(base, :signature, {:header, "sig", [prefix: "a", prefix: "b"]}))
     end
 
-    assert_raise ArgumentError, ~r/signature_field key/, fn ->
+    assert_raise Spark.Options.ValidationError, ~r/signature_field key/, fn ->
       Scheme.new!(
         algorithm: :hmac_sha256,
         signature: {:structured_header, "sig", signature_key: "v1"},
@@ -387,15 +389,15 @@ defmodule AshHooks.Provider.SchemeTest do
       )
     end
 
-    assert_raise ArgumentError, ~r/ecdsa_format/, fn ->
+    assert_raise Spark.Options.ValidationError, ~r/ecdsa_format/, fn ->
       Scheme.new!(algorithm: :ecdsa_p256_sha256, signature: {:header, "sig"}, ecdsa_format: :bad)
     end
 
-    assert_raise ArgumentError, ~r/ecdsa_format/, fn ->
+    assert_raise Spark.Options.ValidationError, ~r/ecdsa_format/, fn ->
       Scheme.new!(algorithm: :ecdsa_p256_sha256, signature: :jws_body, ecdsa_format: :raw)
     end
 
-    assert_raise ArgumentError, ~r/timestamp_unit/, fn ->
+    assert_raise Spark.Options.ValidationError, ~r/timestamp_unit/, fn ->
       Scheme.new!(algorithm: :hmac_sha256, signature: :jws_body, timestamp_unit: :seconds)
     end
   end
@@ -404,11 +406,13 @@ defmodule AshHooks.Provider.SchemeTest do
     base = [algorithm: :hmac_sha256, signature: :jws_body]
 
     for opts <- [[timestamp: nil], [tolerance_seconds: 10]] do
-      assert_raise ArgumentError, ~r/timestamp/, fn -> Scheme.new!(base ++ opts) end
+      assert_raise Spark.Options.ValidationError, ~r/timestamp/, fn ->
+        Scheme.new!(base ++ opts)
+      end
     end
 
     for part <- [:timestamp, {:base64, :timestamp}] do
-      assert_raise ArgumentError, ~r/timestamp/, fn ->
+      assert_raise Spark.Options.ValidationError, ~r/timestamp/, fn ->
         Scheme.new!(
           algorithm: :hmac_sha256,
           signature: {:header, "sig"},
@@ -944,7 +948,7 @@ defmodule AshHooks.Provider.SchemeTest do
   end
 
   test "direct verification raises on an invalid configuration instead of rejecting the request" do
-    assert_raise ArgumentError, ~r/encoding must be/, fn ->
+    assert_raise Spark.Options.ValidationError, ~r/encoding/, fn ->
       Scheme.verify("body", %{headers: %{}}, "key",
         algorithm: :hmac_sha256,
         signature: {:header, "x-sig"},
@@ -1052,11 +1056,17 @@ defmodule AshHooks.Provider.SchemeTest do
           {"@verify [algorithm: :hmac_sha256]\n  use AshHooks.Provider, verify: @verify",
            ~r/keyword list written in place/},
           {"use AshHooks.Provider, verify: [algorithm: :hmac_md5, signature: {:header, \"x\"}]",
-           ~r/algorithm must be one of/}
+           ~r/algorithm/},
+          {"use AshHooks.Provider, verfy: []", ~r/verfy/}
         ] do
       name = "Rejected#{System.unique_integer([:positive])}"
 
-      assert_raise ArgumentError, message, fn ->
+      error_module =
+        if Regex.match?(~r/keyword list/, Regex.source(message)),
+          do: ArgumentError,
+          else: Spark.Options.ValidationError
+
+      assert_raise error_module, message, fn ->
         Code.compile_string("""
         defmodule AshHooks.Provider.SchemeTest.#{name} do
           #{source}

@@ -336,7 +336,8 @@ if Code.ensure_loaded?(Phoenix.Endpoint) do
 
       signed = fn raw, options ->
         id = AshHooks.Signing.generate_msg_id()
-        {id, Map.to_list(AshHooks.Signing.headers(id, options[:at] || now, raw, options))}
+        {at, keys} = Keyword.pop(options, :at, now)
+        {id, Map.to_list(AshHooks.Signing.headers(id, at, raw, keys))}
       end
 
       for host <- [Module.concat(namespace, ParsedHost), Module.concat(namespace, RawHost)] do

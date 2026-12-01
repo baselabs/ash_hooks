@@ -400,8 +400,14 @@ defmodule AshHooks.SigningTest do
     end
 
     test "the empty-opts error names every accepted secret option (contract)" do
-      assert_raise ArgumentError, ~r/previous_whsk/, fn ->
+      assert_raise Spark.Options.ValidationError, ~r/previous_whsk/, fn ->
         Signing.headers(@go_msg_id, @go_ts, @go_payload, [])
+      end
+    end
+
+    test "signing headers refuse options for another mode" do
+      assert_raise Spark.Options.ValidationError, ~r/legacy_secret/, fn ->
+        Signing.headers(@go_msg_id, @go_ts, @go_payload, whsec: @go_key, legacy_secret: "legacy")
       end
     end
 
@@ -422,7 +428,7 @@ defmodule AshHooks.SigningTest do
       refute Map.has_key?(headers, "webhook-signature")
       assert Map.has_key?(headers, "x-webhook-signature")
 
-      assert_raise ArgumentError, ~r/legacy_secret/, fn ->
+      assert_raise Spark.Options.ValidationError, ~r/legacy_secret/, fn ->
         Signing.headers_for_mode(:legacy, @go_msg_id, @go_ts, @go_payload, [])
       end
     end
@@ -438,7 +444,7 @@ defmodule AshHooks.SigningTest do
       assert Map.has_key?(headers, "webhook-signature")
       assert Map.has_key?(headers, "x-webhook-signature")
 
-      assert_raise ArgumentError, ~r/legacy/, fn ->
+      assert_raise Spark.Options.ValidationError, ~r/legacy/, fn ->
         Signing.headers_for_mode(:dual, @go_msg_id, @go_ts, @go_payload, whsec: @go_key)
       end
     end

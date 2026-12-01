@@ -758,7 +758,7 @@ defmodule AshHooks.Test.RowSecurityCases do
     end
 
     assert {:ok, %{records: [%{version: 2}, %{version: 2}]}} =
-             OutboundEvent.list(ctx.event_log, tenant: tenant)
+             OutboundEvent.list(ctx.event_log, tenant: tenant, authorize?: false)
 
     filters = %{event_filters: %{"store" => "s1"}}
     url = "https://hooks.example.test/hook"
@@ -795,16 +795,18 @@ defmodule AshHooks.Test.RowSecurityCases do
     assert {:ok, %{count: 1}} =
              OutboundEvent.replay(ctx.event_log, endpoint, Keyword.put(opts, :dry_run, true))
 
-    assert {:ok, %{records: []}} = Delivery.list(ctx.delivery, tenant: tenant)
+    assert {:ok, %{records: []}} = Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
 
     assert {:ok, %{created: 1, re_sent: 0, skipped: 1, errors: []}} =
              OutboundEvent.replay(ctx.event_log, endpoint, opts)
 
-    assert {:ok, %{records: [row]}} = Delivery.list(ctx.delivery, tenant: tenant)
+    assert {:ok, %{records: [row]}} =
+             Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
     assert row.event_uuid == "replay-s1"
     assert row.endpoint_id == endpoint.id
     assert row.payload == Jason.encode!(%{store: "s1", source_version: 2})
-    assert {:ok, %{records: []}} = Delivery.list(ctx.delivery, tenant: other_tenant)
+    assert {:ok, %{records: []}} =
+             Delivery.list(ctx.delivery, tenant: other_tenant, authorize?: false)
 
     assert {:ok, _} =
              AshHooks.Phase.run(ctx.event_log, tenant, fn ->
@@ -839,10 +841,12 @@ defmodule AshHooks.Test.RowSecurityCases do
     end
 
     for {tenant, endpoint} <- seeded do
-      assert {:ok, %{records: [row]}} = Delivery.list(ctx.delivery, tenant: tenant)
+      assert {:ok, %{records: [row]}} =
+               Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
       assert row.tenant_id == tenant
       assert row.endpoint_id == endpoint.id
-      assert {:ok, %{records: [logged]}} = OutboundEvent.list(ctx.event_log, tenant: tenant)
+      assert {:ok, %{records: [logged]}} =
+               OutboundEvent.list(ctx.event_log, tenant: tenant, authorize?: false)
       assert logged.event_uuid == row.event_uuid
 
       config = [
@@ -858,11 +862,16 @@ defmodule AshHooks.Test.RowSecurityCases do
                  config
                )
 
-      assert {:ok, %{records: [attempt]}} = OutboundAttempt.list(ctx.attempt, tenant: tenant)
+      assert {:ok, %{records: [attempt]}} =
+               OutboundAttempt.list(ctx.attempt, tenant: tenant, authorize?: false)
       assert attempt.tenant_id == tenant
 
       assert {:ok, %{attempts: 1}} =
-               EndpointHealth.stats(ctx.attempt, endpoint_id: endpoint.id, tenant: tenant)
+               EndpointHealth.stats(ctx.attempt,
+                 endpoint_id: endpoint.id,
+                 tenant: tenant,
+                 authorize?: false
+               )
 
       assert {:ok, %{warned: 1, disabled: 0}} =
                EndpointHealth.sweep(ctx.endpoint, ctx.attempt, tenant: tenant)
@@ -932,7 +941,8 @@ defmodule AshHooks.Test.RowSecurityCases do
                  tenant: tenant
                )
 
-      assert {:ok, %{records: pending}} = Delivery.list(ctx.delivery, tenant: tenant)
+      assert {:ok, %{records: pending}} =
+               Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
       assert length(pending) == 2
 
       for pending_row <- pending do
@@ -958,8 +968,10 @@ defmodule AshHooks.Test.RowSecurityCases do
                  tenant: tenant
                )
 
-      assert {:ok, %{records: []}} = Delivery.list(ctx.delivery, tenant: tenant)
-      assert {:ok, %{records: []}} = OutboundAttempt.list(ctx.attempt, tenant: tenant)
+      assert {:ok, %{records: []}} =
+               Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
+      assert {:ok, %{records: []}} =
+               OutboundAttempt.list(ctx.attempt, tenant: tenant, authorize?: false)
 
       assert {:ok, 1} =
                OutboundEvent.prune(ctx.event_log,
@@ -967,7 +979,8 @@ defmodule AshHooks.Test.RowSecurityCases do
                  tenant: tenant
                )
 
-      assert {:ok, %{records: []}} = OutboundEvent.list(ctx.event_log, tenant: tenant)
+      assert {:ok, %{records: []}} =
+               OutboundEvent.list(ctx.event_log, tenant: tenant, authorize?: false)
     end
 
     for {_tenant, endpoint} <- seeded do
@@ -991,6 +1004,12 @@ defmodule AshHooks.Test.RowSecurityCases do
 
     assert {:ok, %{attempts: 1, succeeded: 1, failed: 0, latency_p99_ms: 10}} =
              EndpointHealth.stats(ctx.attempt, Keyword.put(opts, :action, :filtered_history))
+
+    assert {:ok, %{attempts: 1, latency_p99_ms: 40}} =
+             EndpointHealth.stats(
+               ctx.attempt,
+               opts ++ [from: history_time(4), to: history_time(4)]
+             )
   end
 
   defp history_lists(ctx) do
@@ -1238,7 +1257,8 @@ defmodule AshHooks.Test.RowSecurityCases do
       assert {:ok, results} = Dispatcher.dispatch(ctx.emitter, :event, event, tenant: tenant)
       assert Enum.sort(Enum.map(results, & &1.endpoint_id)) == Enum.sort(ids)
       assert Enum.all?(results, &(&1.status == :deferred))
-      assert {:ok, %{records: rows}} = Delivery.list(ctx.delivery, tenant: tenant)
+      assert {:ok, %{records: rows}} =
+               Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
       assert length(rows) == 2
       assert Enum.all?(rows, &(&1.tenant_id == tenant and &1.endpoint_id in ids))
     end
@@ -1261,7 +1281,7 @@ defmodule AshHooks.Test.RowSecurityCases do
             Keyword.put(config, :retryable_statuses, :invalid)
           )
 
-        assert result == {:error, :invalid_retryable_statuses}
+        assert {:error, %Spark.Options.ValidationError{}} = result
         result
       end
 
@@ -1273,7 +1293,7 @@ defmodule AshHooks.Test.RowSecurityCases do
                )
 
       assert {:ok, %{records: [%{status: :enqueue_failed, tenant_id: ^tenant}]}} =
-               Delivery.list(ctx.delivery, tenant: tenant)
+               Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
 
       enqueue = fn row, _event ->
         Delivery.run(%{"tenant" => tenant, "delivery_pk" => PrimaryKey.encode(row)}, config)
@@ -1287,7 +1307,7 @@ defmodule AshHooks.Test.RowSecurityCases do
                )
 
       assert {:ok, %{records: [%{status: :dead_letter, tenant_id: ^tenant}]}} =
-               Delivery.list(ctx.delivery, tenant: tenant)
+               Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
 
       {:ok, unbound} = create_driver_row(ctx, tenant, endpoint)
       route = "bound-" <> tenant
@@ -1490,7 +1510,8 @@ defmodule AshHooks.Test.RowSecurityCases do
 
       assert {:ok, true, bad} = Ingress.ingest_delivery(ctx.inbound, malformed)
       assert bad.status == :failed_permanent
-      assert {:ok, %{records: rows}} = Ingress.list(ctx.inbound, tenant: tenant)
+      assert {:ok, %{records: rows}} =
+               Ingress.list(ctx.inbound, tenant: tenant, authorize?: false)
       assert Enum.sort(Enum.map(rows, & &1.id)) == Enum.sort([row.id, bad.id])
       assert Enum.all?(rows, &(&1.tenant_id == tenant))
       assert {:ok, _} = Ingress.counts(ctx.inbound, tenant: tenant)
@@ -1536,7 +1557,8 @@ defmodule AshHooks.Test.RowSecurityCases do
                 handler_failures: 1
               }} = assert_aggregate_counts(ctx.inbound, tenant)
 
-      assert {:ok, %{records: all_rows}} = Ingress.list(ctx.inbound, tenant: tenant)
+      assert {:ok, %{records: all_rows}} =
+               Ingress.list(ctx.inbound, tenant: tenant, authorize?: false)
       assert length(all_rows) == 5
       assert Enum.all?(all_rows, &(&1.tenant_id == tenant))
 
@@ -1547,7 +1569,8 @@ defmodule AshHooks.Test.RowSecurityCases do
                )
 
       assert count == 4
-      assert {:ok, %{records: [retained]}} = Ingress.list(ctx.inbound, tenant: tenant)
+      assert {:ok, %{records: [retained]}} =
+               Ingress.list(ctx.inbound, tenant: tenant, authorize?: false)
       assert retained.tenant_id == tenant
       assert retained.status == :failed_verification
 
@@ -1585,7 +1608,7 @@ defmodule AshHooks.Test.RowSecurityCases do
     end
 
     for {tenant, endpoint} <- seeded do
-      {:ok, %{records: [row]}} = Delivery.list(ctx.delivery, tenant: tenant)
+      {:ok, %{records: [row]}} = Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
 
       {:ok, args} =
         Ash.DataLayer.transaction(
@@ -1611,7 +1634,8 @@ defmodule AshHooks.Test.RowSecurityCases do
       drain_bindings()
 
       result = ctx.worker.perform(struct(Oban.Job, args: args))
-      assert result == :ok, inspect({result, Delivery.list(ctx.delivery, tenant: tenant)})
+      assert result == :ok,
+             inspect({result, Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)})
       bindings = drain_bindings()
       assert bindings != []
       assert Enum.any?(bindings, fn {pid, _} -> pid != parent end)
@@ -1621,17 +1645,17 @@ defmodule AshHooks.Test.RowSecurityCases do
              end)
 
       assert {:ok, %{records: [%{status: :succeeded, attempts: 1}]}} =
-               Delivery.list(ctx.delivery, tenant: tenant)
+               Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
 
       assert {:ok, %{records: [%{signing_key_ref: ref}]}} =
-               OutboundAttempt.list(ctx.attempt, tenant: tenant)
+               OutboundAttempt.list(ctx.attempt, tenant: tenant, authorize?: false)
 
       assert ref == endpoint.secret_ref
     end
 
     retained =
       for {tenant, _endpoint} <- seeded do
-        {:ok, %{records: [row]}} = Delivery.list(ctx.delivery, tenant: tenant)
+        {:ok, %{records: [row]}} = Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
         Map.fetch!(row, AshHooks.Info.payload_attribute(ctx.delivery))
       end
 
@@ -1697,7 +1721,8 @@ defmodule AshHooks.Test.RowSecurityCases do
 
       for {tenant, _endpoint} <- seed(ctx) do
         event = enqueue_event(ctx, tenant)
-        assert {:ok, %{records: [delivery]}} = Delivery.list(ctx.delivery, tenant: tenant)
+        assert {:ok, %{records: [delivery]}} =
+                 Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
         # The second insert runs the real unique-job SELECT, without UPDATE privileges.
         assert :ok = ctx.worker.enqueue(delivery, event)
       end
@@ -1728,7 +1753,8 @@ defmodule AshHooks.Test.RowSecurityCases do
                end)
 
       assert oban_rows(ctx) == before
-      assert {:ok, %{records: [_]}} = Delivery.list(ctx.delivery, tenant: "tenant_a")
+      assert {:ok, %{records: [_]}} =
+               Delivery.list(ctx.delivery, tenant: "tenant_a", authorize?: false)
 
       error =
         assert_raise Postgrex.Error, fn ->
@@ -1810,7 +1836,7 @@ defmodule AshHooks.Test.RowSecurityCases do
 
       for tenant <- ["tenant_a", "tenant_b"] do
         assert {:ok, %{records: [%{status: :succeeded, attempts: 1}]}} =
-                 Delivery.list(ctx.delivery, tenant: tenant)
+                 Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
       end
 
       assert length(RealReceiver.requests!(receiver)) == 2
@@ -1836,7 +1862,8 @@ defmodule AshHooks.Test.RowSecurityCases do
       assert state == :success
       text = to_string(tenant)
       assert [[^id, ^text, "completed", 1, %NaiveDateTime{}]] = oban_rows(ctx)
-      assert {:ok, %{records: [row]}} = Delivery.list(ctx.delivery, tenant: tenant)
+      assert {:ok, %{records: [row]}} =
+               Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
       assert row.status == :succeeded
       expected = if ctx.tenant_shape == :custom, do: parse_tenant(tenant), else: tenant
       expected = if is_atom(expected), do: to_string(expected), else: expected
@@ -1877,7 +1904,7 @@ defmodule AshHooks.Test.RowSecurityCases do
       for tenant <- ["tenant_a", "tenant_b"] do
         assert {:ok,
                 %{records: [%{status: :failed_retryable, attempts: 1, response_status: 503}]}} =
-                 Delivery.list(ctx.delivery, tenant: tenant)
+                 Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
       end
 
       assert length(RealReceiver.requests!(receiver)) == 2
@@ -2048,10 +2075,10 @@ defmodule AshHooks.Test.RowSecurityCases do
                )
 
       assert {:ok, %{records: [%{status: :dead_letter, last_error: "gone_410"}]}} =
-               Delivery.list(ctx.delivery, tenant: tenant)
+               Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
 
       assert {:ok, %{records: [%{response_status: 410, tenant_id: ^tenant}]}} =
-               OutboundAttempt.list(ctx.attempt, tenant: tenant)
+               OutboundAttempt.list(ctx.attempt, tenant: tenant, authorize?: false)
 
       assert {:ok, :ok} =
                Ash.transact(
@@ -2080,7 +2107,8 @@ defmodule AshHooks.Test.RowSecurityCases do
                  config
                )
 
-      assert {:ok, %{records: rows}} = Delivery.list(ctx.delivery, tenant: tenant)
+      assert {:ok, %{records: rows}} =
+               Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
       assert Enum.any?(rows, &(&1.id == exhausted.id and &1.last_error == "attempt_ceiling"))
       assert Enum.all?(rows, &(&1.tenant_id == tenant))
     end
@@ -2202,7 +2230,8 @@ defmodule AshHooks.Test.RowSecurityCases do
       children = spans |> Enum.reject(&(&1.pid == parent)) |> Enum.map(& &1.pid) |> Enum.uniq()
       assert length(children) == 2
       assert Enum.all?(spans, &(&1.context == context))
-      assert {:ok, %{records: rows}} = Delivery.list(ctx.delivery, tenant: tenant)
+      assert {:ok, %{records: rows}} =
+               Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
       assert [%{id: id, status: :dead_letter, last_error: "attempt_timeout"}] = rows
       assert id == row.id
     end
@@ -2327,7 +2356,8 @@ defmodule AshHooks.Test.RowSecurityCases do
                  expected_provider: AshHooks.Test.RowSecurityProvider
                )
 
-      assert {:ok, %{records: rows}} = Ingress.list(ctx.source_inbound, tenant: tenant)
+      assert {:ok, %{records: rows}} =
+               Ingress.list(ctx.source_inbound, tenant: tenant, authorize?: false)
       assert length(rows) == 2
       assert Enum.all?(rows, &(&1.tenant_id == tenant and &1.status == :processed))
     end
@@ -2536,7 +2566,8 @@ defmodule AshHooks.Test.RowSecurityCases do
                  %{type: :custom, tenant: tenant, metadata: %{}}
                )
 
-      assert {:ok, %{records: rows}} = Delivery.list(ctx.delivery, tenant: tenant)
+      assert {:ok, %{records: rows}} =
+               Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
       assert Enum.sort(Enum.map(rows, & &1.id)) == Enum.sort([first, second])
       assert Enum.all?(rows, &(&1.tenant_id == tenant))
     end
@@ -2577,7 +2608,8 @@ defmodule AshHooks.Test.RowSecurityCases do
 
       assert_receive {:written_events, events}
       assert Enum.sort(events) == Enum.sort([host_event, failed_event])
-      assert {:ok, %{records: []}} = Delivery.list(ctx.delivery, tenant: tenant)
+      assert {:ok, %{records: []}} =
+               Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
     end
   end
 
@@ -2646,8 +2678,10 @@ defmodule AshHooks.Test.RowSecurityCases do
                  %{type: :custom, tenant: tenant, metadata: %{}}
                )
 
-      assert {:ok, %{records: [_]}} = Delivery.list(ctx.delivery, tenant: tenant)
-      assert {:ok, %{records: [_]}} = OutboundAttempt.list(ctx.attempt, tenant: tenant)
+      assert {:ok, %{records: [_]}} =
+               Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
+      assert {:ok, %{records: [_]}} =
+               OutboundAttempt.list(ctx.attempt, tenant: tenant, authorize?: false)
     end
   end
 
@@ -2664,7 +2698,7 @@ defmodule AshHooks.Test.RowSecurityCases do
   end
 
   defp fail_after_write(ctx, tenant) do
-    {:ok, %{records: rows}} = Delivery.list(ctx.delivery, tenant: tenant)
+    {:ok, %{records: rows}} = Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
     send(self(), {:written_events, Enum.map(rows, & &1.event_uuid)})
     {:error, "failure after package write"}
   end
@@ -2705,7 +2739,8 @@ defmodule AshHooks.Test.RowSecurityCases do
                Ash.DataLayer.transaction(
                  ctx.endpoint,
                  fn ->
-                   assert {:ok, %{records: []}} = Delivery.list(ctx.delivery, tenant: tenant)
+                   assert {:ok, %{records: []}} =
+                            Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
 
                    assert {:ok, rolled} =
                             Endpoint.roll_secret(endpoint,
@@ -2758,7 +2793,8 @@ defmodule AshHooks.Test.RowSecurityCases do
                  "SELECT nullif(current_setting('ash_hooks_test.tenant', true), '')"
                )
 
-      assert {:ok, %{records: []}} = Delivery.list(ctx.delivery, tenant: tenant)
+      assert {:ok, %{records: []}} =
+               Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
       assert_receive {:binding, %{tenant: ^tenant, setting: ^tenant}}
     end
   end
@@ -2819,7 +2855,8 @@ defmodule AshHooks.Test.RowSecurityCases do
                  tenant: tenant
                )
 
-      assert {:ok, %{records: []}} = Delivery.list(ctx.delivery, tenant: tenant)
+      assert {:ok, %{records: []}} =
+               Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
     end
   end
 
@@ -2846,7 +2883,8 @@ defmodule AshHooks.Test.RowSecurityCases do
   end
 
   defp assert_inherited_refusal(ctx, tenant, endpoint, operation) do
-    assert {:ok, %{records: [row]}} = Delivery.list(ctx.delivery, tenant: tenant)
+    assert {:ok, %{records: [row]}} =
+             Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
     parent = self()
 
     enqueue = fn candidate, _event ->
@@ -2866,7 +2904,7 @@ defmodule AshHooks.Test.RowSecurityCases do
     refusal_operation(operation, ctx, tenant, endpoint, row, enqueue)
 
     assert {:ok, %{records: [pending]}} =
-             Delivery.list(ctx.delivery, tenant: tenant)
+             Delivery.list(ctx.delivery, tenant: tenant, authorize?: false)
 
     assert pending.tenant_id == tenant
     assert pending.endpoint_id == endpoint.id

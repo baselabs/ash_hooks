@@ -11,7 +11,8 @@ AshHooks 3.18.0.
 
 ## Build events from exact bytes
 
-- Construct outbound events with `AshHooks.Event.new/1`. Pass the exact binary that will
+- Construct outbound events with `AshHooks.Event.new/1`. Event types are nonempty UTF-8
+  strings of at most 255 bytes without surrounding whitespace. Pass the exact binary that will
   be signed and sent; do not pass a map and re-encode it later.
 - Derive the event ID from the logical event's stable identity whenever the producer can
   run again. Include a revision or change ID when one source record emits several events.

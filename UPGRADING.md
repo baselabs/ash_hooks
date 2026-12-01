@@ -18,6 +18,16 @@ History lists and endpoint health statistics use your Ash domain's authorization
 default. Pass an actor or scope for user reads. For trusted system reads, pass
 `authorize?: false` on domains that permit the override.
 
+Match Ash read errors in place of `{:error, :invalid_action}` and
+`{:error, :invalid_authorize?}`. Omit `:action` or pass `action: nil`
+to select the primary read.
+
+Discard any stored 3.x cursors and restart from the first page. Treat
+`:next_cursor` as opaque. Remove calls to the former `AshHooks.Keyset` cursor
+helpers and use the history list functions to obtain cursors. Add
+`pagination keyset?: true` to any custom read action used for a history list.
+Set its `max_page_size` if you need pages larger than Ash's default of 250.
+
 ### Webhook declarations
 
 Give each inbound declaration, outbound declaration, remote key profile, and
@@ -29,16 +39,6 @@ reports duplicate names during verification.
 Pass a literal filter map to an atomic update. To compute filters from the
 current row, use a non-atomic Ash action that computes a map and validates it
 before writing.
-
-Match Ash read errors in place of `{:error, :invalid_action}` and
-`{:error, :invalid_authorize?}`. Omit `:action` or pass `action: nil`
-to select the primary read.
-
-Discard any stored 3.x cursors and restart from the first page. Treat
-`:next_cursor` as opaque. Remove calls to the former `AshHooks.Keyset` cursor
-helpers and use the history list functions to obtain cursors. Add
-`pagination keyset?: true` to any custom read action used for a history list.
-Set its `max_page_size` if you need pages larger than Ash's default of 250.
 
 ### Publication changes
 
@@ -53,12 +53,14 @@ their documented refusal atoms.
 Send nonempty UTF-8 event types of at most 255 bytes without leading or
 trailing whitespace. Construction, dispatch, and outbound ledgers now apply the
 same contract. Use the canonical type when retrying a formerly padded value.
+For host-declared outbound `:event_type` attributes, use `AshHooks.Type.EventType`.
+
+### Query behavior
 
 Endpoint health statistics and sweeps apply their inclusive time bounds in
-the read query.
-
-Typed subscription event arrays use Ash's array intersection for matching the
-event name or wildcard. Custom storage retains row-level matching.
+the read query. Typed subscription event arrays use Ash's array intersection
+for matching the event name or wildcard. Custom storage retains row-level
+matching.
 
 ### Webhook introspection
 
@@ -73,6 +75,17 @@ Pass a `DateTime` for retention and compaction cutoffs (`:older_than`, or
 `:per_second` or omit it. Both replay functions return the same Spark error
 for invalid rates. For egress capture, pass a boolean `:capture_limit`; invalid
 values return an unsent `:invalid_options` error.
+
+### Configuration options
+
+Expect `Spark.Options.ValidationError` for invalid worker and provider options,
+provider scheme options, signing options, Plug source selection, and cache limits.
+Remove unknown keys and supply only the keys for the selected signing mode.
+For runtime worker override keys or types and direct delivery retry-status
+validation, match `{:error, %Spark.Options.ValidationError{}}`. Budget
+relationships and callback failures still use the runtime budget error contract.
+Worker rejection telemetry reports `invalid_options` for schema failures.
+Set a non-nil Plug `:source` or supply a `:resolve` callback.
 
 <a id="upgrade-3-18"></a>
 

@@ -34,6 +34,12 @@ defmodule AshHooks.VerificationKeys.Cache do
     max_waiters: 32,
     starts_per_second: 2
   ]
+  @options Spark.Options.new!(
+             Enum.map(@limits, fn {name, ceiling} ->
+               {name, [type: {:in, 1..ceiling}, default: ceiling]}
+             end)
+           )
+
   @one_second 1_000
   @tick_ms 100
   @certificate_negative_ms 1_000
@@ -85,15 +91,7 @@ defmodule AshHooks.VerificationKeys.Cache do
   def init(opts) do
     Process.flag(:trap_exit, true)
 
-    limits =
-      Map.new(@limits, fn {name, ceiling} ->
-        value = Keyword.get(opts, name, ceiling)
-
-        unless is_integer(value) and value in 1..ceiling,
-          do: raise(ArgumentError, "invalid verification key cache limit #{name}")
-
-        {name, value}
-      end)
+    limits = opts |> Spark.Options.validate!(@options) |> Map.new()
 
     schedule()
     {:ok, %{limits: limits, entries: %{}, flights: %{}, starts: %{}}}

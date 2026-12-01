@@ -587,6 +587,11 @@ defmodule AshHooks.ResendTest do
                )
     end
 
+    test "replay refuses a zero rate before selecting deliveries" do
+      assert {:error, %Spark.Options.ValidationError{key: :per_second}} =
+               DeliveryRuntime.replay(Delivery, per_second: 0)
+    end
+
     test "replay with no matching rows, no opts, and time bounds composes" do
       # the default-opts call fails on :requested_by (the \\ [] arm)
       assert {:error, :requested_by_required} = DeliveryRuntime.replay(Delivery)
