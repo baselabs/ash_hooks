@@ -25,6 +25,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   caps apply.
 - The Publish change validates its options with Spark and returns an Ash
   invalid error for known outbox refusals.
+- Outbound event types share one Ash type in construction, dispatch, and
+  storage. It refuses surrounding whitespace and uses a 255-byte limit.
 
 ## [3.18.0] - 2026-12-01
 

@@ -65,7 +65,7 @@ defmodule AshHooks.OutboundAttempt.Transformers.AddAttemptFields do
       {:delivery_pk, :map, [allow_nil?: false]},
       {:endpoint_id, :uuid, [allow_nil?: false]},
       {:event_uuid, :string, [allow_nil?: false, constraints: [max_length: 255]]},
-      {:event_type, :string, [allow_nil?: false, constraints: [max_length: 255]]},
+      {:event_type, AshHooks.Type.EventType, [allow_nil?: false]},
       {:attempt, :integer, [allow_nil?: false, constraints: [min: 1]]},
       {:outcome, :atom,
        [allow_nil?: false, constraints: [one_of: AshHooks.OutboundAttempt.outcomes()]]},

@@ -1248,7 +1248,7 @@ defmodule AshHooks.Dispatcher do
   # break the signing delimiter invariant downstream).
   defp cast_event(%Event{} = event) do
     with :ok <- check_event_field(event.id, "id", &valid_event_id?/1),
-         :ok <- check_event_field(event.type, "type", &valid_event_type?/1),
+         :ok <- check_event_field(event.type, "type", &AshHooks.Type.EventType.valid?/1),
          :ok <- check_event_field(event.payload, "payload", &(is_binary(&1) and &1 != "")),
          :ok <- check_event_field(event.metadata, "metadata", &is_map/1) do
       {:ok, event}
@@ -1281,8 +1281,6 @@ defmodule AshHooks.Dispatcher do
   # endpoint's :dispatch create. Bytes bound codepoints and graphemes
   # alike; the inbound side already bounds bytes (ingress external ids).
   defp valid_event_id?(id), do: Event.valid_id?(id)
-
-  defp valid_event_type?(type), do: is_binary(type) and type != "" and byte_size(type) <= 255
 
   defp resolve_module(entity, key) do
     case Map.get(entity, key) do

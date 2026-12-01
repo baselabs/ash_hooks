@@ -63,7 +63,7 @@ defmodule AshHooks.OutboundOutbox.Transformers.AddOutbox do
     [
       {:id, :uuid, [primary_key?: true, allow_nil?: false, default: &Ash.UUID.generate/0]},
       {:event_uuid, :string, [allow_nil?: false, constraints: [max_length: 255]]},
-      {:event_type, :string, [allow_nil?: false, constraints: [max_length: 255]]},
+      {:event_type, AshHooks.Type.EventType, [allow_nil?: false]},
       {:version, :integer, [allow_nil?: false, constraints: [min: 1]]},
       {:payload, :binary, [allow_nil?: false]},
       {:metadata, :map, [allow_nil?: false, default: %{}]},

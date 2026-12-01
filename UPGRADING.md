@@ -48,6 +48,12 @@ options for `AshHooks.Changes.Publish`. Match
 `:reason` field for known outbox refusals. Direct publish calls still return
 their documented refusal atoms.
 
+### Outbound event types
+
+Send nonempty UTF-8 event types of at most 255 bytes without leading or
+trailing whitespace. Construction, dispatch, and outbound ledgers now apply the
+same contract. Use the canonical type when retrying a formerly padded value.
+
 <a id="upgrade-3-18"></a>
 
 ## 3.17.0 → 3.18.0

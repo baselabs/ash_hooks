@@ -30,15 +30,17 @@ defmodule AshHooks.Event do
       at most 255 bytes, without dots, spaces, or control characters. Dots
       delimit the Standard Webhooks signing string. Dispatch also validates
       IDs supplied through direct struct construction before persistence.
-    * `type` is an atom or nonempty binary, at most 255 bytes. Construction
-      converts atoms to strings, the representation used by subscriptions
-      and the delivery ledger.
+    * `type` is an atom or nonempty UTF-8 binary, at most 255 bytes.
+      Leading and trailing whitespace are refused. Construction converts
+      atoms to strings, the representation used by subscriptions and ledgers.
     * `payload` is a nonempty binary containing the exact bytes to sign and
       send. Serialize once; maps and structs are rejected.
     * `metadata` is a map of unsigned application context, defaulting to `%{}`.
     * `version` identifies recovered outbox payload bytes. `new/1` leaves it
       unset; publish records the declaration's version when accepting bytes.
   """
+
+  alias AshHooks.Type.EventType
 
   defstruct [:id, :type, :payload, :version, metadata: %{}]
 
@@ -131,17 +133,10 @@ defmodule AshHooks.Event do
   defp cast_type(%{type: type}) when is_atom(type) and not is_nil(type),
     do: cast_type(%{type: Atom.to_string(type)})
 
-  # Byte bounds, not String.length (graphemes): the injected event_uuid /
-  # event_type attributes carry max_length: 255, which under Ash 3.33's
-  # :codepoints mode counts codepoints; a grapheme-counted check here
-  # passed values the ledger then rejected (every endpoint's :dispatch
-  # create failing on an event the library itself validated). Bytes bound
-  # codepoints and graphemes alike, in either counting mode.
   defp cast_type(%{type: type}) when is_binary(type) and type != "" do
-    if byte_size(type) <= 255 do
-      {:ok, type}
-    else
-      {:error, "event type must be at most 255 bytes (the ledger column bound)"}
+    case EventType.cast_input(type, []) do
+      {:error, [message: _message, max: max]} -> {:error, "event type must be at most #{max} bytes"}
+      result -> result
     end
   end
 

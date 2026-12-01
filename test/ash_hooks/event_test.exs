@@ -80,6 +80,13 @@ defmodule AshHooks.EventTest do
       assert kept == "order.paid"
     end
 
+    test "rejects surrounding whitespace in event types" do
+      for type <- [" order.paid", "order.paid\t", "　order.paid"] do
+        assert {:error, reason} = Event.new(type: type, payload: @payload)
+        assert reason =~ "whitespace"
+      end
+    end
+
     test "rejects a missing type" do
       assert {:error, _reason} = Event.new(payload: @payload)
     end

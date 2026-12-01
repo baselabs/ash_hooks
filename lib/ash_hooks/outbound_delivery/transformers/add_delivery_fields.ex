@@ -162,7 +162,7 @@ defmodule AshHooks.OutboundDelivery.Transformers.AddDeliveryFields do
   defp base_attributes_spec(payload_attribute) do
     [
       {:event_uuid, :string, [allow_nil?: false, constraints: [max_length: 255]]},
-      {:event_type, :string, [allow_nil?: false, constraints: [max_length: 255]]},
+      {:event_type, AshHooks.Type.EventType, [allow_nil?: false]},
       {payload_attribute, :binary, [allow_nil?: false]},
       {:endpoint_id, :uuid, [allow_nil?: false]},
       {:subscription_id, :uuid, []},
