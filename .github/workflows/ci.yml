@@ -60,6 +60,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.toolchain.outputs.test_matrix) }}
     env:
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when the pinned Elixir includes the build-lock port fix (elixir-lang/elixir#15765).
       MIX_ENV: test
       ASH_HOOKS_NO_OPTIONAL: ${{ matrix.no_optional }}
     steps:
@@ -93,6 +94,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.toolchain.outputs.test_matrix) }}
     env:
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when the pinned Elixir includes the build-lock port fix (elixir-lang/elixir#15765).
       MIX_ENV: test
       ASH_HOOKS_NO_OPTIONAL: ${{ matrix.no_optional }}
     steps:
@@ -125,6 +127,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 12 # twice the slowest cold green, 350s on run 44211163274
     env:
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when the pinned Elixir includes the build-lock port fix (elixir-lang/elixir#15765).
       MIX_ENV: test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -160,6 +163,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.toolchain.outputs.postgres_matrix) }}
     env:
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when the pinned Elixir includes the build-lock port fix (elixir-lang/elixir#15765).
       MIX_ENV: test
       ASH_HOOKS_POSTGRES: "1"
       ASH_HOOKS_TEST_PG_HOST: 127.0.0.1
@@ -230,6 +234,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15 # twice the slowest cold green, 441s on run 44211163274
     env:
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when the pinned Elixir includes the build-lock port fix (elixir-lang/elixir#15765).
       MIX_ENV: test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -255,6 +260,8 @@ jobs:
     timeout-minutes: 90 # no green run yet with shared qualification
     permissions:
       contents: read
+    env:
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when the pinned Elixir includes the build-lock port fix (elixir-lang/elixir#15765).
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -304,6 +311,8 @@ jobs:
     needs: [toolchain, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 9 # twice the slowest green, 259s on run 43689655434; the notebook now builds its SQLite NIF, measure on its first green run
+    env:
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when the pinned Elixir includes the build-lock port fix (elixir-lang/elixir#15765).
     services:
       receiver:
         image: ghcr.io/tarampampam/webhook-tester:2.3.0@sha256:85818267b450d3d386cad6510c561e09b974183ed2832c373bc83b125fc1b221
@@ -353,6 +362,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5 # the five-minute floor; the slowest cold green was 116s on run 44213063258
     env:
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when the pinned Elixir includes the build-lock port fix (elixir-lang/elixir#15765).
       OSV_SCANNER_VERSION: "2.7.1"
       OSV_SCANNER_SHA256: fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
       GITLEAKS_VERSION: "8.30.1"
@@ -443,6 +453,8 @@ jobs:
     needs: toolchain
     runs-on: ubuntu-24.04
     timeout-minutes: 7 # twice the slowest cold green, 201s on run 44211163274
+    env:
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when the pinned Elixir includes the build-lock port fix (elixir-lang/elixir#15765).
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

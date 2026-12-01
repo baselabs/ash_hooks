@@ -59,6 +59,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.toolchain.outputs.test_matrix) }}
     env:
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when the pinned Elixir includes the build-lock port fix (elixir-lang/elixir#15765).
       MIX_ENV: test
       ASH_HOOKS_NO_OPTIONAL: ${{ matrix.no_optional }}
       KEY: test-${{ matrix.elixir }}-${{ matrix.otp }}-noopt-${{ matrix.no_optional }}
@@ -107,6 +108,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5 # the five-minute floor; the slowest green was 115s on run 44196835879
     env:
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when the pinned Elixir includes the build-lock port fix (elixir-lang/elixir#15765).
       MIX_ENV: test
     steps:
       - name: Refuse any ref but the default branch
@@ -153,6 +155,8 @@ jobs:
     needs: toolchain
     runs-on: ubuntu-24.04
     timeout-minutes: 5 # twice the slowest green, 141s on run 44196835879
+    env:
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when the pinned Elixir includes the build-lock port fix (elixir-lang/elixir#15765).
     steps:
       - name: Refuse any ref but the default branch
         env:

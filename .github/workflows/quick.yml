@@ -44,6 +44,7 @@ jobs:
     # measure again on the first cold green.
     timeout-minutes: 39
     env:
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when the pinned Elixir includes the build-lock port fix (elixir-lang/elixir#15765).
       MIX_ENV: test
       ASH_HOOKS_TEST_PG_HOST: 127.0.0.1
       ASH_HOOKS_TEST_PG_PORT: "5432"
