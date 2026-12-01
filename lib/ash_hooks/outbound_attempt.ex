@@ -58,7 +58,7 @@ defmodule AshHooks.OutboundAttempt do
   runtime's internal calls bypass authorization by design.
   """
 
-  alias AshHooks.{Keyset, Tenancy}
+  alias AshHooks.Keyset
 
   require Ash.Query
 

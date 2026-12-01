@@ -25,8 +25,8 @@ action name or a name of the wrong action kind. Omit `:action` or pass
 `action: nil` to select the primary read.
 
 Discard any stored 3.x cursors and restart from the first page. Treat
-`:next_cursor` as opaque. Remove calls to the former `AshHooks.Keyset` cursor
-helpers and use the history list functions to obtain cursors. Add
+`:next_cursor` as opaque. Replace calls to the former cursor encoding and
+decoding helpers with the history list functions. Add
 `pagination keyset?: true` to any custom read action used for a history list.
 The requested limit can be any positive integer. Ash caps it at the selected
 action's `max_page_size` (default 250). Configure that action for larger pages.
