@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.Type.EventType do
   @moduledoc "The outbound event type stored verbatim in webhook ledgers."
 

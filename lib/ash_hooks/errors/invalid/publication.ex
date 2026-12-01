@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.Errors.Invalid.Publication do
   @moduledoc "A declared publication could not be accepted by the outbox."
 
