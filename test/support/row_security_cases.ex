@@ -1101,7 +1101,8 @@ defmodule AshHooks.Test.RowSecurityCases do
 
     assert {:ok, %{attempts: 5}} = EndpointHealth.stats(ctx.attempt, opts ++ [authorize?: false])
 
-    assert {:error, %Forbidden{}} = Ingress.counts(ctx.inbound, opts ++ [action: :blocked_history])
+    assert {:error, %Forbidden{}} =
+             Ingress.counts(ctx.inbound, opts ++ [action: :blocked_history])
     assert {:error, %Forbidden{}} = Ingress.counts(ctx.inbound, system_opts)
 
     assert {:ok, %{received: 5}} =

@@ -366,11 +366,13 @@ defmodule AshHooks.Ingress do
         if opts[:source], do: ingress_eq(query, :provider, opts[:source]), else: query
       end)
 
-    with {:ok, action} <- Ash.Helpers.get_action(resource, opts, :read) do
-      read_opts = opts |> Phase.read_options(tenant) |> Keyword.put(:action, action.name)
-      Phase.run(query, tenant, &Ash.aggregate(&1, count_aggregates(resource), read_opts))
-    else
-      {:error, error} -> {:error, Ash.Error.to_error_class(error)}
+    case Ash.Helpers.get_action(resource, opts, :read) do
+      {:ok, action} ->
+        read_opts = opts |> Phase.read_options(tenant) |> Keyword.put(:action, action.name)
+        Phase.run(query, tenant, &Ash.aggregate(&1, count_aggregates(resource), read_opts))
+
+      {:error, error} ->
+        {:error, Ash.Error.to_error_class(error)}
     end
   rescue
     error -> {:error, Ash.Error.to_error_class(error)}

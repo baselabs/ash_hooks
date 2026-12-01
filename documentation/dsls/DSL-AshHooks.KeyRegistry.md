@@ -55,8 +55,8 @@ application access to the machine write actions. Retirement returns
 the owner write rolls back. Repair the owner/registry inconsistency before
 retrying retirement; do not bypass the registry transition.
 
-These functions perform system operations with `authorize?: false`.
-Authorize application callers before exposing them.
+Authorize application callers before exposing lifecycle operations. The
+sweep, rearm, and prune operations run with `authorize?: false`.
 
 
 ## key_registry
