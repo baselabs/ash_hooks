@@ -4,9 +4,8 @@
 
 defmodule AshHooks.Endpoint do
   alias Ash.Resource.Info, as: ResourceInfo
-  alias AshHooks.Endpoint.Url
+  alias AshHooks.Endpoint.{Info, Url}
   alias AshHooks.Keys
-  alias AshHooks.Endpoint.Info
   alias Spark.Dsl.Extension
 
   @moduledoc """

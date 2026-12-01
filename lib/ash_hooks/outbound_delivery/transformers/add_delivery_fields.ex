@@ -16,6 +16,7 @@ defmodule AshHooks.OutboundDelivery.Transformers.AddDeliveryFields do
   use Spark.Dsl.Transformer
 
   alias Ash.Resource.Builder
+  alias AshHooks.OutboundDelivery.Info
   alias Spark.Dsl.{Extension, Transformer}
   alias Spark.Error.DslError
 
@@ -34,7 +35,7 @@ defmodule AshHooks.OutboundDelivery.Transformers.AddDeliveryFields do
   end
 
   def attributes_spec(state) do
-    payload = AshHooks.OutboundDelivery.Info.outbound_delivery_payload_attribute!(state)
+    payload = Info.outbound_delivery_payload_attribute!(state)
 
     resend =
       if Extension.get_opt(state, [:outbound_delivery], :resend_tracking, :off) == :on,
@@ -66,8 +67,7 @@ defmodule AshHooks.OutboundDelivery.Transformers.AddDeliveryFields do
   defp check_payload_attribute(dsl_state) do
     resource = Transformer.get_persisted(dsl_state, :resource)
 
-    payload_attribute =
-      AshHooks.OutboundDelivery.Info.outbound_delivery_payload_attribute!(dsl_state)
+    payload_attribute = Info.outbound_delivery_payload_attribute!(dsl_state)
 
     reserved =
       (Enum.map(base_attributes_spec(payload_attribute), &elem(&1, 0)) -- [payload_attribute]) ++

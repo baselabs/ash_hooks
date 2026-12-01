@@ -71,6 +71,7 @@ defmodule AshHooks.Dispatcher do
 
   alias AshHooks.Errors.Unknown.UnknownError
   alias AshHooks.{Event, Info, OutboundBinding, OutboundEvent, PrimaryKey, Subscription, Tenancy}
+  alias AshHooks.Type.EventType
   alias Spark.Dsl.Extension
 
   @typedoc """
@@ -1248,7 +1249,7 @@ defmodule AshHooks.Dispatcher do
   # break the signing delimiter invariant downstream).
   defp cast_event(%Event{} = event) do
     with :ok <- check_event_field(event.id, "id", &valid_event_id?/1),
-         :ok <- check_event_field(event.type, "type", &AshHooks.Type.EventType.valid?/1),
+         :ok <- check_event_field(event.type, "type", &EventType.valid?/1),
          :ok <- check_event_field(event.payload, "payload", &(is_binary(&1) and &1 != "")),
          :ok <- check_event_field(event.metadata, "metadata", &is_map/1) do
       {:ok, event}

@@ -89,8 +89,8 @@ defmodule AshHooks.Delivery do
   alias AshHooks.Errors.Unknown.{KeyUnavailable, UnknownError}
   alias AshHooks.Http.{Headers, Request}
   alias AshHooks.KeyRegistry.Transitions
-  alias AshHooks.OutboundAttempt.Info, as: AttemptInfo
   alias AshHooks.{Keyset, OutboundBinding, PrimaryKey, RepoBinding, Signing, Tenancy}
+  alias AshHooks.OutboundAttempt.Info, as: AttemptInfo
   alias Spark.Dsl.Extension
 
   # Secret markers are

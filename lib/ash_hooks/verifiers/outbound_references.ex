@@ -28,18 +28,7 @@ defmodule AshHooks.Verifiers.OutboundReferences do
 
     for action <- Verifier.get_entities(state, [:actions]),
         %{change: {Publish, opts}} <- Map.get(action, :changes, []) do
-      outbox =
-        case Publish.validate_options(opts) do
-          {:ok, opts} ->
-            opts[:outbox]
-
-          {:error, error} ->
-            raise DslError,
-              module: owner,
-              path: [:actions, action.name],
-              message: Exception.message(error)
-        end
-
+      outbox = publish_outbox!(opts, owner, action.name)
       Code.ensure_compiled!(outbox)
       outbox_layer = Ash.DataLayer.data_layer(outbox)
 
@@ -58,6 +47,19 @@ defmodule AshHooks.Verifiers.OutboundReferences do
           message:
             "Publish requires the same transactional data layer and write repository as its outbox"
       end
+    end
+  end
+
+  defp publish_outbox!(opts, owner, action_name) do
+    case Publish.validate_options(opts) do
+      {:ok, opts} ->
+        opts[:outbox]
+
+      {:error, error} ->
+        raise DslError,
+          module: owner,
+          path: [:actions, action_name],
+          message: Exception.message(error)
     end
   end
 

@@ -56,7 +56,7 @@ defmodule AshHooks.KeyRegistry do
   Authorize application callers before exposing them.
   """
 
-  alias AshHooks.KeyRegistry.{Storage, Transitions}
+  alias AshHooks.KeyRegistry.{Info, Storage, Transitions}
   alias AshHooks.{Phase, PrimaryKey, Tenancy}
   require Ash.Query
   import Bitwise, only: [<<<: 2]
@@ -95,7 +95,7 @@ defmodule AshHooks.KeyRegistry do
     with :ok <- Phase.outside_transaction(registry),
          {:ok, tenant} <- Tenancy.resolve([registry], opts[:tenant]) do
       now = Transitions.now(opts)
-      timeout = AshHooks.KeyRegistry.Info.key_registry_issue_timeout!(registry)
+      timeout = Info.key_registry_issue_timeout!(registry)
 
       issued = registry |> Storage.query() |> Ash.Query.filter(state == :issued)
       attached = registry |> Storage.query() |> Ash.Query.filter(state == :attached)

@@ -72,6 +72,7 @@ defmodule AshHooks.Subscription do
   """
 
   alias Ash.Error.Changes.InvalidAttribute
+  alias AshHooks.Subscription.Info
   alias AshHooks.Type.EventFilters
   alias Spark.Dsl.Extension
 
@@ -153,7 +154,7 @@ defmodule AshHooks.Subscription do
   """
   @spec validate_filters(module(), term()) :: :ok | {:error, Exception.t()}
   def validate_filters(resource, filters) do
-    keys = AshHooks.Subscription.Info.subscription_filter_attributes!(resource)
+    keys = Info.subscription_filter_attributes!(resource)
 
     case EventFilters.cast_input(filters, keys: keys) do
       {:ok, _filters} ->

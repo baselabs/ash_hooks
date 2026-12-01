@@ -6,13 +6,15 @@ defmodule AshHooks.Phase do
   @moduledoc false
 
   alias Ash.Error.Unknown.UnknownError
+  alias Ash.Scope.ToOpts
+  alias Spark.Options.ValidationError
 
   @read_options [:action, :actor, :authorize?, :context, :scope, :tracer]
   @read_options_schema Spark.Options.new!(
                          action: [type: :atom],
                          authorize?: [type: :boolean],
                          context: [type: :map],
-                         scope: [type: {:or, [nil, {:protocol, Ash.Scope.ToOpts}]}],
+                         scope: [type: {:or, [nil, {:protocol, ToOpts}]}],
                          tracer: [type: {:wrap_list, {:behaviour, Ash.Tracer}}],
                          limit: [type: :pos_integer, default: 50],
                          after: [type: {:or, [nil, :string]}]
@@ -26,8 +28,7 @@ defmodule AshHooks.Phase do
         {:ok, Keyword.merge(opts, validated)}
       end
     else
-      {:error,
-       Spark.Options.ValidationError.exception(message: "expected read options as a keyword list")}
+      {:error, ValidationError.exception(message: "expected read options as a keyword list")}
     end
   end
 
@@ -40,7 +41,7 @@ defmodule AshHooks.Phase do
   defp scope_tenant(nil), do: nil
 
   defp scope_tenant(scope) do
-    case Ash.Scope.ToOpts.get_tenant(scope) do
+    case ToOpts.get_tenant(scope) do
       {:ok, tenant} -> tenant
       :error -> nil
     end
@@ -58,7 +59,7 @@ defmodule AshHooks.Phase do
 
   defp add_scope_tracer(opts) do
     with scope when not is_nil(scope) <- opts[:scope],
-         {:ok, tracer} when not is_nil(tracer) <- Ash.Scope.ToOpts.get_tracer(scope) do
+         {:ok, tracer} when not is_nil(tracer) <- ToOpts.get_tracer(scope) do
       Keyword.update(opts, :tracer, tracer, &(List.wrap(&1) ++ List.wrap(tracer)))
     else
       _ -> opts
