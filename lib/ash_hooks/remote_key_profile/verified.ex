@@ -4,9 +4,11 @@ defmodule AshHooks.RemoteKeyProfile.Verified do
 
   `source` is the signed SNS topic ARN or the enrolled JWS issuer and audience.
   `identity` matches the identity Ingress derives for the same message.
-  `payload` contains the verified JWS claims or the full SNS envelope. Only
-  the fields covered by the SNS signature can be trusted. For example, SNS
-  does not sign `UnsubscribeURL`.
+  `payload` contains the verified JWS claims, or only the SNS envelope fields
+  the signature covers (for example `Type`, `MessageId`, `TopicArn`,
+  `Message`, `Timestamp`, and `Subject`, `SubscribeURL` or `Token` when
+  signed). Unsigned SNS fields such as `MessageAttributes` and
+  `UnsubscribeURL` are never included.
   """
 
   @derive {Inspect, except: [:payload]}

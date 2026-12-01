@@ -12,7 +12,7 @@ defmodule AshHooks.VerificationKeys.FieldSignature do
   @locator_path ~r/\ASimpleNotificationService-[0-9a-f]+\.pem\z/
 
   @derive {Inspect, only: [:facts, :unix_ms]}
-  defstruct [:fields, :facts, :unix_ms, :url, :signature, :payload]
+  defstruct [:fields, :facts, :unix_ms, :url, :signature]
 
   def candidate(body, decoder, format) do
     with {:ok, payload} <- decode(body, decoder),
@@ -25,8 +25,7 @@ defmodule AshHooks.VerificationKeys.FieldSignature do
          facts: Map.take(payload, @facts),
          unix_ms: unix_ms,
          url: url,
-         signature: signature,
-         payload: payload
+         signature: signature
        }}
     else
       {:error, _} = error -> error

@@ -125,7 +125,7 @@ defmodule AshHooks.VerificationKeys do
       source: candidate.facts["TopicArn"],
       identity: identity,
       signed_at_ms: candidate.unix_ms,
-      payload: candidate.payload
+      payload: candidate.fields
     }
   end
 

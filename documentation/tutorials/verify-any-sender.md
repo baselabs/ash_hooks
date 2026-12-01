@@ -1019,8 +1019,9 @@ application.
 
 The returned `AshHooks.RemoteKeyProfile.Verified` contains the enrolled source,
 the same identity Ingress derives, and the payload. For SNS, it includes the
-signed send time and the full envelope, including subscription confirmations.
-Only use signature-covered SNS fields as proof. For compact JWS it includes
+signed send time and only the envelope fields the signature covers, including
+subscription confirmations. Unsigned fields such as `MessageAttributes` are
+left out. For compact JWS it includes
 the verified claims and leaves `signed_at_ms` unset. The issuer's signed `exp`
 and `nbf` limits still apply.
 

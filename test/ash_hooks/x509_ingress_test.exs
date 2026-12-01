@@ -121,6 +121,7 @@ if Code.ensure_loaded?(Plug.Test) do
     alias AshHooks.Errors.Unknown.{KeyUnavailable, ReplayStoreUnavailable}
     alias AshHooks.Inbound.RouteBinding
     alias AshHooks.RemoteKeyProfile.Verified
+    alias AshHooks.VerificationKeys.FieldSignature
     alias AshHooks.Test.{HttpReceiver, RegistryRepo, RemoteKeyEnrollment}
     alias AshHooks.VerificationKeys.Cache
     alias AshHooks.X509IngressTest.{Domain, Host, Sender}
@@ -336,7 +337,8 @@ if Code.ensure_loaded?(Plug.Test) do
 
     def verify_only(ctx) do
       bytes = fixture("03-Notification.body")
-      payload = Jason.decode!(bytes)
+      envelope = Jason.decode!(bytes)
+      payload = Map.take(envelope, FieldSignature.signed_fields(envelope))
       topic = payload["TopicArn"]
       {:ok, signed_at, 0} = DateTime.from_iso8601(payload["Timestamp"])
       signed_at_ms = DateTime.to_unix(signed_at, :millisecond)
@@ -354,6 +356,15 @@ if Code.ensure_loaded?(Plug.Test) do
       refute inspect(verified) =~ "payload:"
       refute inspect(verified) =~ payload["Message"]
 
+      unsigned =
+        Map.merge(envelope, %{
+          "MessageAttributes" => %{"forged" => true},
+          "UnsubscribeURL" => "https://forged.example"
+        })
+
+      assert {:ok, %Verified{payload: ^payload}} =
+               RemoteKeyProfile.verify(ctx.ledger, :publisher, Jason.encode!(unsigned))
+
       assert {:ok, %Verified{payload: %{"Type" => "SubscriptionConfirmation"} = control}} =
                RemoteKeyProfile.verify(
                  ctx.ledger,
@@ -361,7 +372,7 @@ if Code.ensure_loaded?(Plug.Test) do
                  fixture("01-SubscriptionConfirmation.body")
                )
 
-      assert control == ctx.original
+      assert control == Map.take(ctx.original, FieldSignature.signed_fields(ctx.original))
       assert_receive {:http_received, %{path: path}}
       assert path == ctx.cert_path
       refute_receive {:http_received, _}, 30
