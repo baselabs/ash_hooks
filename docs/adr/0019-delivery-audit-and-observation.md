@@ -42,10 +42,12 @@ persist inbound request headers.
 
 Delivery, attempt, inbound receipt, and event list APIs use tenant preflight
 and newest-first Ash keyset pagination with the complete primary key as the
-tiebreak. Malformed cursors fail as
-`:invalid_cursor`; a full last page still carries a cursor. Timestamps and an
-id attribute are required by these query contracts. Event logs have independent
-retention. Pruning deliveries with joined attempt history rolls back the batch
+tiebreak, including composite primary keys. History list actions enable
+keyset pagination and cap the page size at their `max_page_size` (default 250).
+An undecodable binary cursor returns `:invalid_cursor`, and a full last page
+still carries a cursor. Delivery, inbound receipt, and event lists require
+`inserted_at`. Attempt lists order by `attempted_at`. Event logs have
+independent retention. Pruning deliveries with joined attempt history rolls back the batch
 if history deletion fails.
 
 With `ingress_tracking :on`,

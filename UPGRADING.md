@@ -28,7 +28,8 @@ Discard any stored 3.x cursors and restart from the first page. Treat
 `:next_cursor` as opaque. Remove calls to the former `AshHooks.Keyset` cursor
 helpers and use the history list functions to obtain cursors. Add
 `pagination keyset?: true` to any custom read action used for a history list.
-Set its `max_page_size` if you need pages larger than Ash's default of 250.
+The requested limit can be any positive integer. Ash caps it at the selected
+action's `max_page_size` (default 250). Configure that action for larger pages.
 
 ### Webhook declarations
 
@@ -43,7 +44,8 @@ bulk updates also validate filter values marked as pre-cast. To compute filters
 from the current row, use a non-atomic Ash action that computes a map and
 validates it before writing. When Ash casts an atomic expression for a filter
 or event type, it returns `Ash.Error.Changes.InvalidAttribute`. Pass literals
-directly to an atomic query bulk update so Ash runs type validation.
+directly to an atomic query bulk update so Ash runs type validation. Ash's
+`{:atomic, value}` form in a query bulk update bypasses its type checks.
 
 ### Publication changes
 

@@ -102,8 +102,8 @@ defmodule AshHooks.OutboundAttempt do
     * `:test`: `true`/`false`: filter attempts to (or exclude) test sends.
     * `:delivery_pk`: attempts of one delivery (the row's encoded key map).
     * `:from` / `:to`: `DateTime` bounds on `attempted_at` (inclusive).
-    * `:limit`: page size (default 50, max 500; anything else is
-      `{:error, :invalid_limit}`).
+    * `:limit`: positive requested page size (default 50). Ash caps it at
+      the read action's `max_page_size` (default 250).
     * `:after`: the cursor from a previous page's `:next_cursor` (a
       malformed cursor is `{:error, :invalid_cursor}`, never a raise).
     * `:tenant`: required on multitenant resources (the named
@@ -116,10 +116,9 @@ defmodule AshHooks.OutboundAttempt do
   Unknown actions or actions of the wrong kind return Ash errors.
 
   Returns `{:ok, %{records: [row], next_cursor: binary | nil}}`.
-  The read action must enable keyset pagination. Ash applies the action's
-  maximum page size. A full page's cursor comes from its last returned row. Rows filtered by
-  policies do not affect the cursor. A policy refusal returns the Ash
-  forbidden error.
+  The read action must enable keyset pagination. A full page's cursor comes
+  from its last returned row. Rows filtered by policies do not affect the cursor.
+  A policy refusal returns the Ash forbidden error.
   """
   @spec list(module(), list_options()) ::
           {:ok, %{records: [struct()], next_cursor: binary() | nil}} | {:error, term()}

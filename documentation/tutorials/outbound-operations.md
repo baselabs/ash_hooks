@@ -158,8 +158,9 @@ Use actions that can run without required arguments. For history lists, enable
 `pagination keyset?: true` on custom actions. Ash's generated read actions
 already support keysets. For statistics, select an action that allows an
 unpaginated read. Use action filters for additional row selection. The lists
-sort newest first, break ties with the complete primary key, and apply the
-action's maximum page size.
+sort newest first and break ties with the complete primary key. They request
+50 rows by default and Ash caps the size at the action's `max_page_size`
+(default 250).
 
 The Ash domain determines the authorization default. An explicit boolean
 `:authorize?` overrides it when the domain permits an override. Use `:scope`

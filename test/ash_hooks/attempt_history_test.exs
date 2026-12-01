@@ -86,6 +86,10 @@ defmodule AshHooks.AttemptHistoryTest do
       read :offset_history do
         pagination offset?: true, required?: false
       end
+
+      read :small_history do
+        pagination keyset?: true, required?: false, max_page_size: 1
+      end
     end
   end
 
@@ -635,6 +639,20 @@ defmodule AshHooks.AttemptHistoryTest do
 
       assert [%{id: id1}] = page3
       assert id1 == Enum.at(rows, 0).id
+    end
+
+    test "the selected action caps the requested page size" do
+      endpoint = endpoint!()
+      pending_row!(endpoint, "msg_cap_1")
+      pending_row!(endpoint, "msg_cap_2")
+
+      opts = [action: :small_history, limit: 501]
+      assert {:ok, %{records: [first], next_cursor: cursor}} = AshHooks.Delivery.list(Delivery, opts)
+
+      assert {:ok, %{records: [second]}} =
+               AshHooks.Delivery.list(Delivery, opts ++ [after: cursor])
+
+      refute first.id == second.id
     end
 
     test "keysets include all parts of a composite primary key" do

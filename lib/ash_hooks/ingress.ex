@@ -199,8 +199,8 @@ defmodule AshHooks.Ingress do
   Options: `:source` (the inbound declaration's name, e.g. `:orders`),
   `:status` (a list of `AshHooks.InboundDelivery.statuses/0`),
   `:event_type`, `:from` / `:to` (`DateTime` bounds on `inserted_at`),
-  `:limit` (default 50, max 500), `:after` (the previous page's cursor),
-  and `:tenant`. The resource needs `timestamps()`.
+  `:limit` (positive requested page size, default 50), `:after` (the previous
+  page's cursor), and `:tenant`. The resource needs `timestamps()`.
 
   `:actor`, `:scope`, `:context`, and `:tracer` supply Ash read context.
   `:action` names an Ash read action. Omit it or pass `nil` for the primary read.
@@ -209,10 +209,10 @@ defmodule AshHooks.Ingress do
   the wrong kind return Ash errors.
 
   Returns `{:ok, %{records:, next_cursor:}}`.
-  The read action must enable keyset pagination. Ash applies the action's
-  maximum page size. A full page's cursor comes from its last returned row. Rows filtered by
-  policies do not affect the cursor. A policy refusal returns the Ash
-  forbidden error.
+  The read action must enable keyset pagination. Ash caps the requested size
+  at the action's `max_page_size` (default 250). A full page's cursor comes from
+  its last returned row. Rows filtered by policies do not affect the cursor.
+  A policy refusal returns the Ash forbidden error.
   """
   @spec list(module(), list_options()) ::
           {:ok, %{records: [struct()], next_cursor: binary() | nil}} | {:error, term()}

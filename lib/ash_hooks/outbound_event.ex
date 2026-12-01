@@ -77,8 +77,8 @@ defmodule AshHooks.OutboundEvent do
   Lists logged events by filter with keyset pagination (newest first).
 
   Options: `:event_type`, `:event_uuid`, `:from` / `:to` (`DateTime`
-  bounds on `inserted_at`, inclusive), `:limit` (default 50, max 500),
-  `:after` (the previous page's cursor), and `:tenant` (the tenancy
+  bounds on `inserted_at`, inclusive), `:limit` (positive requested page size,
+  default 50), `:after` (the previous page's cursor), and `:tenant` (the tenancy
   pre-flight applies).
 
   `:actor`, `:scope`, `:context`, and `:tracer` supply Ash read context.
@@ -88,10 +88,10 @@ defmodule AshHooks.OutboundEvent do
   the wrong kind return Ash errors.
 
   Returns `{:ok, %{records:, next_cursor:}}`.
-  The read action must enable keyset pagination. Ash applies the action's
-  maximum page size. A full page's cursor comes from its last returned row. Rows filtered by
-  policies do not affect the cursor. A policy refusal returns the Ash
-  forbidden error.
+  The read action must enable keyset pagination. Ash caps the requested size
+  at the action's `max_page_size` (default 250). A full page's cursor comes from
+  its last returned row. Rows filtered by policies do not affect the cursor.
+  A policy refusal returns the Ash forbidden error.
   """
   @spec list(module(), list_options()) ::
           {:ok, %{records: [struct()], next_cursor: binary() | nil}} | {:error, term()}

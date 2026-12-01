@@ -23,8 +23,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Operational reads return Spark errors for invalid read options and Ash errors
   for action resolution. A nil action selects the primary read.
 - History page cursors now use Ash's keysets, including composite primary
-  keys. History actions must enable keyset pagination and their page size
-  caps apply.
+  keys. History actions must enable keyset pagination. Their
+  `max_page_size` caps the request (default 250).
 - The Publish change validates its options with Spark and returns an Ash
   invalid error for known outbox refusals.
 - Outbound event types share one Ash type in construction, dispatch, and
