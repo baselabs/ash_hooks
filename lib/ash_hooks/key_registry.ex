@@ -54,8 +54,8 @@ defmodule AshHooks.KeyRegistry do
   the owner write rolls back. Repair the owner/registry inconsistency before
   retrying retirement; do not bypass the registry transition.
 
-  These functions perform system operations with `authorize?: false`.
-  Authorize application callers before exposing them.
+  Authorize application callers before exposing lifecycle operations. The
+  sweep, rearm, and prune operations run with `authorize?: false`.
   """
 
   alias AshHooks.KeyRegistry.{Info, Storage, Transitions}
@@ -108,21 +108,31 @@ defmodule AshHooks.KeyRegistry do
       with {:ok, counts} <- scan(issued, tenant, retire, %{destroyed: 0, retired: 0}),
            {:ok, counts} <- scan(attached, tenant, retire, counts),
            {:ok, counts} <- scan(retired, tenant, destroy, counts),
-           {:ok, failed} <- pending(registry, tenant: tenant) do
+           {:ok, failed} <- pending(registry, tenant: tenant, authorize?: false) do
         {:ok, Map.put(counts, :destroy_failed, length(failed))}
       end
     end
   end
 
-  @doc "Lists final destruction failures for the supplied `:tenant`."
+  @doc """
+  Lists final destruction failures for the supplied tenant.
+
+  Pass `:actor`, `:scope`, `:context`, and `:tracer` for Ash read context.
+  `:action` selects an Ash read action and defaults to the primary read.
+  `:authorize?` overrides the Ash domain's default when permitted.
+  Invalid read options return `{:error, %Spark.Options.ValidationError{}}`.
+  """
   @spec pending(module(), keyword()) :: {:ok, [struct()]} | {:error, term()}
   def pending(registry, opts \\ []) do
-    with {:ok, tenant} <- Tenancy.resolve([registry], opts[:tenant]) do
+    with {:ok, opts} <- Phase.validate_read_options(opts),
+         {:ok, tenant} <- Phase.read_tenant(registry, opts) do
+      read_opts = Phase.read_options(opts, tenant)
+
       Storage.phase(registry, registry, tenant, fn ->
         registry
         |> Storage.query()
         |> Ash.Query.filter(state == :destroy_failed)
-        |> Ash.read(authorize?: false, tenant: tenant)
+        |> Ash.read(read_opts)
       end)
     end
   end

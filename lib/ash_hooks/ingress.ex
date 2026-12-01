@@ -289,15 +289,24 @@ defmodule AshHooks.Ingress do
   end
 
   @doc """
-  Counts the inbound story over a window (`:from` / `:to` on
-  `inserted_at`, inclusive; `:source` optional; `:tenant` applies):
+  Counts observations in the inbound ledger. The `:from` and `:to` bounds
+  are inclusive on `inserted_at` and default to the last 24 hours. Use
+  `:source` to filter by inbound declaration name. Multitenant ledgers
+  require a tenant, supplied through `:tenant` or `:scope`.
 
+  Counts use the rows admitted by the selected Ash read action and its
+  policies. Pass `:actor`, `:scope`, `:context`, and `:tracer` for Ash read
+  context. Omit `:action` or pass `nil` for the primary read. A boolean
+  `:authorize?` overrides the Ash domain's default when permitted.
+
+  Invalid read options return `{:error, %Spark.Options.ValidationError{}}`.
+  Action, authorization, and storage failures return Ash errors.
 
   <!-- not-run: These sample counts require a host ledger with stored receipts and a selected time range. -->
 
       {:ok,
        %{received: 120, processed: 100, duplicates: 18, failed_verification: 2, handler_failures: 3}} =
-        AshHooks.Ingress.counts(MyApp.Ledger, from: an_hour_ago)
+        AshHooks.Ingress.counts(MyApp.Ledger, from: an_hour_ago, scope: reader_scope)
 
   `received` counts the window's accepted rows (rejection rows are excluded
   because a refused request was never received); `processed` and
@@ -308,7 +317,7 @@ defmodule AshHooks.Ingress do
   them both report 0. Paused sources, unavailable custody keys, and
   unrecognized callback failures are excluded from rejection rows and their count.
   Window counts run as data-layer count and sum aggregates, without loading
-  ledger rows or payloads into application memory. A storage read failure returns `{:error, reason}`; zero counts mean the read
+  ledger rows or payloads into application memory. Zero counts mean the read
   succeeded and found no matching observations.
   """
   @spec counts(module(), keyword()) ::
@@ -322,9 +331,8 @@ defmodule AshHooks.Ingress do
            }}
           | {:error, term()}
   def counts(resource, opts \\ []) do
-    alias AshHooks.Tenancy
-
-    with {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
+    with {:ok, opts} <- Phase.validate_read_options(opts),
+         {:ok, tenant} <- Phase.read_tenant(resource, opts),
          :ok <- require_timestamps(resource),
          {:ok, counts} <- window_counts(resource, opts, tenant) do
       {:ok, Map.merge(%{duplicates: 0, failed_verification: 0}, counts)}
@@ -351,15 +359,19 @@ defmodule AshHooks.Ingress do
     from = Keyword.get(opts, :from) || DateTime.add(now, -86_400, :second)
     to = Keyword.get(opts, :to) || now
 
-    AshHooks.Phase.run(
+    query =
       resource
       |> Ash.Query.filter(inserted_at >= ^from and inserted_at <= ^to)
       |> then(fn query ->
         if opts[:source], do: ingress_eq(query, :provider, opts[:source]), else: query
-      end),
-      tenant,
-      &Ash.aggregate(&1, count_aggregates(resource), authorize?: false, tenant: tenant)
-    )
+      end)
+
+    with {:ok, action} <- Ash.Helpers.get_action(resource, opts, :read) do
+      read_opts = opts |> Phase.read_options(tenant) |> Keyword.put(:action, action.name)
+      Phase.run(query, tenant, &Ash.aggregate(&1, count_aggregates(resource), read_opts))
+    else
+      {:error, error} -> {:error, Ash.Error.to_error_class(error)}
+    end
   rescue
     error -> {:error, Ash.Error.to_error_class(error)}
   end

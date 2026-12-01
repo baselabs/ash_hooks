@@ -48,13 +48,15 @@ defmodule AshHooks.Phase do
   end
 
   def read(input, tenant, opts, page \\ false) do
-    read_opts =
-      opts
-      |> Keyword.take(@read_options)
-      |> Keyword.merge(tenant: tenant, page: page)
-      |> add_scope_tracer()
-
+    read_opts = opts |> read_options(tenant) |> Keyword.put(:page, page)
     run(input, tenant, &Ash.read(&1, read_opts))
+  end
+
+  def read_options(opts, tenant) do
+    opts
+    |> Keyword.take(@read_options)
+    |> Keyword.put(:tenant, tenant)
+    |> add_scope_tracer()
   end
 
   defp add_scope_tracer(opts) do

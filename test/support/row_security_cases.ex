@@ -279,7 +279,18 @@ defmodule AshHooks.Test.RowSecurityCases do
       end
     )
 
-    compile_resource(ctx, ctx.registry, [AshHooks.KeyRegistry], quote(do: nil))
+    compile_resource(
+      ctx,
+      ctx.registry,
+      [AshHooks.KeyRegistry],
+      quote do
+        policies do
+          policy action_type(:read) do
+            authorize_if(actor_attribute_equals(:id, "operator"))
+          end
+        end
+      end
+    )
 
     compile_resource(
       ctx,
@@ -555,7 +566,7 @@ defmodule AshHooks.Test.RowSecurityCases do
       if AshHooks.KeyRegistry in extensions, do: quote(do: nil), else: quote(do: timestamps())
 
     authorizers =
-      if module in [ctx.delivery, ctx.attempt, ctx.event_log, ctx.inbound],
+      if module in [ctx.delivery, ctx.attempt, ctx.event_log, ctx.inbound, ctx.registry],
         do: [Ash.Policy.Authorizer],
         else: []
 
@@ -1019,6 +1030,11 @@ defmodule AshHooks.Test.RowSecurityCases do
                ctx.attempt,
                opts ++ [from: history_time(4), to: history_time(4)]
              )
+
+    assert {:ok, %{received: 2}} = Ingress.counts(ctx.inbound, opts)
+
+    assert {:ok, %{received: 1}} =
+             Ingress.counts(ctx.inbound, opts ++ [action: :filtered_history])
   end
 
   defp history_lists(ctx) do
@@ -1085,10 +1101,25 @@ defmodule AshHooks.Test.RowSecurityCases do
 
     assert {:ok, %{attempts: 5}} = EndpointHealth.stats(ctx.attempt, opts ++ [authorize?: false])
 
+    assert {:error, %Forbidden{}} = Ingress.counts(ctx.inbound, opts ++ [action: :blocked_history])
+    assert {:error, %Forbidden{}} = Ingress.counts(ctx.inbound, system_opts)
+
+    assert {:ok, %{received: 5}} =
+             Ingress.counts(ctx.inbound, opts ++ [action: :blocked_history, authorize?: false])
+
+    assert {:error, :tenant_required} =
+             Ingress.counts(ctx.inbound, scope: %{actor: opts[:actor]})
+
     assert {:error, :tenant_required} = Delivery.list(ctx.delivery, scope: %{actor: opts[:actor]})
 
     {context, parent} = capture_spans()
     scope = Map.put(Map.new(list_opts), :tracer, RowSecurityTracer)
+
+    assert {:ok, %{received: 2}} =
+             Ingress.counts(ctx.inbound, now: opts[:now], scope: scope, tracer: [], action: nil)
+
+    aggregate_span = Ash.Domain.Info.span_name(ctx.domain, ctx.inbound, :aggregate)
+    assert_received {:span, %{pid: ^parent, context: ^context, type: :action, name: ^aggregate_span}}
 
     assert {:ok, %{records: [_, _]}} = Delivery.list(ctx.delivery, scope: scope, tracer: [])
     assert_received {:span, %{pid: ^parent, context: ^context, type: :action}}
@@ -1118,6 +1149,10 @@ defmodule AshHooks.Test.RowSecurityCases do
         &EndpointHealth.stats(ctx.attempt, &1),
         opts ++ [endpoint_id: Ash.UUID.generate()]
       )
+    end)
+
+    temporarily_unavailable(ctx, ctx.inbound, fn ->
+      assert_invalid_history_options(&Ingress.counts(ctx.inbound, &1), opts)
     end)
   end
 
@@ -1445,7 +1480,7 @@ defmodule AshHooks.Test.RowSecurityCases do
     end)
 
     temporarily_unavailable(ctx, ctx.inbound, fn ->
-      assert {:error, _} = Ingress.counts(ctx.inbound, tenant: tenant)
+      assert {:error, _} = Ingress.counts(ctx.inbound, tenant: tenant, authorize?: false)
     end)
   end
 
@@ -1482,7 +1517,7 @@ defmodule AshHooks.Test.RowSecurityCases do
       )
 
     try do
-      result = Ingress.counts(resource, tenant: tenant)
+      result = Ingress.counts(resource, tenant: tenant, authorize?: false)
       queries = drain_window_sql([])
       assert queries != []
       assert Enum.any?(queries, &String.contains?(String.downcase(&1), "sum("))
@@ -1545,7 +1580,7 @@ defmodule AshHooks.Test.RowSecurityCases do
 
       assert Enum.sort(Enum.map(rows, & &1.id)) == Enum.sort([row.id, bad.id])
       assert Enum.all?(rows, &(&1.tenant_id == tenant))
-      assert {:ok, _} = Ingress.counts(ctx.inbound, tenant: tenant)
+      assert {:ok, _} = Ingress.counts(ctx.inbound, tenant: tenant, authorize?: false)
       assert {:ok, 0} = Ingress.reap(ctx.inbound, tenant: tenant)
       assert {:ok, _} = Ingress.plan_legacy_identity_adoption(ctx.inbound, :event, tenant: tenant)
 
@@ -2486,7 +2521,9 @@ defmodule AshHooks.Test.RowSecurityCases do
                Transitions.attach(ctx.custody_owner, issued.ref, tenant: tenant)
 
       assert attached.tenant_id == tenant
-      assert {:ok, []} = AshHooks.KeyRegistry.pending(ctx.registry, tenant: tenant)
+      operator_scope = %{tenant: tenant, actor: %{id: "operator"}}
+
+      assert {:ok, []} = AshHooks.KeyRegistry.pending(ctx.registry, scope: operator_scope)
 
       assert {:error, :not_destroy_failed} =
                AshHooks.KeyRegistry.rearm(ctx.registry, issued.ref, tenant: tenant)
@@ -2567,13 +2604,24 @@ defmodule AshHooks.Test.RowSecurityCases do
                  now: DateTime.add(DateTime.utc_now(), 3600)
                )
 
-      assert {:ok, [pending]} = AshHooks.KeyRegistry.pending(ctx.registry, tenant: tenant)
+      assert {:error, %Forbidden{}} =
+               AshHooks.KeyRegistry.pending(ctx.registry, tenant: tenant, actor: %{id: "reader"})
+
+      assert {:error, %Spark.Options.ValidationError{key: :authorize?}} =
+               AshHooks.KeyRegistry.pending(ctx.registry, tenant: tenant, authorize?: :invalid)
+
+      assert {:ok, [pending]} = AshHooks.KeyRegistry.pending(ctx.registry, scope: operator_scope)
+      failed_ref = failed.ref
+
+      assert {:ok, [%{ref: ^failed_ref}]} =
+               AshHooks.KeyRegistry.pending(ctx.registry, tenant: tenant, authorize?: false)
+
       assert pending.ref == failed.ref
       assert pending.tenant_id == tenant
       assert {:ok, rearmed} = AshHooks.KeyRegistry.rearm(ctx.registry, failed.ref, tenant: tenant)
       assert rearmed.destroy_generation == pending.destroy_generation + 1
       assert rearmed.state == :retired
-      assert {:ok, []} = AshHooks.KeyRegistry.pending(ctx.registry, tenant: tenant)
+      assert {:ok, []} = AshHooks.KeyRegistry.pending(ctx.registry, scope: operator_scope)
     end
   end
 

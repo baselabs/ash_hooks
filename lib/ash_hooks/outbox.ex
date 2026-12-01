@@ -376,11 +376,11 @@ defmodule AshHooks.Outbox do
 
   def fanout_pending(resource, batch_size, opts) do
     tenant = opts[:tenant]
-    opts = Keyword.put(opts, :batch_size, batch_size)
 
-    with {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
+    with {:ok, tenant} <- Tenancy.resolve([resource], tenant),
          :ok <- Phase.outside_transaction(resource),
-         {:ok, rows} <- list(resource, Keyword.merge(opts, state: :pending, due?: true)) do
+         {:ok, rows} <-
+           list(resource, tenant: tenant, batch_size: batch_size, due?: true, authorize?: false) do
       summary = %{done: 0, pending: 0, failed: 0, busy: 0, stale: 0, missing: 0, errors: []}
 
       summary = Enum.reduce(rows, summary, &sweep_result(&1, tenant, &2))
@@ -430,10 +430,10 @@ defmodule AshHooks.Outbox do
   end
 
   def list(resource, opts) do
-    state = Keyword.get(opts, :state, :pending)
-    limit = Keyword.get(opts, :batch_size, 100)
-
-    with {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
+    with {:ok, opts} <- Phase.validate_read_options(opts),
+         {:ok, tenant} <- Phase.read_tenant(resource, opts),
+         state = Keyword.get(opts, :state, :pending),
+         limit = Keyword.get(opts, :batch_size, 100),
          true <- state in [:pending, :failed] and is_integer(limit) and limit in 1..5_000 do
       time = now()
 
@@ -453,7 +453,7 @@ defmodule AshHooks.Outbox do
             ),
           else: query
 
-      Phase.run(query, tenant, &Ash.read(&1, authorize?: false, tenant: tenant, page: false))
+      Phase.read(query, tenant, opts)
     else
       false -> {:error, :invalid_outbox_query}
       {:error, reason} -> {:error, reason}

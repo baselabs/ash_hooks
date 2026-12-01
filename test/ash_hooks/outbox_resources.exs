@@ -247,7 +247,8 @@ defmodule AshHooks.OutboxFixtures.SQLite.Outbox do
   use Ash.Resource,
     domain: AshHooks.OutboxFixtures.SQLite.Domain,
     data_layer: AshSqlite.DataLayer,
-    extensions: [AshHooks.OutboundOutbox]
+    extensions: [AshHooks.OutboundOutbox],
+    authorizers: [Ash.Policy.Authorizer]
 
   sqlite do
     table "outbox_sqlite_publications"
@@ -265,6 +266,12 @@ defmodule AshHooks.OutboxFixtures.SQLite.Outbox do
 
   actions do
     defaults [:read]
+  end
+
+  policies do
+    policy action_type(:read) do
+      authorize_if actor_attribute_equals(:id, "operator")
+    end
   end
 
   outbox do
@@ -544,7 +551,8 @@ defmodule AshHooks.OutboxFixtures.Postgres.Outbox do
   use Ash.Resource,
     domain: AshHooks.OutboxFixtures.Postgres.Domain,
     data_layer: AshPostgres.DataLayer,
-    extensions: [AshHooks.OutboundOutbox]
+    extensions: [AshHooks.OutboundOutbox],
+    authorizers: [Ash.Policy.Authorizer]
 
   postgres do
     table "outbox_postgres_publications"
@@ -562,6 +570,12 @@ defmodule AshHooks.OutboxFixtures.Postgres.Outbox do
 
   actions do
     defaults [:read]
+  end
+
+  policies do
+    policy action_type(:read) do
+      authorize_if actor_attribute_equals(:id, "operator")
+    end
   end
 
   outbox do

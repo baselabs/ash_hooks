@@ -1799,10 +1799,24 @@ for {module, namespace} <- [
       Cases.set(f, poison.id, format_version: 99)
 
       assert {:ok, %{failed: 1, done: 1, errors: []}} =
-               AshHooks.fanout_pending(f.outbox, 2, tenant: "tenant-a")
+               AshHooks.fanout_pending(f.outbox, 2, tenant: "tenant-a", authorize?: true)
+
+      opts = [tenant: "tenant-a", state: :failed]
+
+      assert {:error, %Ash.Error.Forbidden{}} =
+               AshHooks.OutboundOutbox.list(f.outbox, opts ++ [actor: %{id: "reader"}])
+
+      assert {:error, %Spark.Options.ValidationError{key: :authorize?}} =
+               AshHooks.OutboundOutbox.list(f.outbox, opts ++ [authorize?: :invalid])
 
       assert {:ok, [%{state: :failed}]} =
-               AshHooks.OutboundOutbox.list(f.outbox, tenant: "tenant-a", state: :failed)
+               AshHooks.OutboundOutbox.list(f.outbox, opts ++ [authorize?: false])
+
+      assert {:ok, [%{state: :failed}]} =
+               AshHooks.OutboundOutbox.list(f.outbox,
+                 state: :failed,
+                 scope: %{tenant: "tenant-a", actor: %{id: "operator"}}
+               )
 
       assert :failed = Cases.fanout(f, poison.id)
 

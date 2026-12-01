@@ -111,7 +111,14 @@ defmodule AshHooks.OutboundOutbox do
       AshHooks.OutboundOutbox.Verifier
     ]
 
-  @doc "Lists pending or failed publications for one tenant, oldest due first."
+  @doc """
+  Lists pending or failed publications for one tenant, oldest due first.
+
+  Pass `:actor`, `:scope`, `:context`, and `:tracer` for Ash read context.
+  `:action` selects an unpaginated Ash read action and defaults to the
+  primary read. `:authorize?` overrides the Ash domain's default when
+  permitted. Invalid read options return `{:error, %Spark.Options.ValidationError{}}`.
+  """
   @spec list(module(), keyword()) :: {:ok, [struct()]} | {:error, term()}
   defdelegate list(resource, opts \\ []), to: AshHooks.Outbox
 
