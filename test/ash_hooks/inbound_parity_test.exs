@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.InboundParityTest do
   @moduledoc """
   Inbound parity: query inbound deliveries by source, status, event type,

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.Test.HttpReceiver do
   @moduledoc false
   # OTP's real HTTP server, not a socket peer emulating canned HTTP. Each test

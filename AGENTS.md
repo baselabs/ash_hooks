@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+
+SPDX-License-Identifier: MIT
+-->
+
 # Agents
 
 Use the pinned toolchain in `.tool-versions`. [CONTRIBUTING.md](CONTRIBUTING.md) describes
@@ -8,8 +14,8 @@ SQLite, PostgreSQL connection variables, and real receiver setup.
 Push a work branch outside `main` and `kci/**` to start `.github/workflows/quick.yml` on
 GitHub-hosted runners. Read its result once after it finishes, without polling. Fix failures in
 a new commit.
-The workflow checks formatting, runs `mix compile --warnings-as-errors` and `mix credo --strict`,
-and runs the SQLite tests chosen by `MIX_ENV=test mix covering_tests origin/main`. Changes to
+The workflow runs `mix check --except ex_unit` and the SQLite tests chosen by
+`MIX_ENV=test mix covering_tests origin/main`. Changes to
 storage, tenancy, the worker, or other PostgreSQL-dependent paths also run those tests with
 `ASH_HOOKS_POSTGRES=1` against the platform engine and a real webhook receiver.
 

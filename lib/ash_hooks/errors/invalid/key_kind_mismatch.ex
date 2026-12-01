@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.Errors.Invalid.KeyKindMismatch do
   @moduledoc """
   A custody key or pinned public key has a kind that cannot perform the requested operation.

@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+
+SPDX-License-Identifier: MIT
+-->
+
 # Verify any sender
 
 ash_hooks verifies inbound webhooks from any sender. You describe the sender's

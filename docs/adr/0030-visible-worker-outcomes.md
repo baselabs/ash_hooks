@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+
+SPDX-License-Identifier: MIT
+-->
+
 # 0030: Visible worker outcomes for absent, terminal and invalid work
 
 Status: accepted

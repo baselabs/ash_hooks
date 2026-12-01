@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.InboundDelivery.Transformers.AddLedgerIdentity do
   @moduledoc false
   # Injects the unique-ingest identity spanning provider, external event id,

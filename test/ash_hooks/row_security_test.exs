@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.RowSecurityTest.Repo do
   use AshSqlite.Repo, otp_app: :ash_hooks
   def write_transactions?, do: Application.get_env(:ash_hooks, :row_security_transactions, true)

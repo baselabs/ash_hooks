@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+
+SPDX-License-Identifier: MIT
+-->
+
 # Contributing
 
 ## Development environment
@@ -62,10 +68,13 @@ Coverage is 100% of the surface declared in `mix.exs`; whole-module exclusions a
 outside that denominator. Do not add an exclusion to hide reachable runtime behavior.
 Add a meaningful test for reachable behavior or remove an unreachable branch.
 
+Run `mix check` from the repository root before pushing. It uses the pinned toolchain
+and needs `pipx` for the REUSE license check.
+
 Push your work branch outside `main` and `kci/**` for quick checks on GitHub-hosted runners.
 Read the result once after it finishes, without polling, and fix failures in a new commit.
-The workflow checks formatting, compiles with warnings as errors, runs Credo in strict mode, and
-runs the SQLite tests chosen by `MIX_ENV=test mix covering_tests origin/main`. The selector covers
+The workflow runs `mix check --except ex_unit` and the SQLite tests chosen by
+`MIX_ENV=test mix covering_tests origin/main`. The selector covers
 changed tests and tests for changed, deleted, or renamed library modules and their direct
 dependents. Shared build and test inputs select the whole suite. For storage, tenancy,
 worker, and other PostgreSQL-dependent changes, the workflow also runs the selected tests
@@ -94,7 +103,8 @@ elixir scripts/check-ash-floor.exs --update-lock db_connection
 
 The CI precheck runs on a push to `kci/<topic>`. To land a change, a maintainer runs the
 full workflow on `kci/<full SHA>` and moves `main` only after `qualified` passes for that
-exact commit. The PostgreSQL job runs `mix precommit` as part of qualification.
+exact commit. The PostgreSQL job runs `mix check --except ex_unit --except documentation_examples`,
+the required documentation examples, and the full test suite with coverage.
 
 CI only restores build caches. The one writer is
 `.github/workflows/cache-warmer.yml`, which runs hourly on `main` and builds each

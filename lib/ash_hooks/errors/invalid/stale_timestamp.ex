@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.Errors.Invalid.StaleTimestamp do
   @moduledoc """
   The timestamp carried by a windowed provider's signature falls outside the

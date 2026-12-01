@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.InboundSourcePostgresTest do
   use ExUnit.Case, async: false
   alias AshHooks.Test.InboundSourceCases, as: Cases

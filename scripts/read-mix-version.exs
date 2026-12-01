@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 # Parse the source without loading Mix or evaluating the selected checkout.
 [path] = System.argv()
 contents = File.read!(path)

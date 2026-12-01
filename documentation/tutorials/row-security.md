@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+
+SPDX-License-Identifier: MIT
+-->
+
 # Row-level security
 
 AshHooks opens a bounded Ash transaction for each database phase. It converts

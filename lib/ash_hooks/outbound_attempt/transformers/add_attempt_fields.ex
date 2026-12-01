@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.OutboundAttempt.Transformers.AddAttemptFields do
   @moduledoc false
   # Injects the attempt-history attributes and a client-writable uuid

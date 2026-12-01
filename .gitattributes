@@ -1,2 +1,6 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 # Check out text with LF on every platform.
 * text=auto eol=lf

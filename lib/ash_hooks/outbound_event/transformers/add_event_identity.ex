@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.OutboundEvent.Transformers.AddEventIdentity do
   @moduledoc false
   # Exactly one row per event id: the "record each dispatched event

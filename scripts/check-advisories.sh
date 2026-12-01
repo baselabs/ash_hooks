@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 # Published-advisory check for one or more mix.lock files, failing closed.
 #
 #   OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=<dir> scripts/check-advisories.sh LOCK...

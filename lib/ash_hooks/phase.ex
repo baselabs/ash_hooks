@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.Phase do
   @moduledoc false
 
@@ -111,6 +115,8 @@ defmodule AshHooks.Phase do
     end
   end
 
+  # Ash supplies the data-layer module from the host resource declaration.
+  # sobelow_skip ["DOS.ModuleConcat"]
   def repo(resource) do
     info = Module.concat(Ash.DataLayer.data_layer(resource), :Info)
     info.repo(resource, :mutate)

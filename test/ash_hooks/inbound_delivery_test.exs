@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.InboundDeliveryTest do
   @moduledoc """
   Ledger-surface tests for the `AshHooks.InboundDelivery` resource extension:

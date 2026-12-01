@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+
+SPDX-License-Identifier: MIT
+-->
+
 # 0007: Synchronous inbound processing and ledger keys
 
 Status: Accepted August 21, 2026; amended November 15, 2026.

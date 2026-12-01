@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 # Public RFC 7515 A.2 JWT and deliberately malformed JWT, never credentials.
 # Exact rule/line fingerprints preserve scanning of the rest of these tests.
 test/ash_hooks/provider/verifier_contract_test.exs:generic-api-key:69

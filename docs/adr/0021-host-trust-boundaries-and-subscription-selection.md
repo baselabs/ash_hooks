@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+
+SPDX-License-Identifier: MIT
+-->
+
 # 0021: Host trust boundaries and subscription selection
 
 Status: Accepted November 15, 2026; amended November 17, 2026.

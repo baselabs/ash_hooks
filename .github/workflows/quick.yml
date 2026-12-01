@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 name: Quick
 
 on:
@@ -79,9 +83,7 @@ jobs:
             _build
           key: test-${{ needs.toolchain.outputs.elixir }}-${{ needs.toolchain.outputs.otp }}-noopt--${{ hashFiles('mix.lock') }}
       - run: mix deps.get --check-locked
-      - run: mix format --check-formatted
-      - run: mix compile --warnings-as-errors
-      - run: mix credo --strict
+      - run: mix check --except ex_unit
       - name: Select covering tests
         id: select
         run: |

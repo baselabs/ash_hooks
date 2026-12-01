@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 # Repo-local configuration for ash_hooks' own development/test app.
 # NEVER shipped: the package files list in mix.exs excludes config/, and
 # the library itself writes no `:ash` configuration — consumers own that

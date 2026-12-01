@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 # Compile the same worker used by the PostgreSQL suite so the type gate
 # analyzes the consumer code injected by AshHooks.Worker.
 if Code.ensure_loaded?(Oban) do

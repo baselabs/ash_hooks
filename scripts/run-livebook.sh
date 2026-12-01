@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 # Headless verification of a .livemd notebook: extracts the elixir cells in
 # order (Livebook evaluates them sequentially in one session; one concatenated
 # script is the same evaluation) and runs them OUTSIDE any mix project

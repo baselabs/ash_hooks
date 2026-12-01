@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.TestPostgres.Repo do
   @moduledoc false
   # The AshPostgres substrate for the :postgres-tagged consumer suite

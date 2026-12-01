@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 # Igniter is an optional dev/test dependency; the guard keeps the package
 # compiling where it is absent.
 if Code.ensure_loaded?(Igniter.Mix.Task) do
@@ -172,8 +176,11 @@ if Code.ensure_loaded?(Igniter.Mix.Task) do
     defp lexical_env(_parent, previous),
       do: add_alias(quoted_node(previous), lexical_env(previous))
 
+    # The installer reads module declarations and aliases from the host checkout.
+    # sobelow_skip ["DOS.ModuleConcat"]
     defp declared_module({:__aliases__, _, [:"Elixir" | parts]}, _env), do: Module.concat(parts)
 
+    # sobelow_skip ["DOS.ModuleConcat"]
     defp declared_module({:__aliases__, _, [first | _] = parts} = name, env)
          when is_atom(first) do
       if env.module && !Keyword.has_key?(env.aliases, Module.concat([first])) do
@@ -185,6 +192,8 @@ if Code.ensure_loaded?(Igniter.Mix.Task) do
 
     defp declared_module(name, env), do: Macro.expand(name, env)
 
+    # The alias parts come from the host checkout's quoted source.
+    # sobelow_skip ["DOS.ModuleConcat"]
     defp add_alias({:alias, meta, [{{:., _, [base, :{}]}, _, members} | _options]}, env) do
       base = Macro.expand(base, env)
 
@@ -193,6 +202,7 @@ if Code.ensure_loaded?(Igniter.Mix.Task) do
       end)
     end
 
+    # sobelow_skip ["DOS.ModuleConcat"]
     defp add_alias({:alias, meta, [module | options]}, env) do
       options = List.first(options) || []
       options = Keyword.take(options, [:as])

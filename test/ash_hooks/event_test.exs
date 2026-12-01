@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.EventTest do
   @moduledoc """
   The `%AshHooks.Event{}` contract: the outbound pipeline's unit of work.

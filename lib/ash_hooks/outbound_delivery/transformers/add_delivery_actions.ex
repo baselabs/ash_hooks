@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.OutboundDelivery.Transformers.AddDeliveryActions do
   @moduledoc false
   # Injects the delivery machine's write primitives. Conditional gates do

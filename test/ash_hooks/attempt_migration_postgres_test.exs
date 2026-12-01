@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.AttemptMigrationPostgresTest do
   @moduledoc """
   Proves the attempt-history and endpoint-capture migrations up, down, and

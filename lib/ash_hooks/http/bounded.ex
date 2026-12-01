@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.Http.Bounded do
   @moduledoc """
   The default `AshHooks.Http` adapter: HTTP/1.1 over `:gen_tcp` and `:ssl`,

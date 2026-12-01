@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 # Build and inspect the exact candidate archive in this checkout.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -35,7 +39,7 @@ with tarfile.open(fileobj=io.BytesIO(content), mode='r:gz') as inner:
     names = set(inner.getnames())
     required = {
         'README.md', 'CHANGELOG.md', 'usage-rules.md', 'UPGRADING.md',
-        'SECURITY.md', 'CONTRIBUTING.md', 'LICENSE',
+        'SECURITY.md', 'CONTRIBUTING.md', 'LICENSE', 'LICENSES/MIT.txt',
         'documentation/tutorials/get-started.md',
         'documentation/tutorials/tenancy-adoption-checklist.md',
         'documentation/tutorials/row-security.md',

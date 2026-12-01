@@ -6,6 +6,12 @@ labels: bug
 assignees: ""
 ---
 
+<!--
+SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+
+SPDX-License-Identifier: MIT
+-->
+
 **What happened** — the observed behavior, and the error/output if any.
 
 **What did you expect?**

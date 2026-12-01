@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.OutboundBinding do
   @moduledoc """
   Builds the versioned, opaque identifiers stored in outbound delivery rows.

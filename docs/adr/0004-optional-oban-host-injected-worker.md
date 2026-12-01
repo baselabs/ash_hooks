@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+
+SPDX-License-Identifier: MIT
+-->
+
 # 0004: Optional Oban and host-injected workers
 
 Status: Accepted August 20, 2026. Amended November 28, 2026.

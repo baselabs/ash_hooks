@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+
+SPDX-License-Identifier: MIT
+-->
+
 # Pinned egress
 
 `AshHooks.Egress` sends one HTTP/1.1 request over a socket it owns. Webhook

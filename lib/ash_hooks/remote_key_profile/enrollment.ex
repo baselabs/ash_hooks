@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.RemoteKeyProfile.Enrollment do
   @moduledoc """
   Supplies an installation's remote key enrollment from local runtime configuration.

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 # Plug is absent on the no-optional CI leg — the whole test module is
 # skipped there (the module itself is conditionally compiled the same way).
 if Code.ensure_loaded?(Plug.Conn) do

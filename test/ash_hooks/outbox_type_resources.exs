@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 Code.require_file("outbox_resources.exs", __DIR__)
 
 defmodule AshHooks.OutboxTypeCases.String do

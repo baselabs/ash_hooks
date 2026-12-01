@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.Provider.SignedTimestamp do
   @moduledoc """
   A timestamp projected by a successful verifier from the bytes it authenticated.

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 # Published signature test vectors, not credentials: the RFC 7515
 # Appendix A.2 example JWT and EasyPost HMACs computed over its documented
 # example body with the literal keys "test-key" and "current-key".

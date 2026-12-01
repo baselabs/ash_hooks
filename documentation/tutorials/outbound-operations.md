@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+
+SPDX-License-Identifier: MIT
+-->
+
 # Destination policies, transports, and endpoint health
 
 Continue the resources and migrations in [event recovery](outbound-recovery.md)

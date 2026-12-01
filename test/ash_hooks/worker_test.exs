@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 # Oban is absent on the no-optional CI leg — this whole module is skipped
 # there (the body_reader/installer pattern); on the optional leg it runs a
 # REAL Oban instance on the sqlite test repo (Lite engine) and proves the

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 if Code.ensure_loaded?(Plug.Conn) do
   defmodule AshHooks.PlugTest do
     use ExUnit.Case, async: false

@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+
+SPDX-License-Identifier: MIT
+-->
+
 # Multi-tenant adoption checklist
 
 ash_hooks supports Ash attribute multitenancy: pass an explicit tenant to dispatch, ingest,

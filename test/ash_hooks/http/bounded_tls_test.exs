@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.Http.BoundedTlsTest do
   @moduledoc """
   The bounded adapter's TLS leg over a LIVE CA-verified session: the

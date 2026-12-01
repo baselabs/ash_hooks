@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+
+SPDX-License-Identifier: MIT
+-->
+
 # 0011: Explicit attribute tenancy and transaction binding
 
 Status: Accepted September 24, 2026; amended November 15, 2026.

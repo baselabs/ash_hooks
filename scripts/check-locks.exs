@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 # Run with the repository's pinned Elixir: elixir scripts/check-locks.exs.
 # No dependency resolution or project compilation is needed for the check.
 Mix.start()
@@ -25,7 +29,7 @@ defmodule LockBytes do
   end
 
   defp tracked_locks do
-    {files, 0} = System.cmd("git", ["ls-files", "-z", "--", "*mix.lock*"])
+    {files, 0} = System.cmd("git", ["ls-files", "-z", "--", "*mix.lock*", ":!*mix.lock*.license"])
     paths = String.split(files, <<0>>, trim: true)
     if paths == [], do: raise("no committed Mix locks found")
     paths

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 name: CI
 
 # One run qualifies a commit: the candidate is pushed to kci/<sha>, and main
@@ -208,7 +212,7 @@ jobs:
       - name: Required documentation execution
         run: env ASH_HOOKS_DOCS_REQUIRED=1 mix test test/ash_hooks/documentation_examples_test.exs test/ash_hooks/documentation_contract_test.exs test/ash_hooks/confidentiality_test.exs
       - name: Contributor qualification
-        run: mix precommit
+        run: mix check --except ex_unit --except documentation_examples
       - name: Coverage gate (100% of the declared Mix surface)
         run: mix test --cover
       - name: Qualify the exact Ash and Spark floor

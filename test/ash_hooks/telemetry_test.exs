@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.TelemetryTest do
   # Telemetry exposes identifiers, measurements, and classified outcomes.
   # Bodies, payloads, and resolved signing secrets stay out of package events.

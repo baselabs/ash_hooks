@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.SubscriptionTypingTest do
   @moduledoc """
   Hosts can constrain subscription event types to an array of atoms. Matching

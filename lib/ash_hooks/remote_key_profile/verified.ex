@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.RemoteKeyProfile.Verified do
   @moduledoc """
   Evidence returned by `AshHooks.RemoteKeyProfile.verify/4`.

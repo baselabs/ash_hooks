@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.CoveringTestsTest do
   # Each case builds and cross-references a fixture project in child `mix`
   # processes; run them after the async suite so they do not compete with it.

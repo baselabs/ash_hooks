@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.InboundDelivery.Transformers.AddLedgerFields do
   @moduledoc false
   # Injects the ledger attributes (and a client-writable uuid primary key

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 """Check that the Mix version reader accepts exactly one literal @version without evaluating mix.exs."""
 
 from pathlib import Path

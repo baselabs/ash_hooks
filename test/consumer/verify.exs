@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 version = Application.spec(:ash_hooks, :vsn) |> to_string()
 
 # The consumer check passes the version declared in the checkout's mix.exs.

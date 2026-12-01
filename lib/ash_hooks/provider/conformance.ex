@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.Provider.Conformance do
   @moduledoc """
   An ExUnit case template for a provider's hand-written `decode_payload/2`.

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.MixProject do
   use Mix.Project
 
@@ -55,10 +59,6 @@ defmodule AshHooks.MixProject do
     ]
   end
 
-  # The landing loop runs in the test environment so test/support compiles
-  # under --warnings-as-errors too.
-  def cli, do: [preferred_envs: [precommit: :test]]
-
   def application, do: [extra_applications: [:logger, :crypto, :public_key, :ssl, :inets]]
 
   defp elixirc_paths(:test), do: ["lib", "test/support"]
@@ -103,8 +103,10 @@ defmodule AshHooks.MixProject do
         # Dev/Test
         {:igniter, "~> 0.6", only: [:dev, :test], runtime: false, optional: true},
         {:ex_doc, "~> 0.31", only: [:dev, :test], runtime: false},
+        {:ex_check, "~> 0.12", only: [:dev, :test]},
         {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
         {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
+        {:sobelow, ">= 0.0.0", only: [:dev, :test], runtime: false},
         # deps.audit: the Elixir security advisory database, alongside hex.audit.
         {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false},
         {:simple_sat, "~> 0.1", only: [:dev, :test], runtime: false},
@@ -125,7 +127,7 @@ defmodule AshHooks.MixProject do
       # are named individually (not `documentation`) so untracked files at
       # its root (.DS_Store) can never ride a glob into the tarball.
       files:
-        ~w(lib .formatter.exs mix.exs README* LICENSE* CHANGELOG* usage-rules* SECURITY* CONTRIBUTING* UPGRADING* documentation/tutorials documentation/livebooks documentation/dsls),
+        ~w(lib .formatter.exs mix.exs README* LICENSE LICENSES/MIT.txt CHANGELOG* usage-rules* SECURITY* CONTRIBUTING* UPGRADING* documentation/tutorials documentation/livebooks documentation/dsls),
       licenses: ["MIT"],
       links: %{"GitHub" => @source_url}
     ]
@@ -246,7 +248,8 @@ defmodule AshHooks.MixProject do
 
   defp aliases do
     [
-      credo: ["credo --strict"],
+      credo: "credo --strict",
+      sobelow: "sobelow --skip",
       # Regenerates the exported `locals_without_parens` in .formatter.exs and
       # the DSL references in documentation/dsls.
       "spark.generate": [
@@ -257,17 +260,6 @@ defmodule AshHooks.MixProject do
       "spark.check": [
         "spark.formatter --extensions #{@spark_extensions} --check",
         "run --no-start scripts/generate-dsl-docs.exs #{@spark_extensions} --check"
-      ],
-      precommit: [
-        "format --check-formatted",
-        "compile --warnings-as-errors",
-        "credo --strict",
-        "spark.check",
-        "docs --warnings-as-errors",
-        "cmd python3 scripts/check-document-dashes.py --docs doc",
-        "cmd ./scripts/check-package.sh",
-        # The documentation's mounting examples, compiled and run as written.
-        "test test/ash_hooks/documentation_examples_test.exs"
       ]
     ]
   end

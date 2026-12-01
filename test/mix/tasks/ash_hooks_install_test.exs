@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 # Igniter is an optional dev/test dependency (present in both CI legs of
 # this repo's own build); skipped where absent.
 if Code.ensure_loaded?(Igniter.Mix.Task) do

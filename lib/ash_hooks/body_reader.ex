@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 # Plug is an optional dependency; the guard keeps the package compiling
 # where it is absent. When the consumer's environment has Plug,
 # the module is defined and the installer's endpoint codemod wires it in.

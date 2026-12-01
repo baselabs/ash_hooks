@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.KeyRegistry do
   @moduledoc """
   Tracks opaque webhook keys that must be destroyed, using a host Ash resource.

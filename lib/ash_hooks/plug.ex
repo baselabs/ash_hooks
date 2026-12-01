@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 if Code.ensure_loaded?(Plug.Conn) do
   defmodule AshHooks.Plug do
     @moduledoc """
@@ -593,6 +597,8 @@ if Code.ensure_loaded?(Plug.Conn) do
     defp invoke(nil, _value), do: :default
     defp invoke({module, function, args}, value), do: apply(module, function, [value | args])
 
+    # Default replies have empty bodies. Host callbacks own custom response encoding.
+    # sobelow_skip ["XSS.SendResp"]
     defp answer(conn, {status, headers, body}) do
       conn
       |> Plug.Conn.merge_resp_headers(headers)

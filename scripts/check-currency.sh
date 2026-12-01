@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 # Currency check: the repo's dependency state is mechanical, not remembered.
 #
 #   * FAILS (exit 1) whenever `mix hex.outdated` shows resolver-updatable

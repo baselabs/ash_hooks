@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 # Used by `mix format`. `locals_without_parens` lists ash_hooks' own DSL calls
 # and is exported to consumers that add `:ash_hooks` to their `import_deps`.
 # `mix spark.generate` writes the list from the DSL; `mix spark.check` fails
@@ -121,7 +125,7 @@ spark_locals_without_parens = [
 [
   import_deps: [:ash, :spark],
   # Keep globs declarative: Igniter reads this config during initialization.
-  inputs: ["{mix,.formatter}.exs", "{config,lib,test}/**/*.{ex,exs}", "scripts/*.exs"],
+  inputs: ["{mix,.formatter,.check}.exs", "{config,lib,test}/**/*.{ex,exs}", "scripts/*.exs"],
   excludes: ["test/consumer/{deps,_build}/**/*.{ex,exs}"],
   locals_without_parens: spark_locals_without_parens,
   export: [locals_without_parens: spark_locals_without_parens]

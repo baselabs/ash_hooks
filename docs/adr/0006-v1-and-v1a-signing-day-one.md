@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+
+SPDX-License-Identifier: MIT
+-->
+
 # 0006: SW v1 and v1a (ed25519) signing, both schemes
 
 Status: Accepted August 20, 2026; amended August 21, 2026.

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 # Local signing/transport inspection for the ash_hooks package itself.
 # Run from the repository root:  MIX_ENV=dev elixir ops/local/send-webhook.exs
 # Or send the exact contents of a local payload file:

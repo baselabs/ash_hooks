@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.PkAcceptTest do
   @moduledoc """
   Resources can use non-writable UUIDv7 primary keys. Injected machine actions

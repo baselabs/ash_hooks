@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 # The upgrade configurations and their known-answer vectors have one runner,
 # including in the required documentation lane, which selects this file alone.
 if System.get_env("ASH_HOOKS_DOCS_REQUIRED") == "1" do

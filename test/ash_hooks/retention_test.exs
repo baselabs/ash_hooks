@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 defmodule AshHooks.RetentionTest do
   @moduledoc """
   Retention hooks (#18): prune (both ledgers — TERMINAL rows only,

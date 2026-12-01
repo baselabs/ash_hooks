@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+
+SPDX-License-Identifier: MIT
+-->
+
 # 0013: Key custody, issuance, and durable disposal
 
 Status: Accepted November 15, 2026. Amended November 28, 2026.

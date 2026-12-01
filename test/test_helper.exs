@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+#
+# SPDX-License-Identifier: MIT
+
 # Test bootstrap: the fenced-ledger tests run on a real sqlite unique index
 # (probe 2026-08-21: ETS cannot express storage-level uniqueness or
 # conditional-update atomicity). One throwaway db per run, WAL on so
