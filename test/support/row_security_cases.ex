@@ -88,6 +88,7 @@ defmodule AshHooks.Test.RowSecurityCases do
   alias AshHooks.KeyRegistry.Transitions
   alias AshHooks.Test.Documentation, as: Docs
   alias AshHooks.Test.RealReceiver
+  alias AshHooks.Test.RowSecurityTracer
   alias Spark.Dsl.Transformer
 
   def setup_postgres(namespace, repo, read_repo, shape \\ :string) do
@@ -1083,6 +1084,14 @@ defmodule AshHooks.Test.RowSecurityCases do
              )
 
     assert {:ok, %{attempts: 5}} = EndpointHealth.stats(ctx.attempt, opts ++ [authorize?: false])
+
+    assert {:error, :tenant_required} = Delivery.list(ctx.delivery, scope: %{actor: opts[:actor]})
+
+    {context, parent} = capture_spans()
+    scope = Map.put(Map.new(list_opts), :tracer, RowSecurityTracer)
+
+    assert {:ok, %{records: [_, _]}} = Delivery.list(ctx.delivery, scope: scope, tracer: [])
+    assert_received {:span, %{pid: ^parent, context: ^context, type: :action}}
   end
 
   defp assert_history_options(read, opts) do
@@ -2281,12 +2290,15 @@ defmodule AshHooks.Test.RowSecurityCases do
   end
 
   defp trace_context do
-    tracer = AshHooks.Test.RowSecurityTracer
     previous = Application.get_env(:ash, :tracer)
-    Application.put_env(:ash, :tracer, tracer)
+    Application.put_env(:ash, :tracer, RowSecurityTracer)
     on_exit(fn -> Application.put_env(:ash, :tracer, previous) end)
+    capture_spans()
+  end
+
+  defp capture_spans do
     context = make_ref()
-    tracer.set_span_context(context)
+    RowSecurityTracer.set_span_context(context)
     parent = self()
     handler = {__MODULE__, make_ref()}
 

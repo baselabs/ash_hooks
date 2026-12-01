@@ -24,8 +24,7 @@ defmodule AshHooks.Keyset do
       |> Phase.read(tenant, Keyword.put(opts, :action, action.name), page)
       |> page_result()
     else
-      {:error, error} when is_exception(error) -> {:error, Ash.Error.to_error_class(error)}
-      {:error, reason} -> {:error, reason}
+      {:error, error} -> {:error, Ash.Error.to_error_class(error)}
     end
   end
 
@@ -48,17 +47,13 @@ defmodule AshHooks.Keyset do
   defp page_result({:ok, %page{results: records, limit: limit, more?: more?}})
        when page in [KeysetPage, Offset] do
     cursor =
-      if more? or length(records) == limit do
-        case List.last(records) do
-          nil -> nil
-          record -> record.__metadata__.keyset
-        end
+      if records != [] and (more? or length(records) == limit) do
+        List.last(records).__metadata__.keyset
       end
 
     {:ok, %{records: records, next_cursor: cursor}}
   end
 
   defp page_result({:error, %Invalid{errors: [%InvalidKeyset{}]}}), do: {:error, :invalid_cursor}
-  defp page_result({:error, %InvalidKeyset{}}), do: {:error, :invalid_cursor}
   defp page_result({:error, _error} = error), do: error
 end
