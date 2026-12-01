@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
 #
 # SPDX-License-Identifier: MIT
 

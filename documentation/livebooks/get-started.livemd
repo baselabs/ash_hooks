@@ -3,7 +3,7 @@
 <!-- livebook:{"app_settings":{"access_type":"public","auto_run":true,"show_source":true,"locale":"en"}} -->
 
 <!--
-SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
 
 SPDX-License-Identifier: MIT
 -->
