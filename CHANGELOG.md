@@ -18,6 +18,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   domain's authorization default and accept Ash scope, context, and tracer options.
 - Spark reports duplicate names within each webhook declaration kind.
 - Subscription filter writes refuse atomic expressions whose results cannot be validated.
+- Operational reads return Ash errors for invalid actions and authorization
+  options. A nil action selects the primary read.
 
 ## [3.18.0] - 2026-12-01
 

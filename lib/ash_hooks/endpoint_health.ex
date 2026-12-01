@@ -65,9 +65,9 @@ defmodule AshHooks.EndpointHealth do
   is optional. Supplying `:to` alone returns `{:error, :from_required}`.
 
   `:actor`, `:scope`, `:context`, and `:tracer` supply Ash read context.
-  `:action` names a read action (default: the primary read). An unknown name or
-  a non-read action returns `{:error, :invalid_action}`. A boolean
-  `:authorize?` overrides the Ash domain's default.
+  `:action` names an Ash read action. Omit it or pass `nil` for the primary read.
+  `:authorize?` overrides the Ash domain's default. Invalid read options and
+  actions return Ash errors.
 
   Statistics use only the rows the action and its policies admit. A policy
   refusal returns the Ash forbidden error.

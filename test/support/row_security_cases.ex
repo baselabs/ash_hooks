@@ -69,7 +69,8 @@ defmodule AshHooks.Test.RowSecurityCases do
   import ExUnit.Assertions
   require Ash.Tracer
   import ExUnit.Callbacks, only: [on_exit: 1, start_supervised!: 1]
-  alias Ash.Error.Forbidden
+  alias Ash.Error.{Forbidden, Invalid, Unknown}
+  alias Ash.Error.Invalid.{InvalidActionType, NoSuchAction}
   alias Ash.Resource.Info
 
   alias AshHooks.{
@@ -1031,6 +1032,8 @@ defmodule AshHooks.Test.RowSecurityCases do
 
     for {api, resource, _fields} <- history_lists(ctx) do
       assert_history_options(&api.list(resource, &1), list_opts)
+
+      assert api.list(resource, list_opts) == api.list(resource, list_opts ++ [action: nil])
       assert {:error, %Forbidden{}} = api.list(resource, tenant: opts[:tenant])
 
       assert {:ok, %{records: [_, _]}} =
@@ -1081,9 +1084,13 @@ defmodule AshHooks.Test.RowSecurityCases do
   end
 
   defp assert_invalid_history_options(read, opts) do
-    assert {:error, :invalid_action} = read.(opts ++ [action: :missing_history])
-    assert {:error, :invalid_action} = read.(opts ++ [action: :destroy])
-    assert {:error, :invalid_authorize?} = read.(opts ++ [authorize?: "true"])
+    assert {:error, %Invalid{errors: [%NoSuchAction{}]}} =
+             read.(opts ++ [action: :missing_history])
+
+    assert {:error, %Invalid{errors: [%InvalidActionType{}]}} =
+             read.(opts ++ [action: :destroy])
+
+    assert {:error, %Unknown{}} = read.(opts ++ [authorize?: "true"])
   end
 
   def policy_history_sweep(ctx) do

@@ -6,7 +6,6 @@ defmodule AshHooks.Phase do
   @moduledoc false
 
   alias Ash.Error.Unknown.UnknownError
-  alias Ash.Resource.Info
 
   @read_options [:action, :actor, :authorize?, :context, :scope, :tracer]
 
@@ -25,21 +24,14 @@ defmodule AshHooks.Phase do
     end
   end
 
-  def read(input, tenant, opts) do
-    query = Ash.Query.new(input)
-    authorize? = Keyword.get(opts, :authorize?, true)
+  def read(input, tenant, opts, page \\ false) do
+    read_opts =
+      opts
+      |> Keyword.take(@read_options)
+      |> Keyword.merge(tenant: tenant, page: page)
+      |> add_scope_tracer()
 
-    with :ok <- validate_authorize(authorize?),
-         :ok <- validate_read_action(query.resource, Keyword.fetch(opts, :action)) do
-      read_opts =
-        opts
-        |> Keyword.take(@read_options)
-        |> Keyword.merge(tenant: tenant, page: false)
-        |> add_scope_tracer()
-
-      # Ash.read prepares the selected action with its actor and tenant inside the phase.
-      run(query, tenant, &Ash.read(&1, read_opts))
-    end
+    run(input, tenant, &Ash.read(&1, read_opts))
   end
 
   defp add_scope_tracer(opts) do
@@ -48,18 +40,6 @@ defmodule AshHooks.Phase do
       Keyword.update(opts, :tracer, tracer, &(List.wrap(&1) ++ List.wrap(tracer)))
     else
       _ -> opts
-    end
-  end
-
-  defp validate_authorize(value) when is_boolean(value), do: :ok
-  defp validate_authorize(_value), do: {:error, :invalid_authorize?}
-
-  defp validate_read_action(_resource, :error), do: :ok
-
-  defp validate_read_action(resource, {:ok, name}) do
-    case Info.action(resource, name) do
-      %{type: :read} -> :ok
-      _ -> {:error, :invalid_action}
     end
   end
 

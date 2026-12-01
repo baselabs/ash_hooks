@@ -203,9 +203,9 @@ defmodule AshHooks.Ingress do
   and `:tenant`. The resource needs `timestamps()` and an `:id`.
 
   `:actor`, `:scope`, `:context`, and `:tracer` supply Ash read context.
-  `:action` names a read action (default: the primary read). An unknown name or
-  a non-read action returns `{:error, :invalid_action}`. A boolean
-  `:authorize?` overrides the Ash domain's default.
+  `:action` names an Ash read action. Omit it or pass `nil` for the primary read.
+  `:authorize?` overrides the Ash domain's default. Invalid read options and
+  actions return Ash errors.
 
   Returns `{:ok, %{records:, next_cursor:}}`.
   A full page's cursor comes from its last returned row. Rows filtered by

@@ -30,6 +30,10 @@ Pass a literal filter map to an atomic update. To compute filters from the
 current row, use a non-atomic Ash action that computes a map and validates it
 before writing.
 
+Match Ash read errors in place of `{:error, :invalid_action}` and
+`{:error, :invalid_authorize?}`. Omit `:action` or pass `action: nil`
+to select the primary read.
+
 <a id="upgrade-3-18"></a>
 
 ## 3.17.0 → 3.18.0

@@ -177,9 +177,10 @@ defmodule AshHooks.Delivery do
     * `:tenant`: required on multitenant resources (the named
       `{:error, :tenant_required}` pre-flight otherwise).
     * `:actor`, `:scope`, `:context`, and `:tracer`: Ash read context.
-    * `:action`: the resource's read action name (default: the primary read).
-      An unknown name or a non-read action returns `{:error, :invalid_action}`.
-    * `:authorize?`: a boolean override of the Ash domain's default.
+    * `:action`: the Ash read action name. Omit it or pass `nil` for the primary read.
+    * `:authorize?`: an override of the Ash domain's default.
+
+  Invalid read options and actions return Ash errors.
 
   The resource needs `inserted_at` (add `timestamps()`) and an `:id`
   attribute (the keyset tiebreak); otherwise the call fails with the
