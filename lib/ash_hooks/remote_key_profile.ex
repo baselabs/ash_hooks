@@ -78,6 +78,8 @@ defmodule AshHooks.RemoteKeyProfile do
   For an SNS subscription that delivers to SQS, pass the original SNS
   envelope from the queue message body (with SNS raw message delivery off).
 
+  <!-- not-run: This call requires a host profile resource, a started key cache, and a signed message. -->
+
       AshHooks.RemoteKeyProfile.verify(MyApp.WebhookReceipt, :sns_signing, sqs_message.body)
 
   The caller enforces replay, age and retention policies. SNS supplies an

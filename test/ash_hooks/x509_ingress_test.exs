@@ -121,9 +121,8 @@ if Code.ensure_loaded?(Plug.Test) do
     alias AshHooks.Errors.Unknown.{KeyUnavailable, ReplayStoreUnavailable}
     alias AshHooks.Inbound.RouteBinding
     alias AshHooks.RemoteKeyProfile.Verified
-    alias AshHooks.VerificationKeys.FieldSignature
     alias AshHooks.Test.{HttpReceiver, RegistryRepo, RemoteKeyEnrollment}
-    alias AshHooks.VerificationKeys.Cache
+    alias AshHooks.VerificationKeys.{Cache, FieldSignature}
     alias AshHooks.X509IngressTest.{Domain, Host, Sender}
 
     alias __MODULE__, as: Cases
