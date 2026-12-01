@@ -12,6 +12,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Breaking
+
+- Operational history reads and endpoint health statistics follow their Ash
+  domain's authorization default and accept Ash scope, context, and tracer options.
+
 ## [3.18.0] - 2026-12-01
 
 ### Added

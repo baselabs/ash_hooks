@@ -48,6 +48,9 @@ defmodule AshHooks.EndpointHealth do
           to: DateTime.t(),
           tenant: term(),
           actor: term(),
+          scope: Ash.Scope.t(),
+          context: map(),
+          tracer: module() | [module()],
           action: atom(),
           authorize?: boolean()
         ]
@@ -61,11 +64,10 @@ defmodule AshHooks.EndpointHealth do
   and `:tenant`. When supplying explicit bounds, provide `:from`; `:to`
   is optional. Supplying `:to` alone returns `{:error, :from_required}`.
 
-  `:actor` is passed to Ash and enables authorization by default when supplied.
+  `:actor`, `:scope`, `:context`, and `:tracer` supply Ash read context.
   `:action` names a read action (default: the primary read). An unknown name or
-  a non-read action returns `{:error, :invalid_action}`. `:authorize?` overrides
-  the default (`false` when `:actor` is omitted) and must be a boolean, or the
-  function returns `{:error, :invalid_authorize?}`.
+  a non-read action returns `{:error, :invalid_action}`. A boolean
+  `:authorize?` overrides the Ash domain's default.
 
   Statistics use only the rows the action and its policies admit. A policy
   refusal returns the Ash forbidden error.
@@ -79,7 +81,7 @@ defmodule AshHooks.EndpointHealth do
   def stats(attempts_mod, opts \\ []) do
     with {:ok, endpoint_id} <- require_endpoint_id(opts[:endpoint_id]),
          :ok <- validate_bounds(opts),
-         {:ok, tenant} <- Tenancy.resolve([attempts_mod], opts[:tenant]),
+         {:ok, tenant} <- Phase.read_tenant(attempts_mod, opts),
          {:ok, rows} <- window_attempts(attempts_mod, endpoint_id, opts, tenant, opts) do
       {:ok, compute_stats(rows)}
     end
@@ -147,6 +149,7 @@ defmodule AshHooks.EndpointHealth do
     from = DateTime.add(now, -policy.failure_window_seconds, :second)
     window = [from: from, to: now]
 
+    # The sweep evaluates the tenant's whole window independently of reader policies.
     case window_attempts(attempts_mod, endpoint_id_of(endpoint), window, tenant,
            authorize?: false
          ) do

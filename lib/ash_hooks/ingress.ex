@@ -185,6 +185,9 @@ defmodule AshHooks.Ingress do
           after: String.t(),
           tenant: term(),
           actor: term(),
+          scope: Ash.Scope.t(),
+          context: map(),
+          tracer: module() | [module()],
           action: atom(),
           authorize?: boolean()
         ]
@@ -199,11 +202,10 @@ defmodule AshHooks.Ingress do
   `:limit` (default 50, max 500), `:after` (the previous page's cursor),
   and `:tenant`. The resource needs `timestamps()` and an `:id`.
 
-  `:actor` is passed to Ash and enables authorization by default when supplied.
+  `:actor`, `:scope`, `:context`, and `:tracer` supply Ash read context.
   `:action` names a read action (default: the primary read). An unknown name or
-  a non-read action returns `{:error, :invalid_action}`. `:authorize?` overrides
-  the default (`false` when `:actor` is omitted) and must be a boolean, or the
-  function returns `{:error, :invalid_authorize?}`.
+  a non-read action returns `{:error, :invalid_action}`. A boolean
+  `:authorize?` overrides the Ash domain's default.
 
   Returns `{:ok, %{records:, next_cursor:}}`.
   A full page's cursor comes from its last returned row. Rows filtered by
@@ -215,7 +217,7 @@ defmodule AshHooks.Ingress do
   def list(resource, opts \\ []) do
     alias AshHooks.Keyset
 
-    with {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
+    with {:ok, tenant} <- Phase.read_tenant(resource, opts),
          :ok <- require_list_columns(resource) do
       Keyset.read_page(resource, opts, :inserted_at, &list_filters(&1, opts), tenant, opts)
     end

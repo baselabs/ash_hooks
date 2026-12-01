@@ -84,6 +84,9 @@ defmodule AshHooks.OutboundAttempt do
           after: String.t(),
           tenant: term(),
           actor: term(),
+          scope: Ash.Scope.t(),
+          context: map(),
+          tracer: module() | [module()],
           action: atom(),
           authorize?: boolean()
         ]
@@ -105,12 +108,10 @@ defmodule AshHooks.OutboundAttempt do
       malformed cursor is `{:error, :invalid_cursor}`, never a raise).
     * `:tenant`: required on multitenant resources (the named
       `{:error, :tenant_required}` pre-flight otherwise).
-    * `:actor`: the reader passed to Ash. Supplying this option enables
-      authorization by default.
+    * `:actor`, `:scope`, `:context`, and `:tracer`: Ash read context.
     * `:action`: the resource's read action name (default: the primary read).
       An unknown name or a non-read action returns `{:error, :invalid_action}`.
-    * `:authorize?`: overrides the authorization default (`false` when `:actor`
-      is omitted). A non-boolean returns `{:error, :invalid_authorize?}`.
+    * `:authorize?`: a boolean override of the Ash domain's default.
 
   Returns `{:ok, %{records: [row], next_cursor: binary | nil}}`.
   A full page's cursor comes from its last returned row. Rows filtered by
@@ -120,7 +121,7 @@ defmodule AshHooks.OutboundAttempt do
   @spec list(module(), list_options()) ::
           {:ok, %{records: [struct()], next_cursor: binary() | nil}} | {:error, term()}
   def list(resource, opts \\ []) do
-    with {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]) do
+    with {:ok, tenant} <- AshHooks.Phase.read_tenant(resource, opts) do
       Keyset.read_page(resource, opts, :attempted_at, &attempt_filters(&1, opts), tenant, opts)
     end
   end

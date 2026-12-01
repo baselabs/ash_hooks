@@ -158,9 +158,10 @@ Use actions that can run without required arguments or required Ash pagination.
 Use action filters for additional row selection. The list functions apply their
 own sort and page size.
 
-Supplying `:actor` enables authorization by default. An explicit boolean
-`:authorize?` overrides that default. Calls without either option retain the
-system read behavior. A policy refusal returns the Ash forbidden error.
+The Ash domain determines the authorization default. An explicit boolean
+`:authorize?` overrides it when the domain permits an override. Use `:scope`
+to pass Ash reader context, or set `:actor`, `:tenant`, `:context`, and
+`:tracer` directly. A policy refusal returns the Ash forbidden error.
 Statistics use the admitted attempts. A full page's `next_cursor` comes from
 its last returned row, even when it is the last nonempty page. Rows excluded
 by policies do not affect the cursor. Scheduled health sweeps use all attempts

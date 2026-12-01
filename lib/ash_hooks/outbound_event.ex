@@ -66,6 +66,9 @@ defmodule AshHooks.OutboundEvent do
           after: String.t(),
           tenant: term(),
           actor: term(),
+          scope: Ash.Scope.t(),
+          context: map(),
+          tracer: module() | [module()],
           action: atom(),
           authorize?: boolean()
         ]
@@ -78,11 +81,10 @@ defmodule AshHooks.OutboundEvent do
   `:after` (the previous page's cursor), and `:tenant` (the tenancy
   pre-flight applies).
 
-  `:actor` is passed to Ash and enables authorization by default when supplied.
+  `:actor`, `:scope`, `:context`, and `:tracer` supply Ash read context.
   `:action` names a read action (default: the primary read). An unknown name or
-  a non-read action returns `{:error, :invalid_action}`. `:authorize?` overrides
-  the default (`false` when `:actor` is omitted) and must be a boolean, or the
-  function returns `{:error, :invalid_authorize?}`.
+  a non-read action returns `{:error, :invalid_action}`. A boolean
+  `:authorize?` overrides the Ash domain's default.
 
   Returns `{:ok, %{records:, next_cursor:}}`.
   A full page's cursor comes from its last returned row. Rows filtered by
@@ -92,7 +94,7 @@ defmodule AshHooks.OutboundEvent do
   @spec list(module(), list_options()) ::
           {:ok, %{records: [struct()], next_cursor: binary() | nil}} | {:error, term()}
   def list(resource, opts \\ []) do
-    with {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
+    with {:ok, tenant} <- AshHooks.Phase.read_tenant(resource, opts),
          :ok <- require_timestamps(resource) do
       Keyset.read_page(resource, opts, :inserted_at, &list_filters(&1, opts), tenant, opts)
     end

@@ -1031,7 +1031,10 @@ defmodule AshHooks.Test.RowSecurityCases do
 
     for {api, resource, _fields} <- history_lists(ctx) do
       assert_history_options(&api.list(resource, &1), list_opts)
-      assert {:ok, %{records: [_, _, _, _, _]}} = api.list(resource, tenant: opts[:tenant])
+      assert {:error, %Forbidden{}} = api.list(resource, tenant: opts[:tenant])
+
+      assert {:ok, %{records: [_, _]}} =
+               api.list(resource, scope: Map.new(list_opts))
 
       assert {:ok, %{records: [_, _, _, _, _]}} =
                api.list(resource, list_opts ++ [authorize?: false])
@@ -1039,8 +1042,13 @@ defmodule AshHooks.Test.RowSecurityCases do
 
     assert_history_options(&EndpointHealth.stats(ctx.attempt, &1), opts)
 
-    assert {:ok, %{attempts: 5, succeeded: 2, failed: 3, latency_p99_ms: 50}} =
-             EndpointHealth.stats(ctx.attempt, system_opts)
+    assert {:error, %Forbidden{}} = EndpointHealth.stats(ctx.attempt, system_opts)
+
+    assert {:ok, %{attempts: 2}} =
+             EndpointHealth.stats(ctx.attempt,
+               endpoint_id: opts[:endpoint_id],
+               scope: Map.new(list_opts)
+             )
 
     assert {:ok, %{attempts: 5}} = EndpointHealth.stats(ctx.attempt, opts ++ [authorize?: false])
   end
@@ -1051,7 +1059,8 @@ defmodule AshHooks.Test.RowSecurityCases do
 
     system_opts = Keyword.delete(opts, :actor)
     assert {:error, %Forbidden{}} = read.(system_opts ++ [authorize?: true])
-    assert {:ok, _} = read.(system_opts ++ [action: :blocked_history])
+    assert {:error, %Forbidden{}} = read.(system_opts ++ [action: :blocked_history])
+    assert {:ok, _} = read.(system_opts ++ [action: :blocked_history, authorize?: false])
   end
 
   def policy_history_validation(ctx) do

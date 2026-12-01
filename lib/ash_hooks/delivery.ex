@@ -151,6 +151,9 @@ defmodule AshHooks.Delivery do
           after: String.t(),
           tenant: term(),
           actor: term(),
+          scope: Ash.Scope.t(),
+          context: map(),
+          tracer: module() | [module()],
           action: atom(),
           authorize?: boolean()
         ]
@@ -173,12 +176,10 @@ defmodule AshHooks.Delivery do
       malformed cursor is `{:error, :invalid_cursor}`).
     * `:tenant`: required on multitenant resources (the named
       `{:error, :tenant_required}` pre-flight otherwise).
-    * `:actor`: the reader passed to Ash. Supplying this option enables
-      authorization by default.
+    * `:actor`, `:scope`, `:context`, and `:tracer`: Ash read context.
     * `:action`: the resource's read action name (default: the primary read).
       An unknown name or a non-read action returns `{:error, :invalid_action}`.
-    * `:authorize?`: overrides the authorization default (`false` when `:actor`
-      is omitted). A non-boolean returns `{:error, :invalid_authorize?}`.
+    * `:authorize?`: a boolean override of the Ash domain's default.
 
   The resource needs `inserted_at` (add `timestamps()`) and an `:id`
   attribute (the keyset tiebreak); otherwise the call fails with the
@@ -192,7 +193,7 @@ defmodule AshHooks.Delivery do
   @spec list(module(), list_options()) ::
           {:ok, %{records: [struct()], next_cursor: binary() | nil}} | {:error, term()}
   def list(deliv_mod, opts \\ []) do
-    with {:ok, tenant} <- Tenancy.resolve([deliv_mod], opts[:tenant]),
+    with {:ok, tenant} <- AshHooks.Phase.read_tenant(deliv_mod, opts),
          :ok <- require_list_columns(deliv_mod) do
       Keyset.read_page(deliv_mod, opts, :inserted_at, &list_filters(&1, opts), tenant, opts)
     end

@@ -80,7 +80,7 @@ defmodule AshHooks.Keyset do
   @spec read_page(module(), keyword(), atom(), (Ash.Query.t() -> Ash.Query.t()), term()) ::
           page([struct()]) | {:error, term()}
   def read_page(resource, opts, time_field, filter_fun, tenant),
-    do: read_page(resource, opts, time_field, filter_fun, tenant, authorize?: false)
+    do: read_page(resource, opts, time_field, filter_fun, tenant, opts)
 
   @doc false
   @spec read_page(

@@ -8,6 +8,16 @@ SPDX-License-Identifier: MIT
 
 ## Unreleased
 
+<a id="upgrade-4-0"></a>
+
+## 3.x → 4.0.0
+
+### Operational reads
+
+History lists and endpoint health statistics use your Ash domain's authorization
+default. Pass an actor or scope for user reads. For trusted system reads, pass
+`authorize?: false` on domains that permit the override.
+
 <a id="upgrade-3-18"></a>
 
 ## 3.17.0 → 3.18.0

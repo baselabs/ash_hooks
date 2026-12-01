@@ -8,19 +8,46 @@ defmodule AshHooks.Phase do
   alias Ash.Error.Unknown.UnknownError
   alias Ash.Resource.Info
 
+  @read_options [:action, :actor, :authorize?, :context, :scope, :tracer]
+
+  def read_tenant(resource, opts) do
+    tenant = Keyword.get_lazy(opts, :tenant, fn -> scope_tenant(opts[:scope]) end)
+
+    AshHooks.Tenancy.resolve([resource], tenant)
+  end
+
+  defp scope_tenant(nil), do: nil
+
+  defp scope_tenant(scope) do
+    case Ash.Scope.ToOpts.get_tenant(scope) do
+      {:ok, tenant} -> tenant
+      :error -> nil
+    end
+  end
+
   def read(input, tenant, opts) do
     query = Ash.Query.new(input)
-    authorize? = Keyword.get(opts, :authorize?, Keyword.has_key?(opts, :actor))
+    authorize? = Keyword.get(opts, :authorize?, true)
 
     with :ok <- validate_authorize(authorize?),
          :ok <- validate_read_action(query.resource, Keyword.fetch(opts, :action)) do
       read_opts =
         opts
-        |> Keyword.take([:action, :actor])
-        |> Keyword.merge(tenant: tenant, authorize?: authorize?, page: false)
+        |> Keyword.take(@read_options)
+        |> Keyword.merge(tenant: tenant, page: false)
+        |> add_scope_tracer()
 
       # Ash.read prepares the selected action with its actor and tenant inside the phase.
       run(query, tenant, &Ash.read(&1, read_opts))
+    end
+  end
+
+  defp add_scope_tracer(opts) do
+    with scope when not is_nil(scope) <- opts[:scope],
+         {:ok, tracer} when not is_nil(tracer) <- Ash.Scope.ToOpts.get_tracer(scope) do
+      Keyword.update(opts, :tracer, tracer, &(List.wrap(&1) ++ List.wrap(tracer)))
+    else
+      _ -> opts
     end
   end
 
