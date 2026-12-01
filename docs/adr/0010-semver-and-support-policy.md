@@ -53,10 +53,12 @@ surface. The internal database phase implementation is not a public API.
    before removal in a major release. `UPGRADING.md` provides the migration.
 3. Safety corrections use patch or minor releases, including when an application
    depends on unsafe behavior. Record them under "Fixed" in `CHANGELOG.md`.
-4. CI qualifies a locked consumer graph at the declared minimums. Raising a
-   supported floor requires a minor release and an [upgrade note](../../UPGRADING.md).
-   For the dependency floors and release support, see
-   [Compatibility](../../documentation/topics/support/compatibility.md).
+4. The newest minor receives fixes. CI qualifies a locked consumer graph at the
+   declared minimums. Raising a supported floor requires a minor release and an
+   [upgrade note](../../UPGRADING.md). The floors are listed on the
+   [Compatibility](../../documentation/topics/support/compatibility.md) page.
+5. Security fixes ship as patches on the supported minor. See the
+   [security policy](../../SECURITY.md).
 
 ## Consequences
 
