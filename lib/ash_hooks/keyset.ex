@@ -7,19 +7,21 @@ defmodule AshHooks.Keyset do
 
   alias Ash.Error.Invalid
   alias Ash.Error.Page.InvalidKeyset
+  alias Ash.Page.Keyset, as: KeysetPage
+  alias Ash.Page.Offset
   alias Ash.Error.Query.InvalidArgument
   alias Ash.Resource.Info
   alias AshHooks.Phase
 
   def read_page(query, opts, time_field, tenant) do
     with {:ok, action} <- Ash.Helpers.get_action(query.resource, opts, :read, query.action),
-         {:ok, action} <- keyset_action(action) do
+         :ok <- require_keyset(action) do
       keys = Info.primary_key(query.resource) -- [time_field]
       page = page_opts(opts[:limit], opts[:after])
 
       query
       |> Ash.Query.sort([{time_field, :desc} | Enum.map(keys, &{&1, :desc})])
-      |> Phase.read(tenant, Keyword.put(opts, :action, action), page)
+      |> Phase.read(tenant, Keyword.put(opts, :action, action.name), page)
       |> page_result()
     else
       {:error, error} when is_exception(error) -> {:error, Ash.Error.to_error_class(error)}
@@ -30,12 +32,9 @@ defmodule AshHooks.Keyset do
   defp page_opts(limit, nil), do: [limit: limit]
   defp page_opts(limit, cursor), do: [limit: limit, after: cursor]
 
-  # A read action can support both pagination modes. Select keysets even
-  # on the first page, where Ash has no cursor to choose the mode from.
-  defp keyset_action(%{pagination: %{keyset?: true} = pagination} = action),
-    do: {:ok, %{action | pagination: %{pagination | offset?: false}}}
+  defp require_keyset(%{pagination: %{keyset?: true}}), do: :ok
 
-  defp keyset_action(action) do
+  defp require_keyset(action) do
     {:error,
      InvalidArgument.exception(
        field: :action,
@@ -44,7 +43,10 @@ defmodule AshHooks.Keyset do
      )}
   end
 
-  defp page_result({:ok, %Ash.Page.Keyset{results: records, limit: limit, more?: more?}}) do
+  # A dual-mode Ash action can return an offset page for the initial read.
+  # Its records carry keysets, and the :after option selects keyset pagination.
+  defp page_result({:ok, %page{results: records, limit: limit, more?: more?}})
+       when page in [KeysetPage, Offset] do
     cursor =
       if more? or length(records) == limit do
         case List.last(records) do
