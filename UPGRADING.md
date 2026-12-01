@@ -18,6 +18,12 @@ History lists and endpoint health statistics use your Ash domain's authorization
 default. Pass an actor or scope for user reads. For trusted system reads, pass
 `authorize?: false` on domains that permit the override.
 
+### Webhook declarations
+
+Give each inbound declaration, outbound declaration, remote key profile, and
+confirmation policy a unique name within its kind on the resource. Spark
+reports duplicate names during verification.
+
 <a id="upgrade-3-18"></a>
 
 ## 3.17.0 → 3.18.0

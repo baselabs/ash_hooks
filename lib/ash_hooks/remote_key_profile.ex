@@ -19,6 +19,7 @@ defmodule AshHooks.RemoteKeyProfile do
 
   @derive {Inspect, except: [:url, :issuer, :audience, :topics, :tls_cacerts]}
   defstruct [
+    :__identifier__,
     :name,
     :authority,
     :trust_revision,

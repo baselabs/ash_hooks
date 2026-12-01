@@ -10,6 +10,7 @@ defmodule AshHooks.Outbound do
   """
 
   defstruct [
+    :__identifier__,
     :name,
     :signing_mode,
     :subscriptions,

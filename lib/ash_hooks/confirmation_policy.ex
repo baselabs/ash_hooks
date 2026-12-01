@@ -41,6 +41,7 @@ defmodule AshHooks.ConfirmationPolicy do
   end
 
   defstruct [
+    :__identifier__,
     :name,
     :url,
     :resource,

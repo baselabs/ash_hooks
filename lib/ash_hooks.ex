@@ -50,6 +50,7 @@ defmodule AshHooks do
 
   @inbound %Spark.Dsl.Entity{
     name: :inbound,
+    identifier: :name,
     args: [:name],
     target: AshHooks.Inbound,
     describe: """
@@ -228,6 +229,7 @@ defmodule AshHooks do
 
   @outbound %Spark.Dsl.Entity{
     name: :outbound,
+    identifier: :name,
     args: [:name],
     target: AshHooks.Outbound,
     describe: """
@@ -330,6 +332,7 @@ defmodule AshHooks do
 
   @remote_key_profile %Spark.Dsl.Entity{
     name: :remote_key_profile,
+    identifier: :name,
     args: [:name],
     target: AshHooks.RemoteKeyProfile,
     transform: {AshHooks.RemoteKeyProfile, :validate, []},
@@ -428,6 +431,7 @@ defmodule AshHooks do
 
   @confirmation_policy %Spark.Dsl.Entity{
     name: :confirmation_policy,
+    identifier: :name,
     args: [:name],
     target: AshHooks.ConfirmationPolicy,
     transform: {AshHooks.ConfirmationPolicy, :validate, []},

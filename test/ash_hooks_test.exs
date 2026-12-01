@@ -49,6 +49,38 @@ defmodule AshHooksTest do
       assert outbound.signing_mode == :dual
     end
 
+    test "duplicate declarations produce a Spark DSL error" do
+      module = Module.concat(__MODULE__, DuplicateDeclarations)
+
+      errors =
+        Dsl.errors(fn ->
+          Module.create(
+            module,
+            quote do
+              use Ash.Resource,
+                domain: nil,
+                data_layer: Ash.DataLayer.Simple,
+                extensions: [AshHooks]
+
+              attributes do
+                uuid_primary_key :id
+              end
+
+              webhooks do
+                outbound :changed
+                outbound :changed
+              end
+            end,
+            Macro.Env.location(__ENV__)
+          )
+        end)
+
+      assert [{^module, [%Spark.Error.DslError{path: [:webhooks, :changed]} = error]}] =
+               errors
+
+      assert error.message =~ "Got duplicate AshHooks.Outbound: changed"
+    end
+
     test "an explicit provider option parses onto the entity" do
       defmodule ExplicitProvider do
         use Ash.Resource,

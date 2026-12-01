@@ -12,6 +12,7 @@ defmodule AshHooks.Inbound do
   """
 
   defstruct [
+    :__identifier__,
     :name,
     :provider,
     :source_record,
