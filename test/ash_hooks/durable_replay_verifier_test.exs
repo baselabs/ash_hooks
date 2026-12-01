@@ -7,6 +7,7 @@ defmodule AshHooks.DurableReplayVerifierTest do
 
   alias AshHooks.Provider.Scheme
   alias AshHooks.Test.{BodyMacHandshakeProvider, Dsl, OtherSourceProvider}
+  alias Spark.Options.ValidationError
 
   defmodule UnsignedTimestampProvider do
     @moduledoc false
@@ -148,7 +149,7 @@ defmodule AshHooks.DurableReplayVerifierTest do
       )
     end
 
-    assert_raise ArgumentError, ~r/signed_timestamp requires a covered/, fn ->
+    assert_raise ValidationError, ~r/signed_timestamp requires a covered/, fn ->
       Scheme.new!(
         algorithm: :hmac_sha256,
         signature: {:header, "x-signature"},
@@ -170,7 +171,7 @@ defmodule AshHooks.DurableReplayVerifierTest do
       assert_signed_refusal(message, replay_protection: policy)
     end
 
-    assert_raise ArgumentError, ~r/signed_timestamp .*exceeds the package bounds/, fn ->
+    assert_raise ValidationError, ~r/signed_timestamp .*exceeds the package bounds/, fn ->
       Scheme.new!(
         algorithm: :hmac_sha256,
         signature: {:header, "x-signature"},

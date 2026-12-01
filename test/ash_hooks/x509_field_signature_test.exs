@@ -48,7 +48,7 @@ defmodule AshHooks.X509FieldSignatureTest do
     assert Scheme.remote_key_algorithm(scheme(:line)) == :rsa_pkcs1_sha256
     refute VerifiedRouting.valid_coverage?(HandwrittenTopicProjection)
 
-    assert_raise ArgumentError, ~r/SNS v2 pins RSA PKCS#1 SHA-256/, fn ->
+    assert_raise Spark.Options.ValidationError, ~r/SNS v2 pins RSA PKCS#1 SHA-256/, fn ->
       :line |> scheme_options() |> Keyword.put(:encoding, :base64) |> Scheme.new!()
     end
   end
