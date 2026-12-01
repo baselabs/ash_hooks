@@ -4,7 +4,7 @@ SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
 SPDX-License-Identifier: MIT
 -->
 
-# Key custody and lifecycle
+# Manage webhook keys with custody
 
 Use custody when signing and verification must happen without returning stored
 secret bytes to ash_hooks. Your application supplies a custodian implementing
@@ -15,7 +15,7 @@ policies, secure disclosure, and sweep scheduling for every tenant.
 The [Livebook](../livebooks/get-started.livemd#custody-a-host-owned-key-store)
 contains complete SQLite resources, a real cryptographic custodian, its conformance
 tests, and delivery to a request-capture receiver. Start there to run this guide.
-The [get-started tutorial](get-started.md) introduces dispatch and ingestion.
+The [get-started tutorial](../tutorials/get-started.md) introduces dispatch and ingestion.
 
 ## Implement the custodian
 
@@ -326,24 +326,6 @@ are available throughout; persisted delivery and external event IDs appear only
 at handling. Recovery rebuilds the context from the receipt. Headers are absent
 because recovery cannot reconstruct them. Existing callback arities still work.
 
-## Apply JSON policy, pause subscriptions, and bind database phases
+## Next steps
 
-The [verification guide](verify-any-sender.md#request-scoped-json-policy) teaches
-ledger `json_decoder`, provider `decode_payload/2`, direct scheme decoding, JWS
-`json_decoder:`, and `AshHooks.Provider.Conformance`. These keep the application's
-JSON policy consistent through verification and delivery.
-
-Outbound subscription `pausable :on` adds a required boolean `paused`, default
-`false`. The default `:off` adds no column. Migrate existing rows with that default and expose an authorized update
-action accepting it. Updating to `true` suppresses new delivery rows; existing
-pending or in-flight deliveries continue. Updating to `false` resumes fanout.
-It is independent of inbound source pause and endpoint disable. The Livebook
-executes pause, suppression, existing delivery completion, and resume.
-
-Package database work uses bounded tenant transactions and reads the write
-repository inside each phase. PostgreSQL row security binds tenant settings in
-`on_transaction_begin/1`; schedule all sweeps per tenant. The SQLite Livebook
-cannot exercise PostgreSQL policies. Follow the
-[row-security guide](row-security.md) for table and job policies. Delivery and
-`test_send/2` refuse enclosing transactions; enqueue after commit. Monitored
-delivery and finalization children inherit the configured caller tracer context.
+Run the [Livebook](../livebooks/get-started.livemd) to issue, use, rotate, and retire keys. Configure [inbound source records](configure-inbound-sources.md) for enrolled senders.

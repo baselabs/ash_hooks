@@ -6,8 +6,9 @@ SPDX-License-Identifier: MIT
 
 # Multi-tenant adoption checklist
 
-ash_hooks supports Ash attribute multitenancy: pass an explicit tenant to dispatch, ingest,
-delivery runs, sweeps, and reconciliation. Tenant validation checks the resource
+Adopt Ash attribute multitenancy on an existing webhook deployment. Before
+cutover, inventory the resources, databases, and tenant assignments for all
+rows. Pass an explicit tenant to dispatch, ingest, delivery, and maintenance. Tenant validation checks the resource
 set touched by each operation, including the outbox and optional logs.
 `AshHooks.Tenancy` documents the supported tenancy strategies and validation
 rules.
@@ -34,7 +35,7 @@ Two declarations are rejected outright with `{:error, :tenancy_mismatch}`:
 
 ## The ordered steps
 
-If you are also upgrading from a version >= 1.0.0 and < 2.0.0 to 3.18.0, complete
+If you are also upgrading from a version >= 1.0.0 and < 2.0.0, complete
 the intervening schema and declaration/route migrations in
 [UPGRADING](../../UPGRADING.md) before enabling the new runtime.
 
@@ -186,130 +187,9 @@ PostgreSQL hosts bind transaction-local row-security settings in the repository'
 an enclosing host transaction to the same tenant. Use an insert-only Oban
 instance on the runtime ledger repository and a separate engine-role instance
 for queues and maintenance, sharing the prefix and PostgreSQL notifier. The
-[row-security guide](row-security.md) provides exact role, grant, policy, and
+[row-security guide](../tutorials/row-security.md) provides exact role, grant, policy, and
 supervision examples;
 SQLite tenant filtering does not exercise PostgreSQL row security.
-
-## Physical database bindings
-
-A physical database binding selects Ecto repository instances. The explicit
-`:tenant` option still selects rows inside that database for resources that
-declare attribute multitenancy. Install the physical binding in the calling
-process before using the outbound entry points.
-
-For example, start two instances of the same repo under `MyApp.LiveRepo` and
-`MyApp.TestRepo`, with each instance configured for its own database. Migrate
-the webhook resources and Oban tables in each database. Start one Oban
-instance per database with the shared repo module and its own
-`:get_dynamic_repo` callback. This wraps Oban's own repo calls, including
-polling and staging outside a request process. Job callbacks establish their
-own repository binding.
-
-In Oban testing mode, bind the repository in the process that calls
-`Oban.start_link/1` so the startup migration check queries the intended database.
-
-<!-- not-run: This example requires two supervised repository and Oban instances in a host application. -->
-```elixir
-defmodule MyApp.HooksBinding do
-  @behaviour AshHooks.Binding
-
-  @impl true
-  def current do
-    case MyApp.Repo.get_dynamic_repo() do
-      MyApp.LiveRepo -> "live"
-      MyApp.TestRepo -> "test"
-    end
-  end
-
-  @impl true
-  def bind("live") do
-    MyApp.Repo.put_dynamic_repo(MyApp.LiveRepo)
-    :ok
-  end
-
-  def bind("test") do
-    MyApp.Repo.put_dynamic_repo(MyApp.TestRepo)
-    :ok
-  end
-
-  def bind(_name), do: {:error, :unknown_binding}
-
-  @impl true
-  def oban("live"), do: MyApp.LiveOban
-  def oban("test"), do: MyApp.TestOban
-end
-
-defmodule MyApp.WebhookWorker do
-  use AshHooks.Worker,
-    deliveries: MyApp.OutboundDelivery,
-    endpoints: MyApp.WebhookEndpoint,
-    outbox: MyApp.WebhookPublication,
-    binding: MyApp.HooksBinding,
-    queue: :webhooks
-end
-
-children = [
-  {Oban,
-   name: MyApp.LiveOban,
-   repo: MyApp.Repo,
-   queues: [webhooks: 10],
-   get_dynamic_repo: fn -> MyApp.LiveRepo end},
-  {Oban,
-   name: MyApp.TestOban,
-   repo: MyApp.Repo,
-   queues: [webhooks: 10],
-   get_dynamic_repo: fn -> MyApp.TestRepo end}
-]
-```
-
-Call `MyApp.HooksBinding.bind("live")` in a process that publishes to the live
-database. Configure `bind/1` to select every repo module used by the job's
-resources and host callbacks, including a separate signing-key store when used.
-Derive `current/0` from the selected repositories. Keep names stable while
-queued jobs refer to them. A job with an unknown name is canceled with
-`:unknown_binding`.
-
-### Maintenance jobs
-
-When scheduling publication sweeps, delivery reconciliation, or reapers with
-Oban Cron or another plugin, schedule each job once per physical binding.
-Call `bind/1` from the host worker's `perform/1` before calling AshHooks. For
-multitenant resources, run each maintenance operation for every tenant in
-that binding.
-
-<!-- not-run: This Cron worker requires a host binding, declaration, and webhook resources. -->
-```elixir
-defmodule MyApp.WebhookMaintenance do
-  use Oban.Worker, queue: :webhooks
-
-  @impl Oban.Worker
-  def perform(%Oban.Job{args: %{"binding" => name}}) do
-    with :ok <- MyApp.HooksBinding.bind(name),
-         {:ok, _} <- AshHooks.fanout_pending(MyApp.WebhookPublication, 100),
-         {:ok, _} <-
-           AshHooks.reconcile_pending(MyApp.Order, :paid,
-             enqueue: {MyApp.WebhookWorker, :enqueue}
-           ),
-         {:ok, _} <- AshHooks.KeyRegistry.sweep(MyApp.WebhookKeyRegistry) do
-      :ok
-    else
-      {:error, :unknown_binding} -> {:cancel, :unknown_binding}
-      {:error, _} = error -> error
-    end
-  end
-end
-
-# In each binding's Oban instance, set the corresponding name in the Cron entry.
-live_cron =
-  {Oban.Plugins.Cron,
-   crontab: [
-     {"*/5 * * * *", MyApp.WebhookMaintenance, args: %{binding: "live"}}
-   ]}
-```
-
-Select the same repositories before sending returned publication notifications.
-For forced row security, retain the tenant and engine role configuration from
-the [row-security guide](row-security.md) in each database.
 
 ## The isolation guarantees (what you may rely on)
 
@@ -340,3 +220,9 @@ the [row-security guide](row-security.md) in each database.
 
 Leave multitenancy undeclared and omit `:tenant`. The same entry points work
 with a single-tenant ledger; the schema upgrade introduced in 2.0.1 still applies.
+
+## Next steps
+
+Use [physical database bindings](../how-to/bind-databases.md) when workers must restore the selected database.
+
+If you use PostgreSQL row-level security, follow the [row-security tutorial](../tutorials/row-security.md) to bind the tenant and separate Oban roles.

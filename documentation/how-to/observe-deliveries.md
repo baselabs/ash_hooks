@@ -4,71 +4,11 @@ SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
 SPDX-License-Identifier: MIT
 -->
 
-# Destination policies, transports, and endpoint health
+# Inspect delivery history and endpoint health
 
-Continue the resources and migrations in [event recovery](outbound-recovery.md)
-and [catalogs and filters](outbound-contracts.md). This guide sends real HTTP
-requests. Use a controlled receiver and signing secret; do not log that secret.
-
-## Keep destination policy and transport decisions explicit
-
-This policy admits normal HTTPS destinations to the package's public-address
-check. It denies other schemes. The transport implements the native
-`c:AshHooks.Transport.request/5` contract and applies an application timeout while
-retaining the bounded adapter's DNS validation, TLS, connection pinning, and
-response limits. Replace its body with your own protocol when adopting another
-transport, preserving the same result contract.
-
-<!-- tested: operations-transport -->
-```elixir
-defmodule MyApp.WebhookNetwork do
-  @behaviour AshHooks.DestinationPolicy
-  @behaviour AshHooks.Transport
-
-  @impl AshHooks.DestinationPolicy
-  def check("https://" <> _rest, _context), do: :default
-  def check(_url, _context), do: :deny
-
-  def transport(_endpoint, _tenant), do: __MODULE__
-
-  @impl AshHooks.Transport
-  def request(method, url, headers, body, opts) do
-    AshHooks.Http.Bounded.request(method, url, headers, body, Keyword.put(opts, :timeout, 5_000))
-  end
-end
-```
-
-Wire both callbacks into the worker macro, or use this direct-run configuration.
-It runs the `delivery` from the catalog example and records real attempt history:
-
-<!-- tested: operations-send -->
-```elixir
-run_config = [
-  deliveries: MyApp.OutboundDelivery,
-  endpoints: MyApp.WebhookEndpoint,
-  attempts: MyApp.OutboundAttempt,
-  secret_resolver: {MyApp.Secrets, :webhook_secret},
-  destination_policy: {MyApp.WebhookNetwork, :check},
-  transport: {MyApp.WebhookNetwork, :transport}
-]
-
-:ok = AshHooks.Delivery.run(%{"delivery_pk" => AshHooks.PrimaryKey.encode(delivery)}, run_config)
-sent_delivery = Ash.get!(MyApp.OutboundDelivery, delivery.id, authorize?: false)
-```
-
-A policy receives `endpoint_id` and `tenant`. `:deny` dead-letters without sending;
-`:default` runs the package's public-address gate. `:allow` bypasses that gate,
-so reserve it for an explicit application trust decision. The HTTP adapter's own
-address validation still applies. A non-HTTP transport must enforce its own
-connection boundary. Keep validation enabled for untrusted destinations.
-
-A policy exception or invalid result retries as `destination_policy_failed`.
-A resolver exception or invalid transport retries as `transport_resolution`;
-it does not silently fall back to HTTP. The runtime classifies transport results:
-2xx succeeds, 408/429/5xx and transport errors retry, redirects are refused,
-other 4xx dead-letter, and 410 records the endpoint-disable obligation. The runner returns `:ok` after recording the outcome, or a snooze/error when
-execution cannot finish. Read the persisted delivery to inspect `status` and
-`last_error`.
+Inspect history with your Ash read policies, attach telemetry, and configure
+sustained-failure disablement. Start with the attempt resource and migration in
+the [outbound tutorial](../tutorials/get-started.md#create-an-outbound-delivery).
 
 ## Migrate and configure sustained-failure disablement
 
@@ -170,3 +110,30 @@ Statistics use the admitted attempts. A full page's `next_cursor` comes from
 its last returned row, even when it is the last nonempty page. Rows excluded
 by policies do not affect the cursor. Scheduled health sweeps use all attempts
 in the tenant's window through the system read.
+
+## Record and inspect attempts
+
+Pass `attempts:` to the worker or direct runner. History records the actual
+request duration and signing-key reference for HTTP 410 responses. If a history
+write fails, telemetry reports the error and the delivery result stays recorded.
+
+Pass a list function's opaque `:next_cursor` back as `:after` using the same
+filters and read action. Keep separate cursors for separate queries. Start at
+the first page after upgrading from 3.x. Invalid read-option types return a
+`Spark.Options.ValidationError`; an invalid binary cursor returns
+`{:error, :invalid_cursor}`.
+
+Response snippets contain status and content-type summaries by default. Opt
+in on the endpoint for bounded, redacted body capture in attempt history. For
+a direct diagnostic run, `snippet_capture: true` allows capture on the delivery
+row. Wait until a retryable delivery is due. Rearm a terminal delivery with
+`AshHooks.Delivery.resend/2` before rerunning it.
+
+Attach exact names from `AshHooks.Telemetry` with `:telemetry.attach_many/4`.
+The [tutorial](../tutorials/get-started.md#observing-telemetry) includes a
+handler for delivery and ingress events. Events omit request bodies, payloads,
+and secrets. Monitored delivery and finalization tasks inherit the caller tracer.
+
+## Next steps
+
+Follow [delivery recovery](outbound-recovery.md) to rearm terminal work and retain event identities.

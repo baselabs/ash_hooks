@@ -20,7 +20,7 @@ The dependency-list fragment is tested as part of a Mix project module.
 ```elixir
 def deps do
   [
-    {:ash_hooks, "~> 3.18"},
+    {:ash_hooks, "~> 4.0"},
     {:ash_postgres, "~> 2.0"},
     # Optional: required for the generated Oban worker.
     {:oban, "~> 2.24"}
@@ -144,7 +144,7 @@ create table(:orders, primary_key: false) do
 end
 ```
 
-See [Other optional features](#other-optional-features) for attempt-history ownership.
+For attempt history and retention, see [delivery history](../how-to/observe-deliveries.md).
 
 ## Declare the resources
 
@@ -383,19 +383,8 @@ Returned retry and permanent failures are recorded. A handler exception, exit,
 or throw is contained and recorded as `:failed_retryable` with error class
 `"handler_crashed"`. The handler can be retried through the stored ledger.
 
-For HTTP receipt, configure `AshHooks.BodyReader` before parsers consume the bytes,
-then mount `AshHooks.Plug`. The [README](../../README.md#mounting-the-plug)
-contains tested Phoenix mounting fragments. Scoped and multitenant routes need a
-resolver for the application's inbound route. It returns the source, scope,
-connection, and tenant.
-Never trust a path parameter as a module or tenant.
-
-The plug acknowledges terminal rows with 200, returns 500 for pending, claimed,
-or retryable outcomes, 400 for typed invalid-signature/stale-timestamp/malformed
-errors, 404 for `UnknownSource`, 500 for `UnknownKey` or `KeyKindMismatch`,
-and 503 for other ingestion errors. Default 503s include `retry-after`.
-Permanent failures need an operator-visible record because redelivery cannot
-repair a terminal row. See `AshHooks.Plug` for custom response and refusal callbacks.
+For HTTP receipt, follow [Receive webhooks over HTTP](../how-to/receive-http.md).
+That guide shows Phoenix mounting, route resolution, and default responses.
 
 ## Create an outbound delivery
 
@@ -485,49 +474,6 @@ backoff with random delay. HTTP 410 records a pending disable obligation before
 conditionally disabling the matching endpoint configuration. Use telemetry to
 make failures and endpoint disablement visible to operators.
 
-## Require HTTPS for webhook endpoints
-
-To require HTTPS, add `destination_schemes [:https]` inside the
-`endpoint` block of your webhook endpoint resource. The generated
-`url` attribute enforces it on creation and update. A declared
-`AshHooks.Endpoint.Url` attribute or subtype must use the same schemes.
-For a consumer action argument of that type, set
-`constraints: [schemes: [:https]]` on the argument.
-
-Delivery applies the resource rule to stored URLs, including rows
-registered before the change. HTTP deliveries dead-letter as
-`destination_denied` on their first attempt. Update those URLs to HTTPS
-before enabling the declaration to continue sending to those receivers.
-The default permits both HTTP and HTTPS.
-
-## Other optional features
-
-- Attempt history uses the resource and migration above. Pass `attempts:` to the
-  worker or direct runner. History-write failure emits telemetry without undoing
-  the completed result transition. HTTP 410 history includes the real duration and signing-key reference.
-- Query deliveries and attempts with keyset pagination. Pass each query's own
-  `next_cursor` back as `after:`; do not share cursors between different queries.
-  A full last page still has a cursor, and a shorter page has nil.
-- Endpoint opt-in captures bounded, redacted response bodies in attempt history.
-  Delivery rows contain a summary unless a direct run sets `snippet_capture: true`.
-  Retryable rows must be due; terminal rows must first be rearmed with `resend/2`.
-- `payload_attribute` renames the delivery's byte column. `prune_action :none`
-  prevents injection of `:prune`; application-defined destroy actions remain.
-  Endpoint mapping uses an application enable switch. Subscription event types
-  can be constrained atoms or strings; application declarations replace generated
-  constraints and defaults.
-- Test sends, resend, bulk replay, key rolling, catalog metadata, payload versions,
-  subscription filters, an event log, custom transports, inbound queries, pausing,
-  secret rotation, and a destination policy callback are documented at their modules.
-  The README explains their configuration and storage requirements.
-
-Applications own policies, queue and retention schedules, and secret storage.
-Inbound pruning excludes tracked rejected-verification rows. Delivery pruning
-with `attempts:` deletes history in the same transaction and returns deletion errors.
-Both resources must support transactions; for SQLite, enable `write_transactions?/0`
-on the repo. Optional resources need the same tenant contract
-and matching indexes as the core resources.
-
 ## Observing: telemetry
 
 This example observes the basic delivery lifecycle. See `AshHooks.Telemetry` for
@@ -561,18 +507,6 @@ payloads, and signing secrets.
 
 ## Next steps
 
-Continue with [key custody and lifecycle](key-custody.md) to implement a custodian,
-issue endpoint keys through a registry, roll and retire both signing slots,
-migrate byte references, and own inbound keys with source records. It also covers
-pausable subscriptions and disposal failure recovery. Run these features in the
-[Livebook](../livebooks/get-started.livemd).
-
-The [verification guide](verify-any-sender.md) covers request-scoped JSON policy
-and provider delivery context. The [tenancy checklist](tenancy-adoption-checklist.md)
-explains canonical tenant handling; the [row-security guide](row-security.md)
-adds PostgreSQL transaction binding and policies. Use the
-[upgrade guide](../../UPGRADING.md) when adopting these features on existing tables.
-
-For advanced outbound delivery, follow [event recovery](outbound-recovery.md),
-[catalogs and filters](outbound-contracts.md), and [delivery operations](outbound-operations.md).
-For application HTTP requests outside webhook delivery, see [pinned egress](pinned-egress.md).
+- [Run the Livebook](../livebooks/get-started.livemd) to send a signed request to a real receiver.
+- [Mount the Plug](../how-to/receive-http.md) and [choose a verification scheme](../how-to/verify-any-sender.md).
+- [Publish in a producer transaction](../how-to/publish-transactionally.md) and [inspect deliveries](../how-to/observe-deliveries.md).

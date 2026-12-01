@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT
 # Retain events and recover deliveries
 
 Start with the resources, repository, migrations, and secret resolver in
-[get started](get-started.md). This guide extends that application. Apply the
+[get started](../tutorials/get-started.md). This guide extends that application. Apply the
 migration before deploying the resource declarations. The application owns
 policies, schedules, and access to retained payloads.
 
@@ -155,3 +155,7 @@ emitter, endpoints, subscriptions, deliveries, attempts, and event log. Add the
 tenant column to each migration and tenant to every unique index. Pass the same
 `tenant:` to dispatch, list, replay, pruning, workers, and reconciliation. Missing
 tenants fail before data access; never run a global recovery query for tenants.
+
+## Next steps
+
+Use [transactional publication](publish-transactionally.md) to record events in the producer's transaction, and [delivery history](observe-deliveries.md) to inspect replay outcomes.

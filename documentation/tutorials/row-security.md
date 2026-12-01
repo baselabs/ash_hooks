@@ -6,6 +6,10 @@ SPDX-License-Identifier: MIT
 
 # Row-level security
 
+Bind your webhook resources to PostgreSQL row-level security and separate
+Oban insertion from queue execution. Start with PostgreSQL 16 or later,
+attribute-tenanted resources, and the ability to create database roles.
+
 AshHooks opens a bounded Ash transaction for each database phase. It converts
 the supplied tenant through `Ash.ToTenant` for every resource in that phase and
 places the agreed key in the transaction reason. The host repository binds that
@@ -282,3 +286,7 @@ are not RLS-capable. Package phases on other data layers are also not
 RLS-capable; custody and the registry require transactional AshPostgres or
 AshSqlite resources. SQLite repositories must enable `write_transactions?/0`
 to use transaction phases; SQLite itself does not provide PostgreSQL policies.
+
+## Next steps
+
+Check the [tenancy adoption guide](tenancy-adoption-checklist.md) before moving traffic, and [inspect delivery history](../how-to/observe-deliveries.md) as an authorized reader.

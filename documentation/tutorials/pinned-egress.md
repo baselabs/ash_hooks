@@ -6,6 +6,10 @@ SPDX-License-Identifier: MIT
 
 # Pinned egress
 
+Enroll an HTTPS destination and send a buffered or streaming request to a
+service you control. Start with AshHooks installed and a reachable HTTPS
+receiver. The Req section requires the optional Req dependency.
+
 `AshHooks.Egress` sends one HTTP/1.1 request over a socket it owns. Webhook
 delivery uses the same engine through `AshHooks.Http.Bounded`. Each attempt
 resolves once, validates every DNS answer with `AshHooks.Ssrf`, and connects
@@ -182,3 +186,7 @@ byte, its duration is nil. Metadata is exactly `destination_id`, `scheme`,
 `port`, `address_family`, `method`, `phase`, `sent`, `status`, `completion`,
 and `reason`. No host, path, query, headers, bodies, or raw exception terms
 are emitted. The opaque destination identifier is carried unchanged.
+
+## Next steps
+
+Use [outbound transport configuration](../how-to/configure-outbound-transport.md) to apply destination policy to webhook delivery.

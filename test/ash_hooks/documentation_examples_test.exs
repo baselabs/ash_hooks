@@ -41,7 +41,7 @@ if Code.ensure_loaded?(Phoenix.Endpoint) do
 
     def secret, do: {:ok, @secret}
 
-    test "README: a fixed source in a Phoenix endpoint and router" do
+    test "HTTP guide: a fixed source in a Phoenix endpoint and router" do
       port = start_example("readme-fixed-source", ReadmeFixed, ledger(sources: [payments: :hmac]))
       raw = event("fixed")
 
@@ -1150,7 +1150,7 @@ defmodule AshHooks.DocumentationContentTest do
     end
     |> Code.compile_quoted()
 
-    assert {:ash_hooks, "~> 3.18"} in namespace.deps()
+    assert {:ash_hooks, "~> 4.0"} in namespace.deps()
     code = "import Config\n" <> Docs.block("get-started-config-in-application").code
 
     assert [ash: [default_string_length_count: :codepoints]] =
