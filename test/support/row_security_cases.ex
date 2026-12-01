@@ -69,7 +69,7 @@ defmodule AshHooks.Test.RowSecurityCases do
   import ExUnit.Assertions
   require Ash.Tracer
   import ExUnit.Callbacks, only: [on_exit: 1, start_supervised!: 1]
-  alias Ash.Error.{Forbidden, Invalid}
+  alias Ash.Error.{Forbidden, Framework, Invalid}
   alias Ash.Error.Invalid.{InvalidActionType, NoSuchAction}
   alias Ash.Resource.Info
 
@@ -1115,7 +1115,7 @@ defmodule AshHooks.Test.RowSecurityCases do
     assert {:error, %Invalid{errors: [%NoSuchAction{}]}} =
              read.(opts ++ [action: :missing_history])
 
-    assert {:error, %Invalid{errors: [%InvalidActionType{}]}} =
+    assert {:error, %Framework{errors: [%InvalidActionType{}]}} =
              read.(opts ++ [action: :destroy])
 
     for {key, invalid} <- [

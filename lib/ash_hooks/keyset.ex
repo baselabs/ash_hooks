@@ -7,9 +7,9 @@ defmodule AshHooks.Keyset do
 
   alias Ash.Error.Invalid
   alias Ash.Error.Page.InvalidKeyset
+  alias Ash.Error.Query.InvalidArgument
   alias Ash.Page.Keyset, as: KeysetPage
   alias Ash.Page.Offset
-  alias Ash.Error.Query.InvalidArgument
   alias Ash.Resource.Info
   alias AshHooks.Phase
 
