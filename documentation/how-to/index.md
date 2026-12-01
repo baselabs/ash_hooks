@@ -39,4 +39,4 @@ if your application needs its first inbound ledger or outbound declaration.
 ## Next steps
 
 Look up individual options in the [generated DSL reference](../dsls/DSL-AshHooks.md)
-or read the [delivery lifecycle](../topics/delivery-lifecycle.md).
+or read the [delivery lifecycle](../topics/delivery/delivery-lifecycle.md).

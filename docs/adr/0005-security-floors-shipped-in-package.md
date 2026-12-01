@@ -27,9 +27,9 @@ The supplied implementation uses restrictive defaults for the boundaries it owns
 - Store response status and an allowlisted content-type summary by default.
   Explicit diagnostic capture is bounded and redacted before persistence. An
   optional application redactor runs first; failure leaves the body uncaptured.
-- Emit telemetry identifiers, measurements, states, and classified reasons rather
-  than payloads or resolved secrets. The optional fingerprint helper is for
-  application correlation; package events do not emit it.
+- Emit telemetry identifiers, measurements, states, and classified reasons.
+  Keep payloads and resolved secrets out of telemetry. Applications can use
+  the optional fingerprint helper for correlation.
 - Validate endpoint URLs at registration without hostname DNS. Resolve and check
   destinations at send time, then connect to a validated address. Both supplied
   adapters preserve the original host for HTTP and TLS. See [ADR-0009](0009-bounded-http-default-and-ssrf-pinning.md).
@@ -41,7 +41,9 @@ Applications define read policies and protect generated machine actions. The
 package does not inject an authorizer or policy based on an assumed actor model.
 Internal state transitions use `authorize?: false`; exposing those functions or
 resources to application callers requires an application authorization boundary.
-The README and tutorial include policy guidance.
+The [tutorial](../../documentation/tutorials/get-started.md#declare-the-resources)
+includes policy guidance. [Compatibility](../../documentation/topics/support/compatibility.md)
+lists the dependency floors and their advisories.
 
 ## Consequences
 

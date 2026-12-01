@@ -33,7 +33,7 @@ defmodule AshHooks.MixProject do
       ],
       deps: deps(),
       package: package(),
-      docs: docs(),
+      docs: &docs/0,
       aliases: aliases(),
       name: "AshHooks",
       description:
@@ -127,13 +127,22 @@ defmodule AshHooks.MixProject do
       # are named individually (not `documentation`) so untracked files at
       # its root (.DS_Store) can never ride a glob into the tarball.
       files:
-        ~w(lib .formatter.exs mix.exs README* LICENSE LICENSES/MIT.txt LICENSES/CC-BY-4.0.txt CHANGELOG* usage-rules* SECURITY* CONTRIBUTING* CODE_OF_CONDUCT.md UPGRADING* documentation/tutorials documentation/how-to documentation/topics documentation/livebooks documentation/dsls),
+        ~w(lib .formatter.exs mix.exs README* LICENSE LICENSES/MIT.txt LICENSES/CC-BY-4.0.txt CHANGELOG* usage-rules* SECURITY* CONTRIBUTING* CODE_OF_CONDUCT.md UPGRADING* documentation/tutorials documentation/how-to documentation/topics/delivery documentation/topics/support documentation/livebooks documentation/dsls),
       licenses: ["MIT"],
       links: %{"GitHub" => @source_url}
     ]
   end
 
   defp docs do
+    dsl_extras =
+      @spark_extensions
+      |> String.split(",")
+      |> Enum.sort()
+      |> Enum.map(fn name ->
+        {"documentation/dsls/DSL-#{name}.md",
+         search_data: Spark.Docs.search_data_for(Module.concat([name]))}
+      end)
+
     [
       main: "readme",
       # 3.7.0 was published under the legacy tag before package-scoped tags.
@@ -167,9 +176,10 @@ defmodule AshHooks.MixProject do
           "documentation/how-to/outbound-recovery.md",
           "documentation/how-to/key-custody.md",
           "documentation/how-to/bind-databases.md",
-          "documentation/topics/delivery-lifecycle.md"
+          "documentation/topics/delivery/delivery-lifecycle.md",
+          "documentation/topics/support/compatibility.md"
         ] ++
-          Path.wildcard("documentation/dsls/*.md") ++
+          dsl_extras ++
           [
             "usage-rules.md",
             "UPGRADING.md",
@@ -181,7 +191,8 @@ defmodule AshHooks.MixProject do
       groups_for_extras: [
         Tutorials: ~r"^documentation/(tutorials|livebooks)/",
         "How-to guides": ~r"^documentation/how-to/",
-        Topics: ~r"^documentation/topics/",
+        Delivery: ~r"^documentation/topics/delivery/",
+        Support: ~r"^documentation/topics/support/",
         Reference: ~r"^documentation/dsls/|^usage-rules[.]md$",
         "About AshHooks": [
           "UPGRADING.md",

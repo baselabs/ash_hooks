@@ -7,23 +7,15 @@ SPDX-License-Identifier: MIT
 # Security policy
 
 AshHooks handles webhook authentication, untrusted request bodies, signing secrets,
-outbound destinations, and durable delivery state. We welcome responsible reports about
-any weakness in those boundaries.
+outbound destinations, and durable delivery state. Use this policy to report
+a weakness in those boundaries.
 
 ## Supported versions
 
-Security fixes ship as patches for the latest released minor. See the
-[support policy](https://github.com/baselabs/ash_hooks/blob/main/docs/adr/0010-semver-and-support-policy.md).
-
-| Release line | Supported |
-| --- | --- |
-| 4.0.x | Supported on release |
-| 3.18.x | Supported until 4.0.0 is released |
-| Earlier than 3.18.0 | Unsupported |
-
-Use the newest patch on the supported line. Safety corrections may
-tighten behavior in a patch release when the previous behavior accepted unsafe input or
-misclassified an incomplete operation.
+See [Compatibility](documentation/topics/support/compatibility.md#ashhooks-releases)
+for supported release lines. Safety corrections may tighten behavior in a patch
+release when earlier behavior accepts unsafe input or misclassifies an incomplete
+operation.
 
 ## Report a vulnerability privately
 
@@ -139,5 +131,3 @@ Host application policies, migrations, secret-manager controls, queue scheduling
 receiver-side deduplication are outside the package's enforcement boundary. Custom HTTP
 adapters and explicit destination-validation or bound overrides replace the corresponding
 built-in guarantee and should be assessed as part of the host application.
-
-The supported version range is `>= 3.18.0 and < 3.19.0`.

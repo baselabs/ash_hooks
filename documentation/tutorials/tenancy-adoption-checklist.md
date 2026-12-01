@@ -35,16 +35,12 @@ Two declarations are rejected outright with `{:error, :tenancy_mismatch}`:
 
 ## The ordered steps
 
-If you are also upgrading from a version >= 1.0.0 and < 2.0.0, complete
-the intervening schema and declaration/route migrations in
-[UPGRADING](../../UPGRADING.md) before enabling the new runtime.
+If you also upgrade AshHooks, complete the applicable schema and route
+migrations in [Upgrading](../../UPGRADING.md) before enabling tenancy.
 
-**0. Drain Oban jobs created before 1.2.0** (skip if you have
-no queued deliveries). The moment your resources declare multitenancy,
-jobs enqueued by the old version, whose args carry no tenant, start
-failing closed with `{:error, :tenant_required}` when they run. That is
-the correct, safe behavior, but it is noisy: drain or complete the old
-queue BEFORE deploying the version whose resources declare tenancy.
+**0. Drain unscoped Oban jobs.** Before enabling tenant declarations, finish
+queued deliveries whose job arguments carry no tenant. Workers refuse those
+jobs with `{:error, :tenant_required}` once the resources require a tenant.
 
 **1. Add the tenant columns, then backfill them.** The following four tables
 are examples. Apply the same column, backfill, constraint, and isolation checks
@@ -60,14 +56,15 @@ ALTER TABLE inbound_deliveries ADD COLUMN org_id TEXT;
 ALTER TABLE outbound_deliveries ADD COLUMN org_id TEXT;
 ```
 
-Then backfill: every legacy row must get its tenant value. This example assumes
-the application's authoritative `account_tenants(account_id, org_id)` mapping
-contains exactly one non-NULL tenant for every legacy account. Endpoints and
-inbound deliveries already carry `account_id`; subscriptions and outbound
-deliveries carry `endpoint_id`, referencing `webhook_endpoints.id`. Populate
-and validate that mapping from the application's ownership records first.
-Derive each child row's tenant from its endpoint, rather than independently
-assigning a tenant that could disagree with that endpoint:
+Then backfill: every legacy row must get its tenant value. This example
+assumes the application's authoritative `account_tenants(account_id, org_id)`
+mapping contains exactly one non-NULL tenant for every legacy account.
+Endpoints and inbound deliveries already carry `account_id`; subscriptions and
+outbound deliveries carry `endpoint_id`, referencing `webhook_endpoints.id`.
+
+Populate and validate that mapping from the application's ownership records
+first. Derive each child row's tenant from its endpoint, rather than
+independently assigning a tenant that could disagree with that endpoint:
 
 <!-- tested: tenancy-backfill -->
 ```sql
@@ -158,11 +155,13 @@ serializes the tenant from the row into job args and restores it on execution.
 
 ## Canonical custody tenants and row security
 
-For a stored row, call `AshHooks.Tenancy.from_row/1` before reusing its tenant in
-entry-point options. It applies the resource's `tenant_from_attribute` inverse;
-reading the raw attribute bypasses that inverse and may apply a nonidentity
-parser twice. Custody then calls `AshHooks.Custody.canonical_tenant/3` with the
-owner resource, following its create-path tenant conversion and constrained cast.
+For a stored row, call `AshHooks.Tenancy.from_row/1` before reusing its tenant
+in entry-point options. It applies the resource's `tenant_from_attribute`
+inverse; reading the raw attribute bypasses that inverse and may apply a
+nonidentity parser twice. Custody then calls
+`AshHooks.Custody.canonical_tenant/3` with the owner resource, following its
+create-path tenant conversion and constrained cast.
+
 UUID and UUIDv7 values normalize case, integers use decimal text, strings stay
 exact UTF-8, and ci_strings normalize case. Non-multitenant owners use `nil`.
 Invalid values return `:invalid_tenant`; unsupported types return
@@ -182,14 +181,16 @@ failure recovery, and alias adoption per tenant, as well as delivery retention.
 
 Package database work uses bounded tenant transactions, and reads inside each
 phase use the write repository on AshPostgres and transactional AshSqlite.
-PostgreSQL hosts bind transaction-local row-security settings in the repository's
-`on_transaction_begin/1`. Secure package tables and both Oban tables, and bind
-an enclosing host transaction to the same tenant. Use an insert-only Oban
-instance on the runtime ledger repository and a separate engine-role instance
-for queues and maintenance, sharing the prefix and PostgreSQL notifier. The
-[row-security guide](../tutorials/row-security.md) provides exact role, grant, policy, and
-supervision examples;
-SQLite tenant filtering does not exercise PostgreSQL row security.
+PostgreSQL hosts bind transaction-local row-security settings in the
+repository's `on_transaction_begin/1`. Secure package tables and both Oban
+tables, and bind an enclosing host transaction to the same tenant.
+
+Use an insert-only Oban instance on the runtime ledger repository and a
+separate engine-role instance for queues and maintenance, sharing the prefix
+and PostgreSQL notifier. The [row-security
+guide](../tutorials/row-security.md) provides exact role, grant, policy, and
+supervision examples; SQLite tenant filtering does not exercise PostgreSQL row
+security.
 
 ## The isolation guarantees (what you may rely on)
 

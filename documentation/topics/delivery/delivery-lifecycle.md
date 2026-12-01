@@ -8,7 +8,7 @@ SPDX-License-Identifier: MIT
 
 This topic explains which state AshHooks persists and what your application
 owns. It assumes you know which resource receives or emits a webhook. For
-working resources, start with the [tutorial](../tutorials/get-started.md).
+working resources, start with the [tutorial](../../tutorials/get-started.md).
 
 ## Inbound receipts and handler retries
 
@@ -32,7 +32,7 @@ Make business effects idempotent using the logical event identity.
 
 Timestamp windows limit the age of a valid signature that carries a signed
 time. Ordinary pruning deletes the receipt and releases its identity.
-[Durable replay protection](../how-to/protect-against-replay.md) can retain a
+[Durable replay protection](../../how-to/protect-against-replay.md) can retain a
 verified identity after the stored payload is cleared.
 
 ## Outbound obligations and retries
@@ -48,8 +48,9 @@ failures, refuses redirects, and permanently fails other client errors.
 `retryable_statuses` replaces the ordinary retry set. Success, redirect
 refusal, and HTTP 410 keep their own rules. Retry-After is bounded. Other
 retries use exponential backoff with random delay. A temporary DNS resolution
-failure can retry. A destination that resolves to a denied address fails
-permanently.
+failure can retry.
+
+A destination that resolves to a denied address fails permanently.
 
 A 410 persists a pending disable before disabling the matching endpoint
 configuration. The endpoint snapshot prevents a late 410 from disabling a
@@ -84,6 +85,6 @@ key so a restart can recover the same scope.
 
 ## Next steps
 
-- [Recover deliveries and manage retention](../how-to/outbound-recovery.md).
-- [Read delivery history under Ash policies](../how-to/observe-deliveries.md).
-- [Review security guarantees and support](../../SECURITY.md).
+- [Recover deliveries and manage retention](../../how-to/outbound-recovery.md).
+- [Read delivery history under Ash policies](../../how-to/observe-deliveries.md).
+- [Review security guarantees](../../../SECURITY.md).

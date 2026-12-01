@@ -22,8 +22,10 @@ defmodule AshHooks.Test.Documentation do
   end
 
   def guides do
+    docs = Mix.Project.config()[:docs].()
+
     extras =
-      Enum.map(Mix.Project.config()[:docs][:extras], fn
+      Enum.map(docs[:extras], fn
         {path, _options} -> path
         path -> path
       end)

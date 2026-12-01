@@ -9,7 +9,7 @@ if Code.ensure_loaded?(Igniter.Mix.Task) do
     @shortdoc "Installs ash_hooks: formatter import_deps + endpoint body_reader"
 
     @moduledoc """
-    Installs ash_hooks into a host application:
+    Sets up AshHooks formatting and raw-body capture in the host application.
 
     - adds `:ash_hooks` to `.formatter.exs` `import_deps` (DSL formatting);
     - in each `lib/**/*endpoint.ex`, configures every `plug Plug.Parsers` call, in any
@@ -225,8 +225,7 @@ else
     @shortdoc "Installs ash_hooks (requires the :igniter dep)"
 
     @moduledoc """
-    Install task requires `:igniter` (a dev dependency). Add it, or follow the
-    README's manual setup.
+    Reports the missing `:igniter` dependency required by the install task.
     """
 
     use Mix.Task
@@ -240,7 +239,7 @@ else
 
           {:igniter, "~> 0.6", only: [:dev, :test], runtime: false}
 
-      Then re-run. Manual steps are in the ash_hooks README.
+      Then rerun the installer. See the AshHooks Get started guide for manual setup.
       """)
     end
   end

@@ -45,6 +45,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Documentation
 
 - Organize the 4.0 documentation by tutorial, integration task, topic, and reference.
+- Shorten the README, group the documentation topics, add searchable DSL reference
+  entries, and collect dependency requirements and release support on the
+  [Compatibility page](documentation/topics/support/compatibility.md).
+- Consolidate the release workflow in [Contributing](CONTRIBUTING.md#releases).
 
 ## [3.18.0] - 2026-12-01
 

@@ -6,6 +6,11 @@ SPDX-License-Identifier: MIT
 
 # Upgrading
 
+Use this guide to update an existing AshHooks integration and migrate its data
+and configuration. Apply the instructions for each intervening release. See
+[Compatibility](documentation/topics/support/compatibility.md) for current
+dependency requirements.
+
 ## Contents
 
 - [3.x to 4.0.0](#upgrade-4-0)
@@ -49,12 +54,13 @@ reports duplicate names during verification.
 ### Subscription filters
 
 Pass a literal filter map to an atomic update. Update changesets and stream
-bulk updates also validate filter values marked as pre-cast. To compute filters
-from the current row, use a non-atomic Ash action that computes a map and
-validates it before writing. When Ash casts an atomic expression for a filter
-or event type, it returns `Ash.Error.Changes.InvalidAttribute`. Pass literals
-directly to an atomic query bulk update so Ash runs type validation. Ash's
-`{:atomic, value}` form in a query bulk update bypasses its type checks.
+bulk updates also validate filter values marked as pre-cast. To compute
+filters from the current row, use a non-atomic Ash action that computes a map
+and validates it before writing. When Ash casts an atomic expression for a
+filter or event type, it returns `Ash.Error.Changes.InvalidAttribute`. Pass
+literals directly to an atomic query bulk update so Ash runs type validation.
+
+Ash's `{:atomic, value}` form in a query bulk update bypasses its type checks.
 
 ### Publication changes
 
@@ -94,14 +100,15 @@ values return an unsent `:invalid_options` error.
 
 ### Configuration options
 
-Expect `Spark.Options.ValidationError` for invalid worker and provider options,
-provider scheme options, signing options, Plug source selection, and cache limits.
-Remove unknown keys and supply only the keys for the selected signing mode.
-For runtime worker override keys or types and direct delivery retry-status
-validation, match `{:error, %Spark.Options.ValidationError{}}`. Budget
-relationships and callback failures still use the runtime budget error contract.
-Worker rejection telemetry reports `invalid_options` for schema failures.
-Set a non-nil Plug `:source` or supply a `:resolve` callback.
+Expect `Spark.Options.ValidationError` for invalid worker and provider
+options, provider scheme options, signing options, Plug source selection, and
+cache limits. Remove unknown keys and supply only the keys for the selected
+signing mode. For runtime worker override keys or types and direct delivery
+retry-status validation, match `{:error, %Spark.Options.ValidationError{}}`.
+
+Budget relationships and callback failures still use the runtime budget error
+contract. Worker rejection telemetry reports `invalid_options` for schema
+failures. Set a non-nil Plug `:source` or supply a `:resolve` callback.
 
 <a id="upgrade-3-18"></a>
 
@@ -190,8 +197,10 @@ write repository. Migrate its remote enrollment fields and the all-tenant
 `unique_remote_audience` index before enabling admission. Create the source
 through a host Ash action and enroll its location with
 `AshHooks.InboundSource.enroll_remote_keys/4`. Existing local sources need no
-database migration. See the
-[remote sender recipe](documentation/how-to/verify-remote-keys.md#verify-with-a-remote-jwks).
+database migration.
+
+See the [remote sender
+recipe](documentation/how-to/verify-remote-keys.md#verify-with-a-remote-jwks).
 
 ### Signed timestamp replay protection
 
@@ -203,12 +212,15 @@ column, as provided by Ash `timestamps()`.
 
 Deploy the updated `Ingress.prune/2` to every cleanup process before enabling
 the route. Host-owned destroy actions and storage jobs must honor the same
-floor. Enable the policy on a new or drained route. When reusing a declaration,
-confirm its previous cleanup retained every receipt whose request is still valid
-under the new policy. Purged receipts cannot be recovered by the package.
+floor. Enable the policy on a new or drained route. When reusing a
+declaration, confirm its previous cleanup retained every receipt whose request
+is still valid under the new policy. Purged receipts cannot be recovered by
+the package.
+
 Apply the same check before widening the accepted age or future skew. If the
 sender freshly signs retries, include its entire retry horizon in retention.
-See [the provider recipe](documentation/how-to/protect-against-replay.md#enforce-a-signed-send-time).
+See [the provider
+recipe](documentation/how-to/protect-against-replay.md#enforce-a-signed-send-time).
 
 <a id="upgrade-3-9"></a>
 
@@ -231,16 +243,19 @@ admission. This includes any independent cleanup job.
 For an existing enrollment, quiesce ingress and recover or drain unfinished
 legacy receipts before cutover. Rotate to new unique signing material and
 close every old verifying path before enabling `replay_protection
-:durable_identity`. Keep the outgoing key out of the overlap at cutover.
-The old key can authenticate bodies whose original receipt was already pruned.
+:durable_identity`. Keep the outgoing key out of the overlap at cutover. The
+old key can authenticate bodies whose original receipt was already pruned.
+
 If retaining old keys is required, an authoritative and complete history of
 admitted bodies must supply their verified digests. Apply an audited offline
 migration under quiescence, preserving one receipt and its terminal outcome
-per exact digest in the same tenant and enrollment. Use
-`body-sha256:v1:` followed by the lowercase SHA-256 of the exact signed bytes
-as the external event ID and `retained` as the marker. Resolve duplicate
-identities before enabling admission. A decoded payload cannot recover the
-original bytes. Purged history without an authoritative record is lost.
+per exact digest in the same tenant and enrollment. Use `body-sha256:v1:`
+followed by the lowercase SHA-256 of the exact signed bytes as the external
+event ID and `retained` as the marker.
+
+Resolve duplicate identities before enabling admission. A decoded payload
+cannot recover the original bytes. Purged history without an authoritative
+record is lost.
 
 Keep the marker and protection on rollback once a protected receipt exists.
 An older cleanup process can delete the very receipt that fences replay.
@@ -265,9 +280,10 @@ If your host selects physical databases with Ecto dynamic repositories, add
 `oban/1` callback to return the matching Oban instance. New jobs carry the
 binding name in `args["ash_hooks_binding"]`. Earlier jobs still use the
 repository selection of the process executing them. Drain those jobs in their
-existing context before moving queues to different physical databases. Deploy
-the binding implementation to the processes that run jobs before enabling it
-in the processes that enqueue them.
+existing context before moving queues to different physical databases.
+
+Deploy the binding implementation to the processes that run jobs before
+enabling it in the processes that enqueue them.
 
 Select the database in the calling process before publishing, sending returned
 notifications, or running a sweep. Keep binding names valid while jobs
@@ -287,10 +303,11 @@ generation or add `add :replay_context, :map` in the host's Ecto migration.
 No schema change is needed with capture off.
 
 Rows written before capture have a null value. Leave it null. Replaying those
-rows through a filtering subscription returns `:replay_metadata_unavailable`. A
-missing delivery for a pinned endpoint returns `:replay_payload_unavailable`
+rows through a filtering subscription returns `:replay_metadata_unavailable`.
+A missing delivery for a pinned endpoint returns `:replay_payload_unavailable`
 when the log cannot establish the payload version or rebuild the variant.
 Unpinned endpoints with unfiltered subscriptions can still replay older rows.
+
 Existing terminal deliveries use the bytes already stored in their delivery
 rows.
 
@@ -319,8 +336,9 @@ filters before writing the rows.
 
 ## 3.6.0 → 3.7.0
 
-Before upgrading ash_hooks, update your Ash requirement to allow 3.38.1 or later
-within the 3.x series, and update your lockfile if it holds an older Ash release.
+Adjust your Ash requirement and lockfile to meet the floor listed for this
+release in the [changelog](CHANGELOG.md#370---2026-11-24). See
+[Compatibility](documentation/topics/support/compatibility.md) for the current floor.
 
 <!-- not-run: This changes an adopter's project dependencies and lockfile. -->
 ```sh
@@ -331,42 +349,44 @@ mix deps.update ash
 
 ## 3.5.0 → 3.6.0
 
-No changes are required. 3.6.0 adds `AshHooks.Egress` and the optional
-`AshHooks.Egress.ReqAdapter` (Req `~> 0.7.5`); webhook delivery results are
-unchanged. See the [pinned egress guide](documentation/tutorials/pinned-egress.md).
+No migration is required. To adopt `AshHooks.Egress` or its optional Req
+adapter, follow the [pinned egress guide](documentation/tutorials/pinned-egress.md).
 
 <a id="upgrade-3-5"></a>
 
 ## 3.4.0 → 3.5.0
 
-### Observe cancelled worker jobs
+### Observe worker cancellations
 
-Jobs that used to complete without work now end `cancelled`: fanout returns
-`{:cancel, :publication_missing}` for no visible row and
-`{:cancel, :publication_failed}` for a parked publication. Unknown sources and
-invalid fanout arguments cancel with `:unknown_source` and `:invalid_event`.
+Check your alerts for Oban's `cancelled` state. Fanout returns `{:cancel,
+:publication_missing}` for no visible row and `{:cancel, :publication_failed}`
+for a parked publication. Unknown sources and invalid fanout arguments cancel
+with `:unknown_source` and `:invalid_event`.
+
 Delivery returns `{:cancel, :delivery_missing}` for no visible row and
 `{:cancel, :invalid_delivery_identity}` for invalid or absent identity,
-including malformed complete primary keys. Hosts alarming on Oban `cancelled`
-jobs will now see these cases. Oban does not retry cancelled jobs.
+including malformed complete primary keys. Oban skips retries for these jobs.
 
 Outbox claim telemetry gains `:missing`, `:done`, `:failed`, and `:error`
 outcomes. Every fanout reaching the read emits one event for its read or claim
 outcome. Acquired claims report `:claimed` when the claim write succeeds,
 before work starts; a run that loses its fenced lease also emits `:stale`.
-The new `[:ash_hooks, :delivery, :missing]` event carries the job's `endpoint_id`,
-`event_uuid`, and/or complete `delivery_pk`, including any tenant key component.
-This event and every outbox event include `tenant`, the operation's tenant
-identifier or `nil` when absent, so hosts can alarm per tenant. Payloads and
-metadata contents are omitted.
+
+The new `[:ash_hooks, :delivery, :missing]` event carries the job's
+`endpoint_id`, `event_uuid`, and/or complete `delivery_pk`, including any
+tenant key component. This event and every outbox event include `tenant`, the
+operation's tenant identifier or `nil` when absent, so hosts can alarm per
+tenant. Payloads and metadata contents are omitted.
 
 A hidden row looks absent. Alarm on cancellations and missing telemetry, and
 bind the tenant in the repository's transaction-begin callback for every
-tenant-bearing phase. See the [row-security guide](documentation/tutorials/row-security.md).
-Fanout `:busy`, `:stale`, and persisted pending retries still complete the job
-without re-enqueueing it. The required per-tenant `AshHooks.fanout_pending/3`
-sweep finishes that work; without it, publications stay pending. Delivery
-retries keep Oban snoozes or retries of the same job, with the host-scheduled
+tenant-bearing phase. See the [row-security
+guide](documentation/tutorials/row-security.md). Fanout `:busy`, `:stale`, and
+persisted pending retries still complete the job without re-enqueueing it.
+
+The required per-tenant `AshHooks.fanout_pending/3` sweep finishes that work;
+without it, publications stay pending. Delivery retries keep Oban snoozes or
+retries of the same job, with the host-scheduled
 `AshHooks.reconcile_pending/3` path recovering stranded deliveries.
 
 Event-log replay now returns `%{created, re_sent, skipped, errors}`. Delivery
@@ -388,13 +408,15 @@ Malformed filter containers never match. This corrects the former
 `__invalid__` sentinel case for every host.
 
 The non-recursive key-set metadata-filter arm (5C) ships under the fallback
-rule. The [final probe run](https://github.com/baselabs/ash_hooks/actions/runs/44224659651)
-found zero false negatives across 152,379,216 pairs and no JIT in 810 plans
-per PostgreSQL version. Its p95 exceeded the allowance in 90, 86 and 85 of
-810 cells on PostgreSQL 16, 17 and 18, respectively. Its worst p95 ratios to
-the type-and-pause baseline B were 3.37, 3.22 and 2.28, or up to 3.4 times B's
-p95. The recursive walk triggered JIT and measured a worst p95 of at least
-174 times B, so the key-set arm was selected.
+rule. The [final probe
+run](https://github.com/baselabs/ash_hooks/actions/runs/44224659651) found
+zero false negatives across 152,379,216 pairs and no JIT in 810 plans per
+PostgreSQL version. Its p95 exceeded the allowance in 90, 86 and 85 of 810
+cells on PostgreSQL 16, 17 and 18, respectively.
+
+Its worst p95 ratios to the type-and-pause baseline B were 3.37, 3.22 and
+2.28, or up to 3.4 times B's p95. The recursive walk triggered JIT and
+measured a worst p95 of at least 174 times B, so the key-set arm was selected.
 
 ### Check host declarations of injected attributes
 
@@ -403,14 +425,18 @@ contract. A refusal names the resource, attribute, declared type, nullability
 and constraints, and accepted shapes. This catches configurations that cannot
 store package action inputs or that break matching and state transitions.
 Restore the injected type or a supported variant and migrate incompatible
-stored values before changing the column type. The following table lists
-all injected fields; optional groups apply only when their DSL option is on.
-`required` means `allow_nil?: false`; `nullable` means `allow_nil?: true`
-because package actions write or clear nil. Host-owned `event_types`, `event_filters` and subscription `signing_mode` accept either
-nullability. Endpoint `status`, `response_capture` and
-`response_capture_retention_seconds` also accept either nullability: nil status
-is disabled, nil capture is off, and retention is a host pruning setting. Ordinary defaults, constraints and writable settings keep
-their existing contracts.
+stored values before changing the column type.
+
+The following table lists all injected fields; optional groups apply only when
+their DSL option is on. `required` means `allow_nil?: false`; `nullable` means
+`allow_nil?: true` because package actions write or clear nil. Host-owned
+`event_types`, `event_filters` and subscription `signing_mode` accept either
+nullability.
+
+Endpoint `status`, `response_capture` and `response_capture_retention_seconds`
+also accept either nullability: nil status is disabled, nil capture is off,
+and retention is a host pruning setting. Ordinary defaults, constraints and
+writable settings keep their existing contracts.
 
 | Resource | Type and fields | Nullability |
 | --- | --- | --- |
@@ -444,42 +470,48 @@ their existing contracts.
 | Outbox | UUID: `claim_token`; string: `last_error`; UTC microsecond datetime: `lease_expires_at`, `completed_at`, `failed_at` | nullable |
 
 The endpoint table shows generated nullability; the three nil-safe fields
-listed above also accept nullable host declarations. Native
-`Ash.Type.NewType` subtypes of the listed scalar types are accepted; event
-arrays may use String, Atom or Term element NewTypes. Outbox metadata is the
-exception; its codec must remain unmodified. Event string, atom and term
-arrays can carry every declared event name on their supported data layers.
+listed above also accept nullable host declarations. Native `Ash.Type.NewType`
+subtypes of the listed scalar types are accepted; event arrays may use String,
+Atom or Term element NewTypes. Outbox metadata is the exception; its codec
+must remain unmodified. Event string, atom and term arrays can carry every
+declared event name on their supported data layers.
+
 SQLite cannot encode Term arrays: `Ash.Type.Term` uses
 `:erlang.term_to_binary`, while ecto_sqlite3 encodes arrays as JSON. A host
-with this declaration must change it to `{:array, :string}` or
-`{:array, :atom}` and migrate any imported column values to JSON string
-arrays. An ordinary Ash create cannot have persisted native Term arrays on
-SQLite. PostgreSQL, ETS and Simple keep Term arrays supported.
+with this declaration must change it to `{:array, :string}` or `{:array,
+:atom}` and migrate any imported column values to JSON string arrays. An
+ordinary Ash create cannot have persisted native Term arrays on SQLite.
+PostgreSQL, ETS and Simple keep Term arrays supported.
+
 Boolean, integer and map element arrays, and scalar containers, cannot carry
 those names and are refused; migrate their contents and column storage to a
 supported array type before updating the declaration. Event atom arrays may
 have a finite `one_of` constraint or be open. Open arrays and unrecognized
-physical storage use conservative query selection and the Elixir guard.
-UUID reference fields retain their UUID-storage compatibility check. The
-default primary key is added only when a host has no primary key; existing
-custom, composite and UUIDv7 primary keys retain their documented rules.
-A mapped endpoint `status_attribute` remains a host-owned switch of any type.
-A host `:string` or String NewType URL loses the injected URL type's
-registration-time SSRF validation. Destinations are then validated only at
-send time through the ordinary delivery guard, including retries, resends,
-test sends and delivery after fanout. Keep the default destination policy
-and transport validation unless the host intentionally owns that policy.
-Inbound source identity and provider constraints must also match their native
-specification. The outbox separately verifies the physical metadata codec and
-PostgreSQL `json` migration type.
+physical storage use conservative query selection and the Elixir guard. UUID
+reference fields retain their UUID-storage compatibility check.
+
+The default primary key is added only when a host has no primary key; existing
+custom, composite and UUIDv7 primary keys retain their documented rules. A
+mapped endpoint `status_attribute` remains a host-owned switch of any type. A
+host `:string` or String NewType URL loses the injected URL type's
+registration-time SSRF validation.
+
+Destinations are then validated only at send time through the ordinary
+delivery guard, including retries, resends, test sends and delivery after
+fanout. Keep the default destination policy and transport validation unless
+the host intentionally owns that policy. Inbound source identity and provider
+constraints must also match their native specification. The outbox separately
+verifies the physical metadata codec and PostgreSQL `json` migration type.
 
 For every newly refused nullable required field, backfill existing nulls to
 valid application values, then add `NOT NULL` and update the host declaration.
 For a newly refused non-null field that the package clears, drop `NOT NULL`
 and set `allow_nil?: true`; no backfill is needed. For an unsupported type,
 convert existing values into the listed native domain, migrate the column and
-restore the native declaration. Do not cast arbitrary identifiers into UUIDs;
-retain their identity through an application migration or repair the reference.
+restore the native declaration.
+
+Do not cast arbitrary identifiers into UUIDs; retain their identity through an
+application migration or repair the reference.
 
 For an existing nullable subscription `paused` column, the migration is
 backfill first, then alter. This PostgreSQL example assumes the host's table
@@ -501,11 +533,12 @@ match nothing in the query and the final guard, on every data layer.
 
 ### Add and migrate the outbox
 
-Define a separate resource using `AshHooks.OutboundOutbox`, a primary read
-and the same attribute tenancy as subscriptions, endpoints and deliveries.
-Declare the outbox's allowed `{resource, outbound_name}` pairs, named delivery
-routes, and required `deduplication_horizon_seconds`. Generate the migration
-with your data layer's migration generator and inspect it before applying it.
+Define a separate resource using `AshHooks.OutboundOutbox`, a primary read and
+the same attribute tenancy as subscriptions, endpoints and deliveries. Declare
+the outbox's allowed `{resource, outbound_name}` pairs, named delivery routes,
+and required `deduplication_horizon_seconds`. Generate the migration with your
+data layer's migration generator and inspect it before applying it.
+
 The `unique_publication` index must cover `(tenant_attribute, event_uuid)`;
 there must be no global identity or partial identity predicate. Single-tenant
 resources use `event_uuid` alone. Keep the ordinary primary-key index too.
@@ -515,29 +548,33 @@ version, declaration and delivery-route identifiers, acceptance and claim
 UUIDs, state, attempts, lease, due time, bounded error and completion/failure
 and insertion/update timestamps. It also declares tenant-leading partial
 indexes on `next_attempt_at` where state is `pending`, and `failed_at` where
-state is `failed`. Inspect both indexes in the generated migration. Do not
-reuse the optional event-log table: its best-effort recording,
-pruning and endpoint-targeted replay retain their existing behavior.
+state is `failed`. Inspect both indexes in the generated migration.
+
+Do not reuse the optional event-log table: its best-effort recording, pruning
+and endpoint-targeted replay retain their existing behavior.
 
 The PostgreSQL outbox `metadata` column uses native `json`, preserving integer
 and float kinds, including scientific notation. Do not change that column to
 `jsonb`, which normalizes numeric kinds. Subscription filters continue to use
 `jsonb`.
 
-Grant INSERT **and UPDATE** on the outbox to the producer role. Even a duplicate
-executes `ON CONFLICT DO UPDATE` on the conflict keys to return the existing
-row in one statement. Forced row security needs both INSERT and UPDATE
-policies, including their checks, plus SELECT visibility of the returned row.
-Give the fanout and sweep roles reads and the state-transition UPDATE grants.
-Scope all policies and package phases to the tenant. Pruning needs DELETE;
-it must not grant deletion of unfinished work through a host action.
+Grant INSERT **and UPDATE** on the outbox to the producer role. Even a
+duplicate executes `ON CONFLICT DO UPDATE` on the conflict keys to return the
+existing row in one statement. Forced row security needs both INSERT and
+UPDATE policies, including their checks, plus SELECT visibility of the
+returned row. Give the fanout and sweep roles reads and the state-transition
+UPDATE grants. Scope all policies and package phases to the tenant.
+
+Pruning needs DELETE; it must not grant deletion of unfinished work through a
+host action.
 
 Publish is atomic with host work only when it shares the same connection,
 transactional data layer, write repository module and dynamic repository
-instance. SQLite write repositories must enable `write_transactions?/0`.
-The Ash change checks against its action resource. Direct callers supply
-`:caller_resource` and, when selecting a dynamic instance, `:dynamic_repo`.
-A successful acceptance inside a transaction is conditional on its commit.
+instance. SQLite write repositories must enable `write_transactions?/0`. The
+Ash change checks against its action resource. Direct callers supply
+`:caller_resource` and, when selecting a dynamic instance, `:dynamic_repo`. A
+successful acceptance inside a transaction is conditional on its commit.
+
 Host hooks, notifiers and database triggers are outside the one-statement
 package count. Outbox metadata has a JSON-only domain, described by
 `AshHooks.publish/4`; immediate dispatch's wider metadata domain is unchanged.
@@ -549,28 +586,34 @@ Declare them separately. For example, configure `delivery_routes` with
 `default: {MyApp.Worker, :enqueue}` and `polling: nil`, configure `trigger`
 with `{MyApp.Worker, :enqueue_fanout}`, and pass `outbox: MyApp.Publication`
 to `use AshHooks.Worker`. The trigger callback receives the publication and
-tenant. Route names are stored as opaque identifiers and resolved only through
-host configuration. Renaming or removing a pending route is a transient
-failure that eventually parks the publication at its attempt cap.
+tenant.
+
+Route names are stored as opaque identifiers and resolved only through host
+configuration. Renaming or removing a pending route is a transient failure
+that eventually parks the publication at its attempt cap.
 
 Keep the two Oban roles from ADR 0022: tenant-bound insertion uses the ledger
-repository and PostgreSQL transactional notifier; the engine role must be
-able to fetch runnable jobs across tenants. The engine establishes a fresh
-tenant binding for each package phase. A fanout job carries `kind: "fanout"`,
-outbox identity, event ID and tenant. Existing delivery jobs keep their meaning.
-Oban remains optional. Without a trigger or Oban, polling and per-tenant
-sweeps are the documented operating mode.
+repository and PostgreSQL transactional notifier; the engine role must be able
+to fetch runnable jobs across tenants. The engine establishes a fresh tenant
+binding for each package phase. A fanout job carries `kind: "fanout"`, outbox
+identity, event ID and tenant. Existing delivery jobs keep their meaning. Oban
+remains optional.
+
+Without a trigger or Oban, polling and per-tenant sweeps are the documented
+operating mode.
 
 ### Schedule recovery and retain identities
 
-Schedule `AshHooks.fanout_pending(outbox, batch_size, tenant: tenant)` for each
-tenant. The package does not discover tenants. The trigger is a latency hint;
-the sweep is required even when the trigger is configured. Each candidate is
-isolated. Inspect returned errors and failed rows rather than treating an
-unreadable candidate set as zero work. Claim leases fence completion, and the
-monitored runner is killed before lease expiry. Attempts use capped exponential
-backoff; the default attempt cap spans more than 24 hours and its 240-second
-backoff ceiling is below delivery reconciliation's default 300-second cutoff.
+Schedule `AshHooks.fanout_pending(outbox, batch_size, tenant: tenant)` for
+each tenant. The package does not discover tenants. The trigger is a latency
+hint; the sweep is required even when the trigger is configured. Each
+candidate is isolated. Inspect returned errors and failed rows rather than
+treating an unreadable candidate set as zero work. Claim leases fence
+completion, and the monitored runner is killed before lease expiry.
+
+Attempts use capped exponential backoff; the default attempt cap spans more
+than 24 hours and its 240-second backoff ceiling is below delivery
+reconciliation's default 300-second cutoff.
 
 The deduplication horizon is the minimum retention of completed publications.
 `AshHooks.OutboundOutbox.prune/2` and its injected prune action delete only done
@@ -600,15 +643,16 @@ and gives no hint. Let the per-tenant sweep find the committed row, or call
 notifiers and host `after_action` notifications on the outbox resource follow
 Ash's ordinary rules, including `missed_notifications` warnings and errors.
 
-With `return_notifications?: true`, `publish/4` returns
-`{:ok, disposition, notifications}`. Send all returned notifications with
-`Ash.Notifier.notify/1` after commit to deliver the hint and host notifications.
-Returned notifications the caller never sends, bulk notification suppression,
-and writes outside the publish action rely on the sweep. Ash-managed
-transactions delay the hint until physical commit; a trigger exception, exit
-or throw never reaches the publishing caller. `AshHooks.Changes.Publish`
-returns its notifications through the native action hook, so the host action's
-notification mode governs.
+With `return_notifications?: true`, `publish/4` returns `{:ok, disposition,
+notifications}`. Send all returned notifications with `Ash.Notifier.notify/1`
+after commit to deliver the hint and host notifications. Returned
+notifications the caller never sends, bulk notification suppression, and
+writes outside the publish action rely on the sweep.
+
+Ash-managed transactions delay the hint until physical commit; a trigger
+exception, exit or throw never reaches the publishing caller.
+`AshHooks.Changes.Publish` returns its notifications through the native action
+hook, so the host action's notification mode governs.
 
 Outbox re-admission carries the original metadata after process restarts.
 Delivery-only `reconcile_pending/3` remains the backstop and reconstructs an
@@ -635,13 +679,9 @@ to immediate dispatch and transactional fanout alike.
 
 ## 3.2.0 → 3.3.0
 
-Applications using HTTP ingress must update Plug to 1.20.4 or later in the 1.x
-series. Earlier versions are excluded because of CVE-2026-120287 in multipart
-parsing. Plug remains optional for applications that do not use HTTP ingress.
-
-The qualified Spark floor is 2.7.6, the minimum required by Ash 3.37.2.
-Update Spark alongside Ash if your lock contains an older version. The floor
-check resolves both exact versions against a fresh dependency graph.
+If you use HTTP ingress, update Plug to the minimum in
+[Compatibility](documentation/topics/support/compatibility.md). Update Spark
+alongside Ash if your lock holds Spark below the supported minimum.
 
 ### Host extension seams
 
@@ -682,9 +722,12 @@ For SQLite, add `verified_facts TEXT` and `signing_key_refs TEXT` to the
 corresponding tables. Generate the endpoint table rebuild from the resource's
 complete schema, changing only `secret_ref` nullability. A generic rebuild
 cannot name all host-owned columns, constraints and indexes, so use the
-application's migration generator and inspect its preservation of those fields.
+application's migration generator and inspect its preservation of those
+fields.
+
 The extension's database tests apply both additive columns and the dialect's
-nullability migration before writing facts, provenance and host-only endpoints.
+nullability migration before writing facts, provenance and host-only
+endpoints.
 
 Use `AshHooks.Endpoint.enable_native_signing/2` and `disable_native_signing/2`
 for custody endpoints that opted into optional native signing. These operations
@@ -700,27 +743,30 @@ lines and body unchanged, without additional framing or headers. Keep their
 legacy `request/5` implementation for callers without prepared requests.
 
 Review observability consumers for the corrected singular signing reference in
-legacy mode, `signer_failed`, `unsigned`, `adapter_cannot_send_prepared`, and the
-`[:ash_hooks, :delivery, :sign]` event. New event-log replay rows use a matching
-subscription's signing mode across all read pages. With no match they retain
-`:standard`; only conflicting matching modes are skipped. Older 410 snapshots
-without every declared signer
-attribute finalize without disabling a reconfigured endpoint.
+legacy mode, `signer_failed`, `unsigned`, `adapter_cannot_send_prepared`, and
+the `[:ash_hooks, :delivery, :sign]` event. New event-log replay rows use a
+matching subscription's signing mode across all read pages. With no match they
+retain `:standard`; only conflicting matching modes are skipped.
+
+Older 410 snapshots without every declared signer attribute finalize without
+disabling a reconfigured endpoint.
 
 ### Oban with forced row security
 
-The optional Oban requirement is now `~> 2.24`. Upgrade Oban before using the
-service configuration below.
+Meet the [Oban requirement](documentation/topics/support/compatibility.md)
+before using the service configuration below.
 
 If Oban currently runs queues through the ledger's runtime repository with
 only a tenant-keyed job policy, separate insertion from execution before
-resuming queues. Follow the [row-security guide](documentation/tutorials/row-security.md)
-to provision a restricted engine role and repository, force row security on
-both `oban_jobs` and `oban_peers`, and apply their role-specific grants and
-policies. Remove older policies and grants that widen access. Keep the worker's
-`oban:` option on the runtime repository's insert-only instance, with queues,
-plugins, peer leadership, and staging disabled. Run queues and maintenance on
-the engine instance with the same database, prefix, and PostgreSQL notifier.
+resuming queues. Follow the [row-security
+guide](documentation/tutorials/row-security.md) to provision a restricted
+engine role and repository, force row security on both `oban_jobs` and
+`oban_peers`, and apply their role-specific grants and policies.
+
+Remove older policies and grants that widen access. Keep the worker's `oban:`
+option on the runtime repository's insert-only instance, with queues, plugins,
+peer leadership, and staging disabled. Run queues and maintenance on the
+engine instance with the same database, prefix, and PostgreSQL notifier.
 Existing job arguments and delivery rows need no conversion.
 
 <a id="upgrade-3-2"></a>
@@ -765,18 +811,22 @@ before verification. Missing, nil, or invalid values return `MalformedPayload`.
 Review route resolvers and providers that inspect scope: they now receive cast
 values instead of the original request values.
 
-Source creation, roll, reissue, and alias adoption return `:inside_transaction`
-inside an enclosing transaction; call them after it commits. `:kind_not_allowed`
-means that generation or reissue cannot generate the requested kind and issued
-nothing. Sender HMAC keys must be imported. `:owner_mismatch` means the create
-action did not persist one owner holding every issued reference and kind; its
-write rolled back. `:key_issue_expired` means a registry sweep or tombstone won
-before attachment; repeat for a fresh reference. For `:overlap_active`, wait for
-the deadline or expire the previous key. For `:previous_secret_undated`, schedule
-its retirement or expire it; waiting alone cannot resolve it.
-An absent source row returns `UnknownSource` (HTTP 404), distinct from an invalid
-signature. A lost generated disclosure can be replaced with
-`AshHooks.InboundSource.reissue_secret/2`; it preserves the previous key and deadline.
+Source creation, roll, reissue, and alias adoption return
+`:inside_transaction` inside an enclosing transaction; call them after it
+commits. `:kind_not_allowed` means that generation or reissue cannot generate
+the requested kind and issued nothing. Sender HMAC keys must be imported.
+`:owner_mismatch` means the create action did not persist one owner holding
+every issued reference and kind; its write rolled back.
+
+`:key_issue_expired` means a registry sweep or tombstone won before
+attachment; repeat for a fresh reference. For `:overlap_active`, wait for the
+deadline or expire the previous key. For `:previous_secret_undated`, schedule
+its retirement or expire it; waiting alone cannot resolve it. An absent source
+row returns `UnknownSource` (HTTP 404), distinct from an invalid signature.
+
+A lost generated disclosure can be replaced with
+`AshHooks.InboundSource.reissue_secret/2`; it preserves the previous key and
+deadline.
 
 Optional provider callbacks `parse_event_type/2`, `event_identity/2`, and
 `handle_event/3` receive `AshHooks.Provider.DeliveryContext` and take precedence
@@ -814,12 +864,13 @@ To move outbound endpoints from byte references to custody:
 
 Custody rolls accept exactly one of `material:` or `generate: kind`; endpoints
 that retain a byte resolver also accept the existing `new_secret_ref:` path.
-Standard slots generate v1 or v1a; legacy slots generate
-`{:legacy_hmac, :sha256}` with `slot: :legacy`. Legacy generation discloses the
-exact 32 random key bytes as a binary. Do not encode those bytes and then use
-the encoding as a different legacy key. Sender HMAC kinds are never generated
-or imported into endpoint slots. The overlap gate and retirement deadlines
-apply to custody and byte keys alike.
+Standard slots generate v1 or v1a; legacy slots generate `{:legacy_hmac,
+:sha256}` with `slot: :legacy`. Legacy generation discloses the exact 32
+random key bytes as a binary. Do not encode those bytes and then use the
+encoding as a different legacy key.
+
+Sender HMAC kinds are never generated or imported into endpoint slots. The
+overlap gate and retirement deadlines apply to custody and byte keys alike.
 
 Run issuing operations outside an enclosing transaction. They commit the
 registry issue before calling custody, then create or update the owner and
@@ -829,11 +880,13 @@ them. Schedule that sweep as described below and repeat the failed operation.
 
 When a committed generation's one-time disclosure is lost, call
 `AshHooks.Endpoint.reissue_secret/2` with the selected `slot:`. It returns
-`{:ok, endpoint, disclosure}` for a newly generated current key of the same kind.
-The replaced current key stops signing immediately, cutting off a counterparty
-that holds only that key. The previous key and its retirement time are unchanged;
-only that previous key continues through its existing window. Reissue ignores
-the overlap gate, creates no new overlap, and refuses byte slots with `:byte_slot`.
+`{:ok, endpoint, disclosure}` for a newly generated current key of the same
+kind. The replaced current key stops signing immediately, cutting off a
+counterparty that holds only that key.
+
+The previous key and its retirement time are unchanged; only that previous key
+continues through its existing window. Reissue ignores the overlap gate,
+creates no new overlap, and refuses byte slots with `:byte_slot`.
 
 Handle these issuance refusals explicitly:
 
@@ -844,14 +897,15 @@ Handle these issuance refusals explicitly:
 | `:kind_not_allowed` | This slot cannot generate or import that kind. Use a supported signing kind. Nothing was issued. |
 | `:owner_mismatch` | The create action did not persist exactly one owner holding every issued reference in its intended slot and kind. Fix the action before retrying; its write rolled back. |
 
-Custody endpoints now sign through the endpoint resource's `custodian`, including
-worker deliveries and `test_send`. Current and previous Standard Webhooks slots
-may use different algorithms. Legacy slots use custody with
-`legacy_key_lifecycle :on`. Each slot's kind marker is authoritative: a nonnull
-marker selects custody, while a null marker selects the endpoint's
-`secret_resolver {module, function}` or the delivery or worker resolver. Keep a
-byte resolver during migration until every occupied slot has a custody marker.
-An occupied unmarked slot without a resolver fails permanently as
+Custody endpoints now sign through the endpoint resource's `custodian`,
+including worker deliveries and `test_send`. Current and previous Standard
+Webhooks slots may use different algorithms. Legacy slots use custody with
+`legacy_key_lifecycle :on`. Each slot's kind marker is authoritative: a
+nonnull marker selects custody, while a null marker selects the endpoint's
+`secret_resolver {module, function}` or the delivery or worker resolver.
+
+Keep a byte resolver during migration until every occupied slot has a custody
+marker. An occupied unmarked slot without a resolver fails permanently as
 `key_kind_mismatch`; sender HMAC kinds are refused as `kind_not_allowed`.
 Existing byte signing APIs remain supported.
 
@@ -862,44 +916,52 @@ the refreshed keys. An unchanged missing reference is not retried, and there
 is no repeated refresh loop. Outbound refresh updates signing metadata while
 preserving the destination authorized for that attempt.
 
-Custody tenant metadata is derived from the owner row inside its database phase,
-independently of a serialized job's tenant spelling. An endpoint whose tenant
-type is not UUID, UUIDv7, integer, string, or ci_string must declare
-`custody_tenant_key {module, function, args}`. The MFA receives the cast tenant
-value followed by its arguments and must return equal UTF-8 binaries whenever
-the database treats two tenants as equal. This equality contract belongs to the
-host and applies to issuance, attachment, and signing. Unsupported types without
-the option fail compilation.
+Custody tenant metadata is derived from the owner row inside its database
+phase, independently of a serialized job's tenant spelling. An endpoint whose
+tenant type is not UUID, UUIDv7, integer, string, or ci_string must declare
+`custody_tenant_key {module, function, args}`. The MFA receives the cast
+tenant value followed by its arguments and must return equal UTF-8 binaries
+whenever the database treats two tenants as equal.
 
-Set `config :ash_hooks, key_material: :custody_only` before compiling resources
-and providers to refuse byte sources. The setting is off by default. It refuses
-endpoint and worker `secret_resolver`, inbound `secret` and `previous_secret`
-in every supported source shape, and provider `webhook_signing_secret/1` and
-`webhook_signing_secret/2` implementations. A custody worker omits its byte
-resolver and reads custody configuration from the endpoint. Direct byte signing
-and verification functions remain supported APIs.
+This equality contract belongs to the host and applies to issuance,
+attachment, and signing. Unsupported types without the option fail
+compilation.
+
+Set `config :ash_hooks, key_material: :custody_only` before compiling
+resources and providers to refuse byte sources. The setting is off by default.
+It refuses endpoint and worker `secret_resolver`, inbound `secret` and
+`previous_secret` in every supported source shape, and provider
+`webhook_signing_secret/1` and `webhook_signing_secret/2` implementations.
+
+A custody worker omits its byte resolver and reads custody configuration from
+the endpoint. Direct byte signing and verification functions remain supported
+APIs.
 
 Inbound HMAC primitives and configured HMAC providers accept
 `AshHooks.Custody.Key` values and rotation lists mixing opaque keys and bytes.
 Signature encodings are decoded before verification; configured key encodings
-apply only to byte keys. Public RSA, ECDSA, and Ed25519 verification keys remain
-outside custody. Classified custody failures reach ingress, Plug, and telemetry
-without backend terms. `UnknownSource` returns HTTP 404. Missing keys and kind
-mismatches are configuration failures (HTTP 500 and permanent delivery failures); unavailable custody and
-unexplained answers return HTTP 503 and retry delivery. Invalid authentication
-retains its existing response. Unavailable custody and unrecognized callback
-failures do not create failed-verification rejection rows or increase that
-rejection count. Paused sources are also excluded.
+apply only to byte keys. Public RSA, ECDSA, and Ed25519 verification keys
+remain outside custody. Classified custody failures reach ingress, Plug, and
+telemetry without backend terms. `UnknownSource` returns HTTP 404.
+
+Missing keys and kind mismatches are configuration failures (HTTP 500 and
+permanent delivery failures); unavailable custody and unexplained answers
+return HTTP 503 and retry delivery. Invalid authentication retains its
+existing response. Unavailable custody and unrecognized callback failures do
+not create failed-verification rejection rows or increase that rejection
+count. Paused sources are also excluded.
 
 Package database operations now open bounded tenant phases through
 `Ash.transact/3`. An RLS host configures its repository's
 `on_transaction_begin/1` to derive transaction-local settings from
 `reason[:tenant]` using `set_config(name, value, true)`. Row-secured package
 tables must use Ash multitenancy, and host-scheduled sweeps run per tenant
-with `tenant:`. Configure the worker's Oban instance for insertion on the ledger
-repo, with tenant-keyed runtime policies on `args->>'tenant'`. Run queues and
-maintenance on a separate engine-role repo with policies over all rows of both
-Oban tables. Bind an enclosing host transaction once, with the same tenant. See the
+with `tenant:`.
+
+Configure the worker's Oban instance for insertion on the ledger repo, with
+tenant-keyed runtime policies on `args->>'tenant'`. Run queues and maintenance
+on a separate engine-role repo with policies over all rows of both Oban
+tables. Bind an enclosing host transaction once, with the same tenant. See the
 [row-level security guide](documentation/tutorials/row-security.md).
 
 On AshPostgres and transactional AshSqlite resources, package reads now use
@@ -908,33 +970,40 @@ the write repository inside their phase. If the host's `repo` function routes
 where the transaction and tenant binding exist. Data layers without
 transactions retain their behavior and are not RLS-capable.
 
-`AshHooks.Delivery.run/2` and `test_send/2` now return
-`{:error, :inside_transaction}` before starting a process or accessing the
-database when the delivery resource has an enclosing transaction. Their
-monitored child cannot join the caller's connection or see its uncommitted
-rows. Enqueue a job and perform it after commit. A dispatch whose enqueue
-callback invokes the driver inline inside a host transaction reports
-`:enqueue_failed` for that endpoint and records that state for recovery.
-The child retains the attempt deadline and configured tracer context.
+`AshHooks.Delivery.run/2` and `test_send/2` now return `{:error,
+:inside_transaction}` before starting a process or accessing the database when
+the delivery resource has an enclosing transaction. Their monitored child
+cannot join the caller's connection or see its uncommitted rows. Enqueue a job
+and perform it after commit.
+
+A dispatch whose enqueue callback invokes the driver inline inside a host
+transaction reports `:enqueue_failed` for that endpoint and records that state
+for recovery. The child retains the attempt deadline and configured tracer
+context.
 
 Inbound ledgers can configure `json_decoder` in `inbound_delivery` with an MFA
 `{module, function, args}`. It receives JSON bytes followed by `args` and must
-return `{:ok, map_or_list}` or `{:error, reason}`. The default is
-`{Jason, :decode, []}`. Ingress supplies one decoder per request to verification
-and payload decoding; JWS protected headers, claims, and delivery use that
-decoder, with claims and delivery interpreting the same payload bytes without
-a cache. Decoder errors, exceptions, and non-map, non-list values are malformed
-payloads, recorded by `:record_malformed` as described under 3.0.0 → 3.1.0. A
-protected header the decoder refuses cannot be verified and is an invalid
+return `{:ok, map_or_list}` or `{:error, reason}`. The default is `{Jason,
+:decode, []}`.
+
+Ingress supplies one decoder per request to verification and payload decoding;
+JWS protected headers, claims, and delivery use that decoder, with claims and
+delivery interpreting the same payload bytes without a cache. Decoder errors,
+exceptions, and non-map, non-list values are malformed payloads, recorded by
+`:record_malformed` as described under 3.0.0 → 3.1.0.
+
+A protected header the decoder refuses cannot be verified and is an invalid
 signature; malformed claim types remain invalid signatures.
 
 Before configuring this option, add `decode_payload/2` to any provider with a
 host-defined `decode_payload/1`, including overrides emitted by compile hooks.
 Use only the supplied function for JSON decoding, including JSON inside an
 envelope. The ledger's compile-time verifier refuses a host `/1` without `/2`,
-even when explicitly configuring the default MFA. A generated JWS `/1` is
-exempt and uses the request's decoder in ingress, independently of verifier
-overrides. Direct calls to a generated `/1` still use `Jason.decode/1`.
+even when explicitly configuring the default MFA.
+
+A generated JWS `/1` is exempt and uses the request's decoder in ingress,
+independently of verifier overrides. Direct calls to a generated `/1` still
+use `Jason.decode/1`.
 
 This provider preserves its direct-call decoder and honors request policy:
 
@@ -966,11 +1035,12 @@ existing providers and use the default JSON policy.
 
 Subscriptions can opt in to `pausable :on` in their `subscription` section.
 Before enabling it, migrate the subscription table to add `paused`, a boolean
-column with `NOT NULL` and default `false`, including existing rows. Applications
-pause and resume through their own update actions accepting `paused`, with their
-own authorization policies and tenant scope. Pausing prevents new delivery rows;
-it does not cancel existing deliveries. The default `pausable :off` adds no
-attribute and requires no migration.
+column with `NOT NULL` and default `false`, including existing rows.
+Applications pause and resume through their own update actions accepting
+`paused`, with their own authorization policies and tenant scope. Pausing
+prevents new delivery rows; it does not cancel existing deliveries.
+
+The default `pausable :off` adds no attribute and requires no migration.
 
 IPv6 destinations in reserved or unallocated address space are now refused,
 including unallocated gaps inside `2000::/3`. Registration and send-time checks
@@ -987,21 +1057,24 @@ monotonic millisecond `:deadline`; destination policies cannot bypass this check
 
 Key-custody implementers can adopt the `AshHooks.Custody` behavior and run
 `AshHooks.Custody.Conformance` against a fresh real store in their test suite.
-The contract requires global reference uniqueness, atomic tenant binding,
-kind assertions, and permanent tombstones. ExUnit is needed only in tests.
+The contract requires global reference uniqueness, atomic tenant binding, kind
+assertions, and permanent tombstones. ExUnit is needed only in tests.
+
 `AshHooks.Custody.canonical_tenant/3` follows the owner's Ash create path;
 types other than UUID, UUIDv7, integer, string, and ci_string require an
 equality-preserving `custody_tenant_key` MFA option. The module documentation
 defines the callback and canonicalization contracts.
 
-For durable custody disposal, add a host Ash resource with
-`extensions: [AshHooks.KeyRegistry]`. Configure its table and write repository
-with the host's `postgres` or `sqlite` section and register it in the host domain.
-The registry and every owner must use the same data layer and write repository,
+For durable custody disposal, add a host Ash resource with `extensions:
+[AshHooks.KeyRegistry]`. Configure its table and write repository with the
+host's `postgres` or `sqlite` section and register it in the host domain. The
+registry and every owner must use the same data layer and write repository,
 with transaction support, and the same multitenancy strategy and tenant
-attribute type. SQLite repos must enable `write_transactions?/0`. Function
-repos are checked at each transition, including their dynamic repo instance;
-a mismatch returns a configuration error before the transition writes.
+attribute type. SQLite repos must enable `write_transactions?/0`.
+
+Function repos are checked at each transition, including their dynamic repo
+instance; a mismatch returns a configuration error before the transition
+writes.
 
 Generate and apply the registry migration before declaring it on an endpoint.
 The registry requires `ref` as its sole primary key; omit a generated `id` primary key.
@@ -1028,25 +1101,28 @@ reference, so a crashed or timed-out issuance can still be destroyed. Permanent
 custodian tombstones refuse delayed stores after timeout destruction.
 
 On outbound owners, declare `custodian` with the custody module and
-`key_registry` with the new resource. Both require `key_lifecycle :on`.
-First migrate nullable binary `:term` columns `secret_kind` and
+`key_registry` with the new resource. Both require `key_lifecycle :on`. First
+migrate nullable binary `:term` columns `secret_kind` and
 `previous_secret_kind`. With `legacy_key_lifecycle :on`, also migrate
-`legacy_secret_kind` and `legacy_previous_secret_kind`. A kind marks that
-slot as a custody reference. Existing byte references keep null kinds and
-their existing resolver; do not mark them as custody references. Rolling
-moves a kind together with its reference. Expiration, the lifecycle sweep,
-and rolling past an ended window retire displaced custody references in the
-same transaction as the owner write. Byte references never enter custody
-or the registry.
+`legacy_secret_kind` and `legacy_previous_secret_kind`. A kind marks that slot
+as a custody reference.
+
+Existing byte references keep null kinds and their existing resolver; do not
+mark them as custody references. Rolling moves a kind together with its
+reference. Expiration, the lifecycle sweep, and rolling past an ended window
+retire displaced custody references in the same transaction as the owner
+write. Byte references never enter custody or the registry.
 
 Schedule `AshHooks.KeyRegistry.sweep/2` beside the lifecycle sweeps for every
 tenant. Pass `:tenant` on multitenant resources and an optional UTC `:now` for
-an application clock. The registry sweep refuses an enclosing transaction
-with `{:error, :inside_transaction}`. It commits each retirement or owner
-reconciliation before calling custody outside any transaction. It handles
-owner actions, bulk deletion, cascades, direct SQL, and replacement of a
-slot reference. A rollback of an owner write also rolls back its retirement.
-Disposal uses the row's stored `custody_tenant` after owner deletion.
+an application clock. The registry sweep refuses an enclosing transaction with
+`{:error, :inside_transaction}`. It commits each retirement or owner
+reconciliation before calling custody outside any transaction.
+
+It handles owner actions, bulk deletion, cascades, direct SQL, and replacement
+of a slot reference. A rollback of an owner write also rolls back its
+retirement. Disposal uses the row's stored `custody_tenant` after owner
+deletion.
 
 The registry injects `:read`, `:issue_key`, `:transition_key`, and `:prune_keys`
 when the host has not supplied them. Restrict direct access to the machine write
@@ -1059,15 +1135,17 @@ It has no action filter, preparation or pagination, so a host primary read
 that hides a live owner cannot cause disposal. The resource's `base_filter`
 still applies: a row it hides counts as gone. Lifecycle retirement reads the
 persisted owner after a write and retains a reference held in any slot.
+
 Refusals before a write leave an enclosing host transaction usable; failures
 after an owner write roll back the write and its retirement together.
 
 Unavailable custody is retried with exponential delay capped at one hour.
-Other destroy answers move the obligation to `destroy_failed`, counted in
-the sweep result and reported through
-`[:ash_hooks, :key_registry, :destroy_failed]`. Alert on that event and inspect
+Other destroy answers move the obligation to `destroy_failed`, counted in the
+sweep result and reported through `[:ash_hooks, :key_registry,
+:destroy_failed]`. Alert on that event and inspect
 `AshHooks.KeyRegistry.pending/2` with the tenant. After repairing the cause,
 call `AshHooks.KeyRegistry.rearm/3` with the registry, reference, and tenant.
+
 It resets retry state and increments `destroy_generation`, fencing answers
 already in flight. Automatic sweeps skip failed rows until they are rearmed.
 Schedule `AshHooks.KeyRegistry.prune/2` with `before: timestamp` to remove
@@ -1107,21 +1185,23 @@ With `key_lifecycle :on`, a standard previous signing key stops signing at
 clock. A delayed retirement sweep no longer extends its signing window, and
 the secret resolver is not called for that retired reference. Keep scheduling
 `AshHooks.Endpoint.expire_previous_secrets/2` to remove expired references.
+
 First-use timestamps record only keys that signed and cannot stamp replacement
 references during a concurrent roll. Attempt history still identifies the
 current signing key, and telemetry payloads are unchanged.
 
 When adopting lifecycle tracking, an existing `previous_secret_ref` with no
-retirement time remains undated. It continues signing, the sweep skips it,
-and `AshHooks.Endpoint.roll_secret/2` returns
-`{:error, :previous_secret_undated}`. Set an explicit retirement time with
+retirement time remains undated. It continues signing, the sweep skips it, and
+`AshHooks.Endpoint.roll_secret/2` returns `{:error,
+:previous_secret_undated}`. Set an explicit retirement time with
 `AshHooks.Endpoint.schedule_previous_retirement/3`, or retire it immediately
-with `AshHooks.Endpoint.expire_previous_secret/2`. Scheduling accepts a
-`DateTime` at or after the application clock; a past time returns
-`{:error, :retirement_in_past}`, and a missing previous reference returns
-`{:error, :no_previous_secret}`. Supply `:now` consistently when using an
-application clock and `:tenant` for multitenant resources. No retirement date
-is inferred from deployment time.
+with `AshHooks.Endpoint.expire_previous_secret/2`.
+
+Scheduling accepts a `DateTime` at or after the application clock; a past time
+returns `{:error, :retirement_in_past}`, and a missing previous reference
+returns `{:error, :no_previous_secret}`. Supply `:now` consistently when using
+an application clock and `:tenant` for multitenant resources. No retirement
+date is inferred from deployment time.
 
 A roll inside an active overlap now returns `{:error, :overlap_active}`
 without changing the endpoint. To roll again immediately, call
@@ -1131,22 +1211,24 @@ allowed even if the retirement sweep has not removed the old reference.
 
 The `:overlap_seconds` option must be a non-negative integer; other values
 return `{:error, :invalid_overlap}`. Zero cuts off the previous key at the
-roll instant. The `endpoint` DSL accepts optional `max_overlap_seconds`
-(a positive integer) and `default_overlap_seconds` (a non-negative integer).
-The default remains 86,400 seconds when unset. Compilation refuses a maximum
-below the effective default. A roll above the maximum, or retirement
-scheduling beyond that many seconds from the application clock, returns
-`{:error, {:overlap_exceeds_max, max}}`.
+roll instant. The `endpoint` DSL accepts optional `max_overlap_seconds` (a
+positive integer) and `default_overlap_seconds` (a non-negative integer). The
+default remains 86,400 seconds when unset. Compilation refuses a maximum below
+the effective default.
+
+A roll above the maximum, or retirement scheduling beyond that many seconds
+from the application clock, returns `{:error, {:overlap_exceeds_max, max}}`.
 
 Legacy lifecycle tracking is optional. Resources that leave
 `legacy_key_lifecycle :off` retain their existing schema and legacy signing
 behavior. To opt in, first migrate five nullable `utc_datetime_usec` columns:
 `legacy_secret_created_at`, `legacy_secret_first_used_at`,
 `legacy_previous_secret_created_at`, `legacy_previous_secret_first_used_at`,
-and `legacy_previous_secret_retired_at`. Then declare both
-`key_lifecycle :on` and `legacy_key_lifecycle :on` under `endpoint`.
-Compilation refuses the legacy option without the standard lifecycle option.
-No timestamp is inferred for existing legacy keys.
+and `legacy_previous_secret_retired_at`.
+
+Then declare both `key_lifecycle :on` and `legacy_key_lifecycle :on` under
+`endpoint`. Compilation refuses the legacy option without the standard
+lifecycle option. No timestamp is inferred for existing legacy keys.
 
 The four endpoint lifecycle helpers (`roll_secret/2`,
 `schedule_previous_retirement/3`, `expire_previous_secret/2`, and
@@ -1154,23 +1236,25 @@ The four endpoint lifecycle helpers (`roll_secret/2`,
 They default to `slot: :standard`. Each changes only its selected slot; run
 retirement sweeps for both enabled slots. Overlap defaults and caps apply to
 both. An empty legacy incumbent installs the new key without a previous key.
+
 A new reference matching the selected slot's incumbent or previous reference
 returns `{:error, :same_reference}`.
 
 A dated legacy previous key stops signing at its retirement instant, before
-any sweep. Undated legacy previous references keep signing, block rolling,
-and are skipped by the sweep until scheduled or expired. The injected
+any sweep. Undated legacy previous references keep signing, block rolling, and
+are skipped by the sweep until scheduled or expired. The injected
 `:mark_legacy_current_secret_used` and `:mark_legacy_previous_secret_used`
 actions stamp only keys that signed, using atomic reference checks to avoid
-stamping replacements during a concurrent roll. Authorize application callers
-before exposing any lifecycle helpers; they perform system writes after the
-same tenancy preflight as the standard slot.
+stamping replacements during a concurrent roll.
+
+Authorize application callers before exposing any lifecycle helpers; they
+perform system writes after the same tenancy preflight as the standard slot.
 
 ## 3.0.0 → 3.1.0
 
-The Ash floor rises from 3.34.3 to 3.37.2, because three published advisories
-affect Ash releases the old floor admitted (EEF-CVE-2026-101028, -114214 and
--96581). If your lock holds Ash below 3.37.2, update Ash first:
+If your lock holds Ash below the floor listed for this release in the
+[changelog](CHANGELOG.md#310---2026-11-14), update Ash first. See
+[Compatibility](documentation/topics/support/compatibility.md) for the current floor.
 
 <!-- not-run: This changes an adopter's project dependencies and lockfile. -->
 ```sh
@@ -1180,12 +1264,14 @@ mix deps.update ash
 Nothing else changes for this reason: no schema change and no API change.
 
 `AshHooks.Plug` is new and optional. An existing controller that calls
-`AshHooks.Ingress.ingest/4` keeps working unchanged. To move to the plug, forward
-the webhook route to it and delete the controller; the
-[HTTP guide](documentation/how-to/receive-http.md#mounting-the-plug) shows both the fixed-source and the
-resolver form. If that controller passes `ctx.signature` itself for a hand-written
-provider, set the plug's `signature_header:` to the header it read. Code that
-read `conn.private[:ash_hooks_raw_body]` should call
+`AshHooks.Ingress.ingest/4` keeps working unchanged. To move to the plug,
+forward the webhook route to it and delete the controller; the [HTTP
+guide](documentation/how-to/receive-http.md#mounting-the-plug) shows both the
+fixed-source and the resolver form.
+
+If that controller passes `ctx.signature` itself for a hand-written provider,
+set the plug's `signature_header:` to the header it read. Code that read
+`conn.private[:ash_hooks_raw_body]` should call
 `AshHooks.BodyReader.raw_body/1` instead; the key is internal.
 
 Event-log replay takes `declaration: {Emitter, :event_name}` to bind new deliveries
@@ -1194,36 +1280,43 @@ to persist the requester and request time. The enqueue callback receives the cre
 delivery and its event; terminal replays carry the tenant through resend.
 
 Health sweeps enforce `warning_interval_seconds` (default 60) from the stored
-warning time. Counts and telemetry reflect committed marker and disable writes.
-Delivery pruning with `attempts:` requires transaction-capable resources and rolls
-back a batch if history deletion fails. For SQLite, enable `write_transactions?/0`
-on the repo. Early key retirement records its actual time. In 3.1.0, a previous
-key continued signing until its reference was removed. Starting in 3.2.0,
-lifecycle-tracked previous keys stop signing at their retirement deadline,
-even before removal.
+warning time. Counts and telemetry reflect committed marker and disable
+writes. Delivery pruning with `attempts:` requires transaction-capable
+resources and rolls back a batch if history deletion fails. For SQLite, enable
+`write_transactions?/0` on the repo. Early key retirement records its actual
+time.
 
-Every inbound ledger now has a generated `:record_malformed` create action.
-It uses the same accept list, unique identity, and no-touch upsert as `:ingest`.
+In 3.1.0, a previous key continued signing until its reference was removed.
+Starting in 3.2.0, lifecycle-tracked previous keys stop signing at their
+retirement deadline, even before removal.
+
+Every inbound ledger now has a generated `:record_malformed` create action. It
+uses the same accept list, unique identity, and no-touch upsert as `:ingest`.
+
 When a verified body cannot decode to a map or list and its event identity
 resolves, ingress writes it with this action: the new row has the placeholder
-payload `%{}`, status `:failed_permanent`, and error class `"malformed_payload"`,
-is never claimed or handled, and keeps attempts and fencing token at 0. A
-provider identity callback that rejects the placeholder refuses the request
-before `:record_malformed` runs, as before; with `ingress_tracking :on`, ingress
-attempts to record the refusal as a rejection row. A duplicate still drives the
-surviving row's stored payload. No schema migration is required; restrict direct access to this action
-along with the other machine actions.
+payload `%{}`, status `:failed_permanent`, and error class
+`"malformed_payload"`, is never claimed or handled, and keeps attempts and
+fencing token at 0.
 
-A ledger written by an earlier version can hold a nonterminal row whose payload
-is the placeholder `%{}` from an undecodable body: a `:received` or
+A provider identity callback that rejects the placeholder refuses the request
+before `:record_malformed` runs, as before; with `ingress_tracking :on`,
+ingress attempts to record the refusal as a rejection row. A duplicate still
+drives the surviving row's stored payload. No schema migration is required;
+restrict direct access to this action along with the other machine actions.
+
+A ledger written by an earlier version can hold a nonterminal row whose
+payload is the placeholder `%{}` from an undecodable body: a `:received` or
 `:failed_retryable` row, which the next duplicate delivery claims, or a
 `:claimed` row with an expired lease, which `AshHooks.Ingress.reap/2` drives.
-Both handle the stored payload. The upgrade does not find or repair these rows,
-and `%{}` can also be a real payload. Review candidates for each tenant: with
-`:inserted_at` and `:id` on the ledger, page through `AshHooks.Ingress.list/2`
-with `status: [:received, :failed_retryable, :claimed]`, passing each
-`next_cursor` as `after:` until it is `nil`; otherwise read the ledger with the
-same status filter. Then decide how to handle each row.
+Both handle the stored payload. The upgrade does not find or repair these
+rows, and `%{}` can also be a real payload.
+
+Review candidates for each tenant: with `:inserted_at` and `:id` on the
+ledger, page through `AshHooks.Ingress.list/2` with `status: [:received,
+:failed_retryable, :claimed]`, passing each `next_cursor` as `after:` until it
+is `nil`; otherwise read the ledger with the same status filter. Then decide
+how to handle each row.
 
 `use AshHooks.Worker` now refuses at compile time a `:transport` that is not
 `nil` or `{module, function}`, and a function literal (`fn ... end` or
@@ -1270,14 +1363,13 @@ source would let already-recorded deliveries be processed again.
 
 ### Breaking: the vendor verifier modules are removed
 
-These modules no longer exist: `AshHooks.Provider.ComplyCube` (with
-`ComplyCube.Event`), `AshHooks.Provider.HubSpotV3` (with `HubSpotV3.Event` and
-`decode_request_uri/1`), `AshHooks.Provider.Twilio`, `AshHooks.Provider.Stripe`,
-`AshHooks.Provider.Shopify`, `AshHooks.Provider.WooCommerce`,
-`AshHooks.Provider.Shippo`, `AshHooks.Provider.EasyPost`,
-`AshHooks.Provider.Magento2`, `AshHooks.Provider.BigCommerce`,
-`AshHooks.Provider.Ecwid`, `AshHooks.Provider.Squarespace`, and
-`AshHooks.Provider.Wix`.
+Remove `AshHooks.Provider.ComplyCube` and `ComplyCube.Event`, and
+`AshHooks.Provider.HubSpotV3` with its `HubSpotV3.Event` and
+`decode_request_uri/1`.
+
+Remove the other vendor modules under `AshHooks.Provider`: `Twilio`,
+`Stripe`, `Shopify`, `WooCommerce`, `Shippo`, `EasyPost`, `Magento2`,
+`BigCommerce`, `Ecwid`, `Squarespace`, and `Wix`.
 
 Replace each removed module with a provider in your application. On each existing
 `inbound` declaration, change only `provider` to the application module shown
@@ -1297,11 +1389,14 @@ request URI, preserving percent encodings, query order, scheme, host, and port.
 Behind a proxy, use the application's configured public base URL as described in
 the [verification guide](documentation/how-to/verify-any-sender.md).
 
-The blocks below are executed by the known-answer recipe tests. The
-[generic verification guide](documentation/how-to/verify-any-sender.md) covers
-scheme options and host integration. The historical 2.3.0
-[event-type mapping source](https://github.com/baselabs/ash_hooks/blob/v2.3.0/lib/ash_hooks/provider/comply_cube.ex)
-and [batch-provider source](https://github.com/baselabs/ash_hooks/blob/v2.3.0/lib/ash_hooks/provider/hub_spot_v3.ex)
+The blocks below are executed by the known-answer recipe tests. The [generic
+verification guide](documentation/how-to/verify-any-sender.md) covers scheme
+options and host integration.
+
+The historical 2.3.0 [event-type mapping
+source](https://github.com/baselabs/ash_hooks/blob/v2.3.0/lib/ash_hooks/provider/comply_cube.ex)
+and [batch-provider
+source](https://github.com/baselabs/ash_hooks/blob/v2.3.0/lib/ash_hooks/provider/hub_spot_v3.ex)
 remain available for comparison. Before changing an identity, follow the
 [legacy identity adoption procedure](#adopt-a-canonical-provider-identity).
 
@@ -1809,14 +1904,16 @@ end
 
 #### EasyPost
 
-Replace `AshHooks.Provider.EasyPost` with `MyApp.Webhooks.ParcelEvents`.
-Keep both configurations: v1 normalizes byte secrets with Unicode NFKD and signs
+Replace `AshHooks.Provider.EasyPost` with `MyApp.Webhooks.ParcelEvents`. Keep
+both configurations: v1 normalizes byte secrets with Unicode NFKD and signs
 the raw body; v2 uses the raw secret and signs the RFC 2822 timestamp, method,
 encoded path without the query, and body. Supply the exact signed method and
 request URI. A present v2 header selects v2 even if malformed; never fall back
-to v1 after a v2 failure. The v2 recipe has a 60-second symmetric replay window.
-Keep the generic event type and raw-body identity for both versions. Since v1
-has no timestamp, leave declaration-level `replay_window_seconds` unset.
+to v1 after a v2 failure.
+
+The v2 recipe has a 60-second symmetric replay window. Keep the generic event
+type and raw-body identity for both versions. Since v1 has no timestamp, leave
+declaration-level `replay_window_seconds` unset.
 
 <!-- tested: upgrade-parcel-events-provider -->
 ```elixir
@@ -1906,8 +2003,10 @@ existing default changes. The new behavior is opt-in, apart from fixing the
 documented tenant-aware `paused` and `previous_secret` callbacks: one-argument
 callbacks receive the resolved tenant on multitenant ledgers. Calls without a
 tenant behave as before. Zero-argument, `{module, function, args}` and app-env
-sources keep working. `previous_secret` app-env sources accept the documented
-binary value; the `{:ok, key}` environment shape also works.
+sources keep working.
+
+`previous_secret` app-env sources accept the documented binary value; the
+`{:ok, key}` environment shape also works.
 
 - Opt into URL-encoded ingress with `body_format :form` on an inbound declaration
   or a provider's optional `body_format/0`. The raw bytes still reach signature
@@ -2003,7 +2102,7 @@ it: no existing column, action, event, or default behavior moves.
 - **Resend and bulk replay (opt-in).** Declaring `resend_tracking :on`
   under `outbound_delivery` injects four machine columns
   (`resend_baseline`, `resend_count`, `last_resend_by`, `last_resend_at`)
-  and unlocks `AshHooks.Delivery.resend/2` / `replay/2`. Migrate the columns
+  and enables `AshHooks.Delivery.resend/2` and `AshHooks.Delivery.replay/2`. Migrate the columns
   when you declare it. Attempt ceilings are now
   series ceilings: a resent row's ladder restarts at its baseline while
   the lifetime `attempts` counter never resets (attempt-history identity
@@ -2130,10 +2229,11 @@ Invalid extractor results use the raw-body digest. An invalid provider identity
 fails ingestion.
 
 The ledger must declare `timestamps()` and have matching timestamp columns.
-For AshSqlite, enable write transactions with the repo's `write_transactions?/0`
-callback and configure a pool and busy timeout suitable for writes. Adoption
-returns `{:error, :transactions_not_supported}` when the data layer does not
-advertise transaction support.
+For AshSqlite, enable write transactions with the repo's
+`write_transactions?/0` callback and configure a pool and busy timeout
+suitable for writes. Adoption returns `{:error, :transactions_not_supported}`
+when the data layer does not advertise transaction support.
+
 The following fragment runs inside a complete application with a scoped,
 multitenant ledger, its provider, and a retained legacy row. `tenant` and
 `account_id` select the partition being migrated. Stop ingress and reapers,
@@ -2155,19 +2255,22 @@ opts = [tenant: tenant, scope: %{account_id: account_id}]
   )
 ```
 
-Within a canonical group the representative is processed first, then recoverable,
-then permanently failed, with deterministic insertion/key tie-breaking. The
-representative receives the canonical identity; siblings become terminal
-`:superseded`. Every original payload and digest stays stored. The returned audit
-contains before/after keys, identities, statuses, digests, and representative
-mapping; persist it in your own upgrade records. Adoption never invokes a handler.
-Redacted/unavailable payloads require explicit `canonical_ids` mappings, keyed by
-the old external event ID. Unresolved rows and canonical-identity conflicts block
-the transaction. The data layer must support transactions; otherwise adoption returns
-`{:error, :transactions_not_supported}` without changing rows. Re-plan after applying
-to verify stable state. Run each
-partition with ingress/reapers stopped; `quiesced?: true` is an assertion by the
-operator, not an application-wide lock.
+Within a canonical group the representative is processed first, then
+recoverable, then permanently failed, with deterministic insertion/key
+tie-breaking. The representative receives the canonical identity; siblings
+become terminal `:superseded`. Every original payload and digest stays stored.
+The returned audit contains before/after keys, identities, statuses, digests,
+and representative mapping; persist it in your own upgrade records.
+
+Adoption never invokes a handler. Redacted/unavailable payloads require
+explicit `canonical_ids` mappings, keyed by the old external event ID.
+Unresolved rows and canonical-identity conflicts block the transaction. The
+data layer must support transactions; otherwise adoption returns `{:error,
+:transactions_not_supported}` without changing rows. Re-plan after applying to
+verify stable state.
+
+Run each partition with ingress/reapers stopped; `quiesced?: true` is an
+assertion by the operator, not an application-wide lock.
 
 Return a successful provider acknowledgment for `:processed`,
 `:failed_permanent`, and `:superseded`. Send permanent errors to your operator
@@ -2224,13 +2327,14 @@ to your domain" section shows each.
 ### Multi-tenancy is available and opt-in
 
 Declare the same attribute multitenancy contract on every resource used by an
-operation, including optional attempt-history and event-log resources. If you do, read the adoption
-checklist (`documentation/how-to/tenancy-adoption-checklist.md`);
-the ordered transition for populated tables is **backfill the tenant
-attribute → regenerate identity indexes → enable multitenant
-dispatch**. A NULL-tenant legacy row forms a shadow partition: new
-tenant-bearing upserts create parallel rows and allow repeated processing of
-the same logical event.
+operation, including optional attempt-history and event-log resources. If you
+do, read the adoption checklist
+(`documentation/how-to/tenancy-adoption-checklist.md`); the ordered transition
+for populated tables is **backfill the tenant attribute → regenerate identity
+indexes → enable multitenant dispatch**.
+
+A NULL-tenant legacy row forms a shadow partition: new tenant-bearing upserts
+create parallel rows and allow repeated processing of the same logical event.
 
 Two obligations for multi-tenant adopters:
 
@@ -2253,13 +2357,11 @@ container is now a typespec'd public contract with one NEW status:
 
 ## 1.0.4 → 1.1.0 or 1.1.1
 
-### Elixir `~> 1.20` required; previously `~> 1.17`
+### Update Elixir
 
-The supported Elixir window is now `~> 1.20`. Applications resolving
-ash_hooks on Elixir >= 1.17.0 and < 1.20.0 get a hard resolver error at deps
-loadpaths instead of a compile. An increase in the minimum supported version ships as a minor release, so a `~> 1.0` pin will happily resolve
-1.1.0 and then fail resolution on old Elixirs. If you cannot move to
-Elixir 1.20 yet, pin the floor release instead:
+Use an Elixir version listed in
+[Compatibility](documentation/topics/support/compatibility.md) before updating
+AshHooks. If you stay on an older Elixir, constrain AshHooks to the 1.0 line:
 
 <!-- tested: upgrade-dependency-1-0-4 -->
 ```elixir
@@ -2273,14 +2375,16 @@ Behavior corrections (all also under "Fixed" in the CHANGELOG; no API change):
 ### 1. Event ids and types are bounded by BYTES, not characters
 
 `AshHooks.Event.new/1` and dispatch previously accepted ids and types up to
-255 *characters* (graphemes). Long multi-byte values could pass that check
-and then fail the delivery write; under Ash >= 3.33.0 `:codepoints` counting,
-every endpoint's dispatch errored on an event the library had validated.
-Ids and types are now rejected above 255 **bytes** at `Event.new/1`, with a
-clear error. If you build ids or types from multibyte text, a value of at
-most 255 graphemes can exceed 255 bytes; such values now fail at
-construction. Previously they passed construction, and those over the
-ledger's 255-codepoint limit failed later, less clearly, at dispatch.
+255 *characters* (graphemes). Long multi-byte values could pass that check and
+then fail the delivery write; under Ash >= 3.33.0 `:codepoints` counting,
+every endpoint's dispatch errored on an event the library had validated. Ids
+and types are now rejected above 255 **bytes** at `Event.new/1`, with a clear
+error.
+
+If you build ids or types from multibyte text, a value of at most 255
+graphemes can exceed 255 bytes; such values now fail at construction.
+Previously they passed construction, and those over the ledger's 255-codepoint
+limit failed later, less clearly, at dispatch.
 
 ### 2. Captured snippets and error fields are byte-capped
 
@@ -2302,9 +2406,9 @@ as the error class.
 
 ## Required `default_string_length_count` configuration
 
-Every Ash version supported by ash_hooks requires this configuration
-before compiling resources. ash_hooks writes no `:ash` configuration for you. Set it
-in your application's `config/config.exs`:
+Set the Ash string length counting mode in your application's
+`config/config.exs` before compiling resources. Choose the mode that
+matches the behavior you need.
 
 <!-- tested: upgrade-string-config-in-application -->
 ```elixir
@@ -2318,17 +2422,18 @@ config :ash, default_string_length_count: :codepoints
 config :ash, default_string_length_count: :mixed
 ```
 
-ash_hooks works under both. One nuance worth knowing: the fields
-ash_hooks injects onto ledger and delivery resources carry `max_length`
-constraints (event ids and error summaries at 255, response snippets at
-2048). Under `:codepoints` those bounds limit codepoints; under
-`:mixed`, Elixir-side validation of the same constraints counts
-graphemes, the exact tradeoff Ash documents for your own attributes.
-The diagnostic response-snippet capture is capped in bytes (on a
-codepoint boundary), so a captured snippet always satisfies its
-constraint under either mode. Your application owns the choice. See
-Ash's
-[backwards-compatibility config guide](https://hexdocs.pm/ash/backwards-compatibility-config.html#default_string_length_count)
+ash_hooks works under both. One nuance worth knowing: the fields ash_hooks
+injects onto ledger and delivery resources carry `max_length` constraints
+(event ids and error summaries at 255, response snippets at 2048). Under
+`:codepoints` those bounds limit codepoints; under `:mixed`, Elixir-side
+validation of the same constraints counts graphemes, the exact tradeoff Ash
+documents for your own attributes.
+
+The diagnostic response-snippet capture is capped in bytes (on a codepoint
+boundary), so a captured snippet always satisfies its constraint under either
+mode. Your application owns the choice. See Ash's [backwards-compatibility
+config
+guide](https://hexdocs.pm/ash/backwards-compatibility-config.html#default_string_length_count)
 for per-attribute overrides.
 
 ## 1.0.1 → 1.0.2
@@ -2361,13 +2466,15 @@ from 0.2.0 through 0.2.2; upgrading is a version bump plus three behavior correc
 
 ### 1. Truncated chunked bodies now retry (they previously "succeeded")
 
-`AshHooks.Http.Bounded` (the default adapter) returns `{:error, :truncated_body}` when a
-chunked response ends early, before its response-body cap is reached, exactly as it
-already did for Content-Length responses. At the cap it returns the captured bytes as
-success and closes the connection without reading the rest. In
-0.2.0 through 0.2.2 the chunked path returned a partial body as success, which could mark a delivery
-`:succeeded` on partial bytes. If a receiver of yours streams chunked responses and
-closes mid-body before the cap, deliveries now retry instead of silently truncating.
+`AshHooks.Http.Bounded` (the default adapter) returns `{:error,
+:truncated_body}` when a chunked response ends early, before its response-body
+cap is reached, exactly as it already did for Content-Length responses. At the
+cap it returns the captured bytes as success and closes the connection without
+reading the rest. In 0.2.0 through 0.2.2 the chunked path returned a partial
+body as success, which could mark a delivery `:succeeded` on partial bytes.
+
+If a receiver of yours streams chunked responses and closes mid-body before
+the cap, deliveries now retry instead of silently truncating.
 
 ### 2. `AshHooks.Delivery.prune/2` returns `{:error, error}` instead of raising
 

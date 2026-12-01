@@ -53,15 +53,14 @@ surface. The internal database phase implementation is not a public API.
    before removal in a major release. `UPGRADING.md` provides the migration.
 3. Safety corrections use patch or minor releases, including when an application
    depends on unsafe behavior. Record them under "Fixed" in `CHANGELOG.md`.
-4. The newest minor receives fixes. Supported floors are Elixir `~> 1.20`, OTP
-   28 and 29, and Ash `>= 3.38.1 and < 4.0.0-0`. CI qualifies a locked consumer
-   graph at the declared minimums. Raising a supported floor requires a minor release
-   and an `UPGRADING.md` note.
-5. Security fixes ship as patches on the supported minor. See `SECURITY.md`.
+4. CI qualifies a locked consumer graph at the declared minimums. Raising a
+   supported floor requires a minor release and an [upgrade note](../../UPGRADING.md).
+   For the dependency floors and release support, see
+   [Compatibility](../../documentation/topics/support/compatibility.md).
 
 ## Consequences
 
-Adopters can pin the current major with `~> 3.0` and use `UPGRADING.md` to assess
-migrations. The public contract includes generic provider APIs; applications
+Adopters can constrain AshHooks to their current major and use
+[Upgrading](../../UPGRADING.md) to assess migrations. The public contract includes generic provider APIs; applications
 supply their own sender-specific implementations as described in
 [the provider decision](0017-generic-providers-and-signature-primitives.md).

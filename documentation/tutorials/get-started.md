@@ -11,10 +11,9 @@ effect in PostgreSQL, and creates an outbound delivery. It uses an existing Ash
 application with PostgreSQL. For a complete SQLite walkthrough and real outbound
 request, run the [Livebook](../livebooks/get-started.livemd).
 
-Requires Elixir `~> 1.20`, Erlang/OTP 28 or 29, and Ash
-`>= 3.38.1 and < 4.0.0-0`. Inbound works without Oban. Add these entries to your
-application's dependency list; the optional Oban entry supports the generated worker.
-The dependency-list fragment is tested as part of a Mix project module.
+Check [Compatibility](../topics/support/compatibility.md) for runtime and
+dependency requirements. Add these entries to your application's dependency
+list. Include Oban if you use the generated delivery worker.
 
 <!-- tested: get-started-dependencies-in-project -->
 ```elixir
@@ -28,8 +27,12 @@ def deps do
 end
 ```
 
-Every supported Ash version requires string-length configuration before resources
-compile. Put this fragment in `config/config.exs`, after `import Config`.
+For a manual install, add `:ash_hooks` to `import_deps` in `.formatter.exs`.
+For HTTP ingress, follow the [Plug guide](../how-to/receive-http.md) to
+preserve the raw request bytes.
+
+Set the Ash string length counting mode in `config/config.exs` after
+`import Config` and before compiling your resources.
 
 <!-- tested: get-started-config-in-application -->
 ```elixir
@@ -345,11 +348,12 @@ end
 
 This declaration uses an explicit `provider`. A `source_record` declaration
 selects its provider from the source resource's allowlist. The inbound name is
-part of the ledger identity and must
-stay stable. The explicit event ID extractor takes precedence; invalid results
-use the raw-body digest. Without it, a provider identity callback is used when
-implemented, and an invalid provider identity fails ingestion. With neither,
-ingress uses the raw-body SHA-256.
+part of the ledger identity and must stay stable. The explicit event ID
+extractor takes precedence; invalid results use the raw-body digest. Without
+it, a provider identity callback is used when implemented, and an invalid
+provider identity fails ingestion.
+
+With neither, ingress uses the raw-body SHA-256.
 
 ## Verify and handle an incoming event
 
@@ -431,9 +435,9 @@ The notebook shows an explicit local destination policy for its existing receive
 ```
 
 For queued delivery, add an Oban migration, supervise an Oban instance with a
-`:webhooks` queue, and define this worker. Set `oban:` to the supervised instance
-name; omit it for the default `Oban` instance. The worker is compiled with this
-application example; the notebook executes direct delivery to its real receiver.
+`:webhooks` queue, and define this worker. Set `oban:` to the supervised
+instance name or omit it for the default `Oban` instance. The
+[Livebook](../livebooks/get-started.livemd) shows direct delivery without Oban.
 
 <!-- tested: get-started-worker-in-application -->
 ```elixir
@@ -459,13 +463,24 @@ defmodule MyApp.WebhookDeliveryWorker do
 end
 ```
 
-Generate a signing secret once with `AshHooks.Signing.generate_secret/0`, store the
-complete value under the endpoint reference, and return it unchanged. Dispatch
-with `enqueue: {MyApp.WebhookDeliveryWorker, :enqueue}` once Oban is running.
-Schedule `AshHooks.reconcile_pending/3` for every declaration and tenant using the
-same callback. It repairs persistence/enqueue gaps, due retries, expired sends,
-and pending 410 disables. Delivery remains at least once across the network.
-Receivers deduplicate by `webhook-id`; keep application clocks synchronized.
+To enqueue on dispatch, use this call in place of the dispatch above. Reuse
+the same event ID when retrying dispatch.
+
+<!-- not-run: This call needs the generated worker and a supervised Oban instance. -->
+```elixir
+AshHooks.dispatch(MyApp.Order, :order_paid, event,
+  enqueue: {MyApp.WebhookDeliveryWorker, :enqueue}
+)
+```
+
+Generate a signing secret once with `AshHooks.Signing.generate_secret/0`,
+store the complete value under the endpoint reference, and return it
+unchanged. Schedule `AshHooks.reconcile_pending/3` for every declaration and
+tenant using the same enqueue callback. It repairs enqueue gaps, due retries,
+expired sends, and pending 410 disables.
+
+Delivery remains at least once across the network. Receivers deduplicate by
+`webhook-id`; keep application clocks synchronized.
 
 The worker signs according to Standard Webhooks, succeeds on 2xx responses,
 retries 408/429/5xx and transport errors, refuses redirects, and permanently fails

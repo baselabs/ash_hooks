@@ -6,10 +6,11 @@ SPDX-License-Identifier: MIT
 
 # AshHooks usage rules
 
-Apply these rules to integrations targeting AshHooks 4.0. Start with the
-[working tutorial](documentation/tutorials/get-started.md). Use the
-[DSL reference](documentation/dsls/DSL-AshHooks.md) for names and defaults
-and the [4.0 upgrade notes](UPGRADING.md#upgrade-4-0) when migrating existing code.
+Apply these rules when writing or reviewing an AshHooks integration. Use the
+[working tutorial](documentation/tutorials/get-started.md) for setup, the
+[DSL reference](documentation/dsls/DSL-AshHooks.md) for options and defaults,
+and [Compatibility](documentation/topics/support/compatibility.md) for
+dependency requirements. Follow [Upgrading](UPGRADING.md) when migrating.
 
 ## Receive the exact bytes
 
