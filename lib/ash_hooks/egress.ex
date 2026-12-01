@@ -21,6 +21,17 @@ defmodule AshHooks.Egress do
   alias AshHooks.Egress.{Destination, Error, Response}
   alias AshHooks.Http.{CertificatePin, Engine, Headers, Request}
 
+  @request_options Spark.Options.new!(
+                     timeout: [type: :non_neg_integer],
+                     connect_timeout: [type: :non_neg_integer],
+                     idle_timeout: [type: :non_neg_integer],
+                     max_header_bytes: [type: :non_neg_integer],
+                     max_interim_responses: [type: :non_neg_integer],
+                     max_body_bytes: [type: {:or, [:non_neg_integer, {:literal, :infinity}]}],
+                     capture_limit: [type: :boolean]
+                   )
+  @request_option_keys Keyword.keys(@request_options.schema)
+
   @reasons ~w(destination_mismatch unsafe_destination unresolved_host connect_failed
     tls_failed certificate_pin_mismatch cert_ip_mismatch invalid_certificate_pin
     certificate_pin_requires_https unsupported_method invalid_request invalid_options
@@ -181,15 +192,8 @@ defmodule AshHooks.Egress do
   defp refusal(reason) when reason in @reasons, do: {:error, reason}
 
   defp valid_options?(opts) do
-    Enum.all?(
-      [:timeout, :connect_timeout, :idle_timeout, :max_header_bytes, :max_interim_responses],
-      fn key ->
-        value = Keyword.get(opts, key, 1)
-        is_integer(value) and value >= 0
-      end
-    ) and
-      (Keyword.get(opts, :max_body_bytes, :infinity) == :infinity or
-         (is_integer(opts[:max_body_bytes]) and opts[:max_body_bytes] >= 0))
+    selected = Keyword.take(opts, @request_option_keys)
+    match?({:ok, _}, Spark.Options.validate(selected, @request_options))
   end
 
   defp valid_request(%{__struct__: _}, _, _), do: {:error, :invalid_request}

@@ -263,6 +263,8 @@ defmodule AshHooks.Delivery do
     if expression, do: Ash.Query.filter(query, ^expression), else: query
   end
 
+  @cutoff_options Spark.Options.new!(older_than: [type: {:struct, DateTime}, required: true])
+
   @doc """
   Retention hook: deletes TERMINAL delivery rows (`:succeeded`,
   `:dead_letter`) older than `older_than`, by the resource's
@@ -286,9 +288,9 @@ defmodule AshHooks.Delivery do
   """
   @spec prune(module(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
   def prune(deliv_mod, opts) do
-    older_than = DateTime.truncate(Keyword.fetch!(opts, :older_than), :microsecond)
-
-    with {:ok, tenant} <-
+    with {:ok, cutoff} <- Spark.Options.validate(Keyword.take(opts, [:older_than]), @cutoff_options),
+         older_than = DateTime.truncate(cutoff[:older_than], :microsecond),
+         {:ok, tenant} <-
            Tenancy.resolve(Enum.reject([deliv_mod, opts[:attempts]], &is_nil/1), opts[:tenant]) do
       cond do
         is_nil(ResourceInfo.action(deliv_mod, :prune)) ->
@@ -824,6 +826,8 @@ defmodule AshHooks.Delivery do
 
   defp bind_direct_source(row, _config, _tenant), do: {:ok, row}
 
+  @rate_options Spark.Options.new!(per_second: [type: :pos_integer])
+
   @doc """
   Re-arms matching terminal delivery rows through `resend/2`.
 
@@ -846,7 +850,8 @@ defmodule AshHooks.Delivery do
           | {:ok, %{count: non_neg_integer()}}
           | {:error, term()}
   def replay(deliv_mod, opts \\ []) do
-    with {:ok, requested_by} <- validate_requested_by(opts[:requested_by]),
+    with {:ok, _rate} <- Spark.Options.validate(Keyword.take(opts, [:per_second]), @rate_options),
+         {:ok, requested_by} <- validate_requested_by(opts[:requested_by]),
          :ok <- require_resend_tracking(deliv_mod),
          {:ok, endpoints} <- require_endpoint_module(opts[:endpoints]),
          {:ok, tenant} <- Tenancy.resolve([deliv_mod, endpoints], opts[:tenant]),

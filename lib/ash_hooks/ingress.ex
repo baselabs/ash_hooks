@@ -1205,6 +1205,8 @@ defmodule AshHooks.Ingress do
     end
   end
 
+  @cutoff_options Spark.Options.new!(older_than: [type: {:struct, DateTime}, required: true])
+
   @doc """
   Retention hook: deletes one bounded batch of TERMINAL ledger rows
   (`:processed`, `:failed_permanent`, `:superseded`) older than `older_than`, by the resource's
@@ -1225,10 +1227,11 @@ defmodule AshHooks.Ingress do
   """
   @spec prune(module(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
   def prune(resource, opts) do
-    older_than = normalize_cutoff(Keyword.fetch!(opts, :older_than))
     batch_size = Keyword.get(opts, :batch_size, @prune_default_batch_size)
 
-    with {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
+    with {:ok, cutoff} <- Spark.Options.validate(Keyword.take(opts, [:older_than]), @cutoff_options),
+         older_than = normalize_cutoff(cutoff[:older_than]),
+         {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
          :ok <- require_timestamps!(resource),
          :ok <- validate_prune_batch_size(batch_size) do
       require Ash.Query
@@ -1298,10 +1301,11 @@ defmodule AshHooks.Ingress do
   @spec compact_replay_receipts(module(), keyword()) ::
           {:ok, non_neg_integer()} | {:error, term()}
   def compact_replay_receipts(resource, opts) do
-    cutoff = normalize_cutoff(Keyword.fetch!(opts, :older_than))
     batch_size = Keyword.get(opts, :batch_size, @prune_default_batch_size)
 
-    with {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
+    with {:ok, cutoff} <- Spark.Options.validate(Keyword.take(opts, [:older_than]), @cutoff_options),
+         cutoff = normalize_cutoff(cutoff[:older_than]),
+         {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
          :ok <- require_replay_retention(resource),
          :ok <- require_timestamps!(resource),
          :ok <- validate_prune_batch_size(batch_size) do

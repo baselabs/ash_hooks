@@ -113,7 +113,12 @@ defmodule AshHooks.EgressTest do
     assert {:error, %Error{reason: :invalid_request}} =
              Egress.stream(destination, :get, url, %{}, nil, :not_a_function, nil)
 
-    for opts <- [[timeout: -1], [max_body_bytes: -1], [idle_timeout: nil]] do
+    for opts <- [
+          [timeout: -1],
+          [max_body_bytes: -1],
+          [idle_timeout: nil],
+          [capture_limit: "true"]
+        ] do
       assert {:error, %Error{reason: :invalid_options, sent: :none}} =
                Egress.request(destination, :get, url, %{}, nil, opts)
     end

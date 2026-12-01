@@ -153,6 +153,8 @@ defmodule AshHooks.OutboundEvent do
     Ash.Query.filter(query, ^expression)
   end
 
+  @cutoff_options Spark.Options.new!(older_than: [type: {:struct, DateTime}, required: true])
+
   @doc """
   The event log's own retention hook: deletes logged events older than
   `older_than`, by `inserted_at`, in batches (`:batch_size`, default 500).
@@ -160,9 +162,9 @@ defmodule AshHooks.OutboundEvent do
   """
   @spec prune(module(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
   def prune(resource, opts) do
-    older_than = DateTime.truncate(Keyword.fetch!(opts, :older_than), :microsecond)
-
-    with {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
+    with {:ok, cutoff} <- Spark.Options.validate(Keyword.take(opts, [:older_than]), @cutoff_options),
+         older_than = DateTime.truncate(cutoff[:older_than], :microsecond),
+         {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
          :ok <- require_timestamps(resource) do
       prune_batches(resource, older_than, tenant, Keyword.get(opts, :batch_size, 500), 0)
     end
@@ -228,6 +230,8 @@ defmodule AshHooks.OutboundEvent do
     end
   end
 
+  @rate_options Spark.Options.new!(per_second: [type: :pos_integer])
+
   @doc """
   Replays selected logged events to one endpoint, preserving event IDs.
 
@@ -288,7 +292,8 @@ defmodule AshHooks.OutboundEvent do
           | {:ok, %{count: non_neg_integer()}}
           | {:error, term()}
   def replay(resource, endpoint, opts) do
-    with {:ok, requested_by} <- validate_requested_by(opts[:requested_by]),
+    with {:ok, _rate} <- Spark.Options.validate(Keyword.take(opts, [:per_second]), @rate_options),
+         {:ok, requested_by} <- validate_requested_by(opts[:requested_by]),
          {:ok, deliveries} <- require_module(opts[:deliveries], :deliveries),
          {:ok, endpoints} <- require_module(opts[:endpoints], :endpoints),
          {:ok, tenant} <-
@@ -297,8 +302,7 @@ defmodule AshHooks.OutboundEvent do
            replay_declaration(resource, endpoint.__struct__, deliveries, endpoints, opts),
          {:ok, tenant} <- Tenancy.resolve([resource, declaration.subscriptions], tenant),
          {:ok, events} <- replay_targets(resource, opts, tenant),
-         {:ok, route} <- AshHooks.OutboundBinding.route(opts[:enqueue], opts),
-         :ok <- validate_rate(opts[:per_second] || 50) do
+         {:ok, route} <- AshHooks.OutboundBinding.route(opts[:enqueue], opts) do
       opts =
         Keyword.merge(opts,
           declaration: declaration,
@@ -331,9 +335,6 @@ defmodule AshHooks.OutboundEvent do
 
     {:ok, Map.update!(summary, :errors, &Enum.reverse/1)}
   end
-
-  defp validate_rate(rate) when is_integer(rate) and rate > 0, do: :ok
-  defp validate_rate(_), do: {:error, :invalid_per_second}
 
   defp replay_one(logged, endpoint, deliveries, endpoints, requested_by, opts, tenant) do
     case fetch_delivery(deliveries, endpoint, logged, tenant) do

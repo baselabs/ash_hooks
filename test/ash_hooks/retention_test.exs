@@ -190,6 +190,22 @@ defmodule AshHooks.RetentionTest do
     id
   end
 
+  test "retention validates cutoffs before resolving resources" do
+    for operation <- [
+          &AshHooks.Delivery.prune/2,
+          &AshHooks.Ingress.prune/2,
+          &AshHooks.Ingress.compact_replay_receipts/2,
+          &AshHooks.OutboundEvent.prune/2
+        ] do
+      assert {:error, %Spark.Options.ValidationError{key: :older_than}} = operation.(nil, [])
+      assert {:error, %Spark.Options.ValidationError{key: :older_than}} =
+               operation.(nil, older_than: "yesterday")
+    end
+
+    assert {:error, %Spark.Options.ValidationError{key: :before}} =
+             AshHooks.KeyRegistry.prune(nil, [])
+  end
+
   describe "Ingress.prune/2" do
     test "deletes ONLY old terminal rows — non-terminal rows are never deleted" do
       row!(@ledgers, :processed, @old, "evt-old-processed")

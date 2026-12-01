@@ -172,6 +172,8 @@ defmodule AshHooks.KeyRegistry do
     end
   end
 
+  @cutoff_options Spark.Options.new!(before: [type: {:struct, DateTime}, required: true])
+
   @doc """
   Removes destroyed audit rows older than the required `:before` UTC timestamp.
 
@@ -180,9 +182,9 @@ defmodule AshHooks.KeyRegistry do
   """
   @spec prune(module(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
   def prune(registry, opts) do
-    before = Keyword.fetch!(opts, :before)
-
-    with {:ok, tenant} <- Tenancy.resolve([registry], opts[:tenant]) do
+    with {:ok, cutoff} <- Spark.Options.validate(Keyword.take(opts, [:before]), @cutoff_options),
+         {:ok, tenant} <- Tenancy.resolve([registry], opts[:tenant]) do
+      before = cutoff[:before]
       query =
         registry
         |> Storage.query()

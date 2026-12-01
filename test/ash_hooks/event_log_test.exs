@@ -1502,7 +1502,7 @@ defmodule AshHooks.EventLogTest do
     {:ok, []} = dispatch!("release-replay-bad-rate")
 
     for rate <- [0, -1, 1.5, "50"] do
-      assert {:error, :invalid_per_second} =
+      assert {:error, %Spark.Options.ValidationError{key: :per_second}} =
                AshHooks.OutboundEvent.replay(EventLog, endpoint,
                  event_uuid: "release-replay-bad-rate",
                  deliveries: Delivery,

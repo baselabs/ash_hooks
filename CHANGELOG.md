@@ -29,6 +29,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   storage. It refuses surrounding whitespace and uses a 255-byte limit.
 - `AshHooks.Info.webhooks/1` returns only inbound and outbound declarations.
   Raw DSL accessors and defaults come from Spark's schemas.
+- Retention and compaction require typed cutoff options. Both replay APIs
+  validate the rate before querying, and egress requires a boolean capture flag.
 
 ### Changed
 

@@ -344,7 +344,7 @@ defmodule AshHooks.Http.Engine do
       bodyless?(state) ->
         done(state, :complete)
 
-      state.opts[:capture_limit] && state.opts[:max_body_bytes] == 0 ->
+      state.opts[:capture_limit] == true and state.opts[:max_body_bytes] == 0 ->
         done(state, :capture_limit)
 
       chunked?(state.headers) ->
@@ -461,7 +461,7 @@ defmodule AshHooks.Http.Engine do
     max = Keyword.get(state.opts, :max_body_bytes, :infinity)
     allowance = if max == :infinity, do: byte_size(bytes), else: max - state.body_bytes
 
-    if byte_size(bytes) > allowance and !state.opts[:capture_limit],
+    if byte_size(bytes) > allowance and state.opts[:capture_limit] != true,
       do: fail(:body_too_large, state)
 
     bytes = binary_part(bytes, 0, min(byte_size(bytes), allowance))
@@ -474,7 +474,7 @@ defmodule AshHooks.Http.Engine do
         %{state | body: [bytes | state.body]}
       end
 
-    if state.opts[:capture_limit] && state.body_bytes >= max,
+    if state.opts[:capture_limit] == true and state.body_bytes >= max,
       do: done(state, :capture_limit)
 
     state

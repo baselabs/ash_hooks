@@ -65,6 +65,15 @@ event name or wildcard. Custom storage retains row-level matching.
 Use `AshHooks.Info.confirmation_policy/2` for a named confirmation policy.
 `AshHooks.Info.webhooks/1` returns inbound and outbound declarations only.
 
+### Operational options
+
+Pass a `DateTime` for retention and compaction cutoffs (`:older_than`, or
+`:before` for key registry pruning). Missing or invalid cutoffs return
+`{:error, %Spark.Options.ValidationError{}}`. Supply a positive integer for
+`:per_second` or omit it. Both replay functions return the same Spark error
+for invalid rates. For egress capture, pass a boolean `:capture_limit`; invalid
+values return an unsent `:invalid_options` error.
+
 <a id="upgrade-3-18"></a>
 
 ## 3.17.0 → 3.18.0
