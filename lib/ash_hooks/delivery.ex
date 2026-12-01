@@ -182,12 +182,12 @@ defmodule AshHooks.Delivery do
 
   Invalid read options and actions return Ash errors.
 
-  The resource needs `inserted_at` (add `timestamps()`) and an `:id`
-  attribute (the keyset tiebreak); otherwise the call fails with the
-  named error before any data access.
+  The resource needs `inserted_at` (add `timestamps()`). The primary key
+  breaks ties between rows with the same timestamp.
 
   Returns `{:ok, %{records: [row], next_cursor: binary | nil}}`.
-  A full page's cursor comes from its last returned row. Rows filtered by
+  The read action must enable keyset pagination. Ash applies the action's
+  maximum page size. A full page's cursor comes from its last returned row. Rows filtered by
   policies do not affect the cursor. A policy refusal returns the Ash
   forbidden error.
   """
@@ -196,32 +196,24 @@ defmodule AshHooks.Delivery do
   def list(deliv_mod, opts \\ []) do
     with {:ok, tenant} <- AshHooks.Phase.read_tenant(deliv_mod, opts),
          :ok <- require_list_columns(deliv_mod) do
-      Keyset.read_page(deliv_mod, opts, :inserted_at, &list_filters(&1, opts), tenant, opts)
+      deliv_mod
+      |> Ash.Query.new()
+      |> list_filters(opts)
+      |> Keyset.read_page(opts, :inserted_at, tenant)
     end
   end
 
   defp require_list_columns(deliv_mod) do
-    cond do
-      is_nil(ResourceInfo.attribute(deliv_mod, :inserted_at)) ->
-        {:error,
-         UnknownError.exception(
-           error:
-             inspect(deliv_mod) <>
-               " has no :inserted_at; add `timestamps()` to its attributes " <>
-               "(and the columns to its migration) to use the list queries"
-         )}
-
-      is_nil(ResourceInfo.attribute(deliv_mod, :id)) ->
-        {:error,
-         UnknownError.exception(
-           error:
-             inspect(deliv_mod) <>
-               " has no :id attribute, which keyset pagination's tiebreak requires " <>
-               "(composite-key ledgers are not supported by the list queries)"
-         )}
-
-      true ->
-        :ok
+    if ResourceInfo.attribute(deliv_mod, :inserted_at) do
+      :ok
+    else
+      {:error,
+       UnknownError.exception(
+         error:
+           inspect(deliv_mod) <>
+             " has no :inserted_at; add `timestamps()` to its attributes " <>
+             "(and the columns to its migration) to use the list queries"
+       )}
     end
   end
 

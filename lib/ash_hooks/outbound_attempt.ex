@@ -115,7 +115,8 @@ defmodule AshHooks.OutboundAttempt do
   Invalid read options and actions return Ash errors.
 
   Returns `{:ok, %{records: [row], next_cursor: binary | nil}}`.
-  A full page's cursor comes from its last returned row. Rows filtered by
+  The read action must enable keyset pagination. Ash applies the action's
+  maximum page size. A full page's cursor comes from its last returned row. Rows filtered by
   policies do not affect the cursor. A policy refusal returns the Ash
   forbidden error.
   """
@@ -123,7 +124,10 @@ defmodule AshHooks.OutboundAttempt do
           {:ok, %{records: [struct()], next_cursor: binary() | nil}} | {:error, term()}
   def list(resource, opts \\ []) do
     with {:ok, tenant} <- AshHooks.Phase.read_tenant(resource, opts) do
-      Keyset.read_page(resource, opts, :attempted_at, &attempt_filters(&1, opts), tenant, opts)
+      resource
+      |> Ash.Query.new()
+      |> attempt_filters(opts)
+      |> Keyset.read_page(opts, :attempted_at, tenant)
     end
   end
 

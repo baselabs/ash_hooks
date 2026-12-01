@@ -79,7 +79,6 @@ defmodule AshHooks.Test.RowSecurityCases do
     Endpoint,
     EndpointHealth,
     Ingress,
-    Keyset,
     OutboundAttempt,
     OutboundEvent,
     Phase,
@@ -509,14 +508,16 @@ defmodule AshHooks.Test.RowSecurityCases do
           filter(expr(unquote(predicate)))
 
           pagination do
-            offset?(true)
+            keyset?(true)
             required?(false)
             paginate_by_default?(true)
             default_limit(1)
           end
         end
 
-        read :blocked_history
+        read :blocked_history do
+          pagination keyset?: true, required?: false
+        end
       end
 
       policies do
@@ -994,20 +995,20 @@ defmodule AshHooks.Test.RowSecurityCases do
 
   defp history_lists(ctx) do
     [
-      {Delivery, ctx.delivery, {:inserted_at, :event_uuid}},
-      {Ingress, ctx.inbound, {:inserted_at, :external_event_id}},
-      {OutboundAttempt, ctx.attempt, {:attempted_at, :event_uuid}},
-      {OutboundEvent, ctx.event_log, {:inserted_at, :event_uuid}}
+      {Delivery, ctx.delivery, :event_uuid},
+      {Ingress, ctx.inbound, :external_event_id},
+      {OutboundAttempt, ctx.attempt, :event_uuid},
+      {OutboundEvent, ctx.event_log, :event_uuid}
     ]
   end
 
-  defp assert_reader_pages(list, {time_field, event_field}, opts, newest, oldest) do
+  defp assert_reader_pages(list, event_field, opts, newest, oldest) do
     assert {:ok, %{records: [first], next_cursor: first_cursor}} = list.(opts ++ [limit: 1])
     assert Map.fetch!(first, event_field) == newest
     assert first.tenant_id == opts[:tenant]
 
-    assert Keyset.decode_cursor(first_cursor) ==
-             {:ok, %{time: Map.fetch!(first, time_field), id: first.id}}
+    assert is_binary(first_cursor)
+    assert first.__metadata__.keyset == first_cursor
 
     assert {:ok, %{records: [last], next_cursor: last_cursor}} =
              list.(opts ++ [limit: 1, after: first_cursor])

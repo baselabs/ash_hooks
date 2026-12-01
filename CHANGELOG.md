@@ -20,6 +20,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Subscription filter writes refuse atomic expressions whose results cannot be validated.
 - Operational reads return Ash errors for invalid actions and authorization
   options. A nil action selects the primary read.
+- History page cursors now use Ash's keysets, including composite primary
+  keys. History actions must enable keyset pagination and their page size
+  caps apply.
 
 ## [3.18.0] - 2026-12-01
 

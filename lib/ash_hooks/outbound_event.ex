@@ -87,7 +87,8 @@ defmodule AshHooks.OutboundEvent do
   actions return Ash errors.
 
   Returns `{:ok, %{records:, next_cursor:}}`.
-  A full page's cursor comes from its last returned row. Rows filtered by
+  The read action must enable keyset pagination. Ash applies the action's
+  maximum page size. A full page's cursor comes from its last returned row. Rows filtered by
   policies do not affect the cursor. A policy refusal returns the Ash
   forbidden error.
   """
@@ -96,7 +97,10 @@ defmodule AshHooks.OutboundEvent do
   def list(resource, opts \\ []) do
     with {:ok, tenant} <- AshHooks.Phase.read_tenant(resource, opts),
          :ok <- require_timestamps(resource) do
-      Keyset.read_page(resource, opts, :inserted_at, &list_filters(&1, opts), tenant, opts)
+      resource
+      |> Ash.Query.new()
+      |> list_filters(opts)
+      |> Keyset.read_page(opts, :inserted_at, tenant)
     end
   end
 

@@ -34,6 +34,12 @@ Match Ash read errors in place of `{:error, :invalid_action}` and
 `{:error, :invalid_authorize?}`. Omit `:action` or pass `action: nil`
 to select the primary read.
 
+Discard any stored 3.x cursors and restart from the first page. Treat
+`:next_cursor` as opaque. Remove calls to the former `AshHooks.Keyset` cursor
+helpers and use the history list functions to obtain cursors. Add
+`pagination keyset?: true` to any custom read action used for a history list.
+Set its `max_page_size` if you need pages larger than Ash's default of 250.
+
 <a id="upgrade-3-18"></a>
 
 ## 3.17.0 → 3.18.0

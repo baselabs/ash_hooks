@@ -200,7 +200,7 @@ defmodule AshHooks.Ingress do
   `:status` (a list of `AshHooks.InboundDelivery.statuses/0`),
   `:event_type`, `:from` / `:to` (`DateTime` bounds on `inserted_at`),
   `:limit` (default 50, max 500), `:after` (the previous page's cursor),
-  and `:tenant`. The resource needs `timestamps()` and an `:id`.
+  and `:tenant`. The resource needs `timestamps()`.
 
   `:actor`, `:scope`, `:context`, and `:tracer` supply Ash read context.
   `:action` names an Ash read action. Omit it or pass `nil` for the primary read.
@@ -208,7 +208,8 @@ defmodule AshHooks.Ingress do
   actions return Ash errors.
 
   Returns `{:ok, %{records:, next_cursor:}}`.
-  A full page's cursor comes from its last returned row. Rows filtered by
+  The read action must enable keyset pagination. Ash applies the action's
+  maximum page size. A full page's cursor comes from its last returned row. Rows filtered by
   policies do not affect the cursor. A policy refusal returns the Ash
   forbidden error.
   """
@@ -219,31 +220,24 @@ defmodule AshHooks.Ingress do
 
     with {:ok, tenant} <- Phase.read_tenant(resource, opts),
          :ok <- require_list_columns(resource) do
-      Keyset.read_page(resource, opts, :inserted_at, &list_filters(&1, opts), tenant, opts)
+      resource
+      |> Ash.Query.new()
+      |> list_filters(opts)
+      |> Keyset.read_page(opts, :inserted_at, tenant)
     end
   end
 
   defp require_list_columns(resource) do
-    cond do
-      is_nil(Ash.Resource.Info.attribute(resource, :inserted_at)) ->
-        {:error,
-         UnknownError.exception(
-           error:
-             inspect(resource) <>
-               " has no :inserted_at; add `timestamps()` to its attributes " <>
-               "(and the columns to its migration) to use the list queries"
-         )}
-
-      is_nil(Ash.Resource.Info.attribute(resource, :id)) ->
-        {:error,
-         UnknownError.exception(
-           error:
-             inspect(resource) <>
-               " has no :id attribute, which keyset pagination's tiebreak requires"
-         )}
-
-      true ->
-        :ok
+    if Ash.Resource.Info.attribute(resource, :inserted_at) do
+      :ok
+    else
+      {:error,
+       UnknownError.exception(
+         error:
+           inspect(resource) <>
+             " has no :inserted_at; add `timestamps()` to its attributes " <>
+             "(and the columns to its migration) to use the list queries"
+       )}
     end
   end
 

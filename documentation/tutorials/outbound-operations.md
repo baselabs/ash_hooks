@@ -154,9 +154,12 @@ Pass `actor: current_user` to `AshHooks.Ingress.list/2`,
 `AshHooks.OutboundAttempt.list/2`, or `AshHooks.EndpointHealth.stats/2`. On
 multitenant resources, also pass `tenant:`. The primary read action is the
 default. To select another read action, pass `action: :your_read_action`.
-Use actions that can run without required arguments or required Ash pagination.
-Use action filters for additional row selection. The list functions apply their
-own sort and page size.
+Use actions that can run without required arguments. For history lists, enable
+`pagination keyset?: true` on custom actions. Ash's generated read actions
+already support keysets. For statistics, select an action that allows an
+unpaginated read. Use action filters for additional row selection. The lists
+sort newest first, break ties with the complete primary key, and apply the
+action's maximum page size.
 
 The Ash domain determines the authorization default. An explicit boolean
 `:authorize?` overrides it when the domain permits an override. Use `:scope`

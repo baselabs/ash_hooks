@@ -82,6 +82,33 @@ defmodule AshHooks.AttemptHistoryTest do
 
     actions do
       defaults([:read])
+
+      read :offset_history do
+        pagination offset?: true, required?: false
+      end
+    end
+  end
+
+  defmodule CompositeDelivery do
+    @moduledoc false
+    use Ash.Resource,
+      domain: AshHooks.AttemptHistoryTest.Domain,
+      data_layer: AshSqlite.DataLayer,
+      extensions: [AshHooks.OutboundDelivery]
+
+    sqlite do
+      table("attempt_history_deliveries")
+      repo(AshHooks.AttemptHistoryTest.Repo)
+    end
+
+    attributes do
+      attribute :endpoint_id, :uuid, primary_key?: true, allow_nil?: false
+      attribute :event_uuid, :string, primary_key?: true, allow_nil?: false
+      timestamps()
+    end
+
+    actions do
+      defaults([:read])
     end
   end
 
@@ -127,6 +154,7 @@ defmodule AshHooks.AttemptHistoryTest do
       resource(AshHooks.AttemptHistoryTest.Endpoint)
       resource(AshHooks.AttemptHistoryTest.PlainEndpoint)
       resource(AshHooks.AttemptHistoryTest.Delivery)
+      resource(AshHooks.AttemptHistoryTest.CompositeDelivery)
       resource(AshHooks.AttemptHistoryTest.NoTimestampsDelivery)
       resource(AshHooks.AttemptHistoryTest.Attempt)
     end
@@ -609,6 +637,20 @@ defmodule AshHooks.AttemptHistoryTest do
       assert id1 == Enum.at(rows, 0).id
     end
 
+    test "keysets include all parts of a composite primary key" do
+      endpoint = endpoint!()
+      pending_row!(endpoint, "msg_a")
+      pending_row!(endpoint, "msg_b")
+
+      Repo.query!("UPDATE #{@deliveries} SET inserted_at = ?", ["2026-01-01T00:00:00.000000Z"])
+
+      assert {:ok, %{records: [%{event_uuid: "msg_b"}], next_cursor: cursor}} =
+               AshHooks.Delivery.list(CompositeDelivery, limit: 1)
+
+      assert {:ok, %{records: [%{event_uuid: "msg_a"}]}} =
+               AshHooks.Delivery.list(CompositeDelivery, limit: 1, after: cursor)
+    end
+
     test "attempts filter by endpoint, outcome, and event type with pagination" do
       endpoint = receiver_endpoint!()
       row = pending_row!(endpoint, "msg_attempt_q")
@@ -715,10 +757,19 @@ defmodule AshHooks.AttemptHistoryTest do
                AshHooks.OutboundAttempt.list(Attempt, to: DateTime.add(now, 60, :second))
     end
 
-    test "keyset cursor helpers reject non-binaries and non-times" do
+    test "non-binary and 3.x cursors are invalid" do
+      cursor =
+        %{"time" => DateTime.to_iso8601(DateTime.utc_now()), "id" => Ash.UUID.generate()}
+        |> Jason.encode!()
+        |> Base.url_encode64(padding: false)
+
       assert {:error, :invalid_cursor} = AshHooks.Delivery.list(Delivery, after: 42)
-      assert nil == AshHooks.Keyset.encode_cursor(nil, :inserted_at)
-      assert nil == AshHooks.Keyset.encode_cursor(%{inserted_at: "junk", id: 1}, :inserted_at)
+      assert {:error, :invalid_cursor} = AshHooks.Delivery.list(Delivery, after: cursor)
+    end
+
+    test "history actions require keyset pagination" do
+      assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Query.InvalidArgument{}]}} =
+               AshHooks.Delivery.list(Delivery, action: :offset_history)
     end
 
     test "a malformed destination policy shape retries under destination_policy_failed" do
@@ -835,14 +886,12 @@ defmodule AshHooks.AttemptHistoryTest do
       time = DateTime.to_iso8601(DateTime.utc_now())
 
       for payload <- [
-            %{"time" => nil, "id" => Ash.UUID.generate()},
-            %{"time" => 5, "id" => Ash.UUID.generate()},
-            %{"time" => %{"at" => time}, "id" => Ash.UUID.generate()},
-            %{"time" => time, "id" => nil},
-            %{"time" => time, "id" => %{"a" => 1}},
-            %{"time" => time, "id" => "not-a-uuid"}
+            [5, Ash.UUID.generate()],
+            [%{"at" => time}, Ash.UUID.generate()],
+            [time, %{"a" => 1}],
+            [time, "not-a-uuid"]
           ] do
-        cursor = payload |> Jason.encode!() |> Base.url_encode64(padding: false)
+        cursor = payload |> Jason.encode!() |> Base.encode64()
 
         assert {:error, :invalid_cursor} = AshHooks.Delivery.list(Delivery, after: cursor)
         assert {:error, :invalid_cursor} = AshHooks.OutboundAttempt.list(Attempt, after: cursor)
