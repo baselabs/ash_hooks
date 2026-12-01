@@ -11,9 +11,9 @@
 #   run-livebook.sh <notebook.livemd> --archive <package.tar>
 #       Resolves the notebook's unmodified Mix.install against a throwaway
 #       local Hex registry that serves the candidate archive and the exact
-#       cached Hex tarballs from the committed development lock, signed with
-#       a throwaway key. The script fills that cache itself from the lock
-#       through a throwaway deps path.
+#       Hex tarballs selected by the committed development lock, signed with
+#       a throwaway key. An isolated Mix probe fetches the tarballs and the
+#       script checks their hashes against the committed lock.
 #       Hex verifies each tarball's checksum against that registry, as it does
 #       for a published release. Everything is removed on exit.
 set -euo pipefail
@@ -50,15 +50,7 @@ if [ "$#" -gt 1 ]; then
   [ "$#" -eq 3 ] && [ "$2" = "--archive" ] || { echo "invalid notebook arguments" >&2; exit 1; }
   archive="$(cd "$(dirname "$3")" && pwd)/$(basename "$3")"
   registry="$work/registry"
-  mkdir -p "$work/candidate" "$work/probe" "$registry/tarballs" "$work/locked-deps" "$work/locked-build"
-
-  # Fill the Hex package cache from the committed lock into throwaway deps and
-  # build paths, so the offline steps below never depend on whether this
-  # checkout's deps directory was restored from a cache. The build root moves
-  # too: deps.get clears each fetched dependency's SCM marker under every
-  # environment of its build root, which would invalidate this checkout's
-  # _build. Both paths are removed on exit.
-  (cd "$root" && MIX_DEPS_PATH="$work/locked-deps" MIX_BUILD_ROOT="$work/locked-build" mix deps.get --check-locked >/dev/null)
+  mkdir -p "$work/candidate" "$work/probe" "$registry/tarballs"
 
   # The candidate's name and version, and its unpacked contents for the probe.
   read -r name version < <(python3 - "$archive" "$work/candidate" <<'PY'
@@ -81,9 +73,9 @@ print(name, version)
 PY
 )
 
-  # Load the notebook's own dependency list from cache, with the candidate supplied
-  # from its unpacked contents, from the committed development lock. A
-  # requirement that lock cannot satisfy fails here instead of resolving fresh.
+  # Fetch the notebook's dependency graph from the committed lock, using the
+  # unpacked candidate as a path dependency, into a Hex home of its own. A
+  # requirement the lock cannot satisfy fails here.
   cat > "$work/probe.exs" <<'EXS'
 [install, name, version, candidate] = System.argv()
 name = String.to_atom(name)
@@ -106,17 +98,31 @@ end
 """)
 EXS
   cp "$root/mix.lock" "$work/probe/mix.lock"
-  (cd "$work/probe" && elixir "$work/probe.exs" "$work/install.exs" "$name" "$version" "$work/candidate" && HEX_OFFLINE=1 mix deps.get --check-locked >/dev/null)
+  (
+    cd "$work/probe"
+    elixir "$work/probe.exs" "$work/install.exs" "$name" "$version" "$work/candidate"
+    HEX_HOME="$work/probe-hex" MIX_DEPS_PATH="$PWD/deps" MIX_BUILD_PATH="$PWD/_build/${MIX_ENV:-dev}" \
+      mix deps.get --check-locked >/dev/null
+  )
 
   # Every hex.pm tarball the probe fetched, then the candidate itself. The lock
   # also lists development packages the notebook never uses; they are left out.
   elixir -e '
     [lock, deps] = System.argv()
     lock = lock |> File.read!() |> Code.string_to_quoted!(emit_warnings: false) |> Code.eval_quoted() |> elem(0)
-    for {app, {:hex, pkg, ver, _, _, _, "hexpm", _}} <- lock, File.dir?(Path.join(deps, to_string(app))), do: IO.puts("#{pkg} #{ver}")
+    for {app, {:hex, pkg, ver, _, _, _, "hexpm", checksum}} <- lock,
+        File.dir?(Path.join(deps, to_string(app))) do
+      IO.puts("#{pkg}-#{ver}.tar #{checksum}")
+    end
   ' "$work/probe/mix.lock" "$work/probe/deps" > "$work/graph.txt"
   [ -s "$work/graph.txt" ] || { echo "empty dependency graph" >&2; exit 1; }
-  (cd "$registry/tarballs" && while read -r pkg ver; do HEX_OFFLINE=1 mix hex.package fetch "$pkg" "$ver" >/dev/null; done < "$work/graph.txt")
+  # The probe's Hex client verified each tarball against the registry; the
+  # served bytes must also equal the lock's outer checksum.
+  while read -r tarball checksum; do
+    target="$registry/tarballs/$tarball"
+    cp "$work/probe-hex/packages/hexpm/$tarball" "$target"
+    printf '%s  %s\n' "$checksum" "$target" | shasum -a 256 --check >/dev/null
+  done < "$work/graph.txt"
   cp "$archive" "$registry/tarballs/"
 
   # A registry named hexpm, so the cell's unqualified requirements resolve

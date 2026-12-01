@@ -197,14 +197,7 @@ jobs:
         with:
           lane: ${{ matrix.lane }}
           mode: start
-      - name: Fetch locked dependencies and warm the Hex cache for offline tests
-        run: |
-          scratch="$(mktemp -d)"
-          trap 'rm -rf -- "$scratch"' EXIT
-          # The build root moves with the deps path: deps.get clears each fetched
-          # dependency's SCM marker under every environment of its build root.
-          MIX_DEPS_PATH="$scratch/deps" MIX_BUILD_ROOT="$scratch/build" mix deps.get --check-locked
-          HEX_OFFLINE=1 mix deps.get --check-locked
+      - run: mix deps.get --check-locked
       - run: mix compile --warnings-as-errors
       - name: Wait for the real receiver
         run: curl --fail --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:52871/api/version

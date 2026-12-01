@@ -125,11 +125,11 @@ CI runs Livebook changes through `scripts/run-livebook.sh` against the candidate
 
 The required documentation run is enabled with `ASH_HOOKS_DOCS_REQUIRED=1`.
 It needs PostgreSQL and the WebHook Tester receiver. The HTTPS examples start
-their own loopback receivers using the test CA. Fetch locked dependencies with
-`mix deps.get --check-locked` to fill the Hex cache before running the Livebook
-qualification. That test builds its SQLite NIF locally and serves the candidate
-archive and locked packages from a loopback registry. Static dispositions and consumer
-formatting remain part of the ordinary tests. Each block uses its dependencies'
+their own loopback receivers using the test CA. The Livebook qualification
+fetches the notebook's locked dependencies into its own Hex home, builds its
+SQLite NIF locally, and serves the candidate archive and the checksum-verified
+tarballs from a loopback registry. Static dispositions and consumer formatting
+remain part of the ordinary tests. Each block uses its dependencies'
 formatter exports. A lane without a block's dependency reports why its format
 check is skipped; full lanes must check every block.
 
