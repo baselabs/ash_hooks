@@ -319,6 +319,7 @@ defmodule AshHooks.Provider.SchemeTest do
           {Keyword.delete(base, :algorithm), ~r/required :algorithm option/},
           {Keyword.put(base, :algorithm, :unknown), ~r/algorithm/},
           {Keyword.delete(base, :signature), ~r/required :signature option/},
+          {Keyword.put(base, :signature, :unknown), ~r/expected a header/},
           {base ++ [unknown: true], ~r/unknown/},
           {base ++ [encoding: :raw], ~r/encoding/},
           {base ++ [key_encoding: :bad], ~r/key_encoding/},

@@ -22,6 +22,16 @@ defmodule AshHooks.ProviderTest do
   @rfc4231_tc2_sha256 "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
   @rfc4231_tc2_sha512 "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737"
 
+  test "provider macro options must be a keyword list" do
+    assert_raise Spark.Options.ValidationError, ~r/provider options as a keyword list/, fn ->
+      Code.compile_string("""
+      defmodule AshHooks.ProviderTest.InvalidOptions do
+        use AshHooks.Provider, :invalid
+      end
+      """)
+    end
+  end
+
   describe "default_verify_signature/4 — RFC 4231 accept vectors" do
     test "hmac_sha256 test case 1" do
       assert :ok =

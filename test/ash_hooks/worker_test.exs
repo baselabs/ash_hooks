@@ -1412,6 +1412,32 @@ if Code.ensure_loaded?(Oban) do
         end
       end
 
+      test "delivery resources must be modules" do
+        source =
+          String.replace(
+            @worker_base,
+            "deliveries: AshHooks.WorkerTest.Delivery",
+            "deliveries: 42"
+          )
+
+        assert_raise Spark.Options.ValidationError, ~r/expected a module/, fn ->
+          Code.compile_string(source)
+        end
+      end
+
+      test "an explicit nil binding compiles as an unbound worker" do
+        source =
+          String.replace(@worker_base, "secret_resolver:", "binding: nil, secret_resolver:")
+
+        assert [{RuntimeWorker, _beam}] = Code.compile_string(source)
+
+        assert {:cancel, :unknown_binding} =
+                 RuntimeWorker.perform(%Oban.Job{args: %{"ash_hooks_binding" => "unknown"}})
+      after
+        _ = :code.purge(RuntimeWorker)
+        _ = :code.delete(RuntimeWorker)
+      end
+
       test "defaults (no :oban, no :snippet_redactor, no :http) compile clean" do
         assert [{module, _beam}] = Code.compile_string(@worker_base)
         assert module == RuntimeWorker

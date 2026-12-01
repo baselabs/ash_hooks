@@ -671,6 +671,16 @@ defmodule AshHooks.SubscriptionFilterTest do
     assert is_nil(Ash.get!(PostgresSubscription, sub.id, authorize?: false).event_filters)
   end
 
+  test "filter type constraints refuse pre-cast atomic expressions" do
+    type = AshHooks.Type.EventFilters
+    filters = %{"region" => "west"}
+
+    assert {:ok, ^filters} = Ash.Type.apply_atomic_constraints(type, filters, keys: [:region])
+
+    assert {:error, "event_filters requires a literal value"} =
+             Ash.Type.apply_atomic_constraints(type, expr(event_filters), keys: [:region])
+  end
+
   @tag :postgres
   test "a streamed bulk update refuses a pre-cast filter expression" do
     sub = Ash.create!(PostgresSubscription, %{endpoint_id: endpoint!().id}, authorize?: false)

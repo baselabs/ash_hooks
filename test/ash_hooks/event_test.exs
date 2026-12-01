@@ -14,6 +14,7 @@ defmodule AshHooks.EventTest do
   use ExUnit.Case, async: true
 
   alias AshHooks.Event
+  alias AshHooks.Type.EventType
 
   @payload Jason.encode!(%{"order" => 1, "total" => 42})
 
@@ -82,9 +83,25 @@ defmodule AshHooks.EventTest do
       end
     end
 
+    test "rejects invalid UTF-8 in event types" do
+      assert {:error, "event type must be valid UTF-8"} =
+               Event.new(type: <<255>>, payload: @payload)
+    end
+
     test "rejects a missing type" do
       assert {:error, _reason} = Event.new(payload: @payload)
     end
+  end
+
+  test "the event type accepts atomic literals and refuses pre-cast expressions" do
+    require Ash.Expr
+
+    assert {:ok, nil} = Ash.Type.cast_input(EventType, nil)
+    assert {:atomic, "order_paid"} = EventType.cast_atomic(:order_paid, [])
+    assert {:ok, "order_paid"} = Ash.Type.apply_atomic_constraints(EventType, "order_paid", [])
+
+    assert {:error, "event type requires a literal value"} =
+             Ash.Type.apply_atomic_constraints(EventType, Ash.Expr.expr(event_type), [])
   end
 
   describe "new/1 payload" do

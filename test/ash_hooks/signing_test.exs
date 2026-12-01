@@ -431,6 +431,10 @@ defmodule AshHooks.SigningTest do
       assert_raise Spark.Options.ValidationError, ~r/legacy_secret/, fn ->
         Signing.headers_for_mode(:legacy, @go_msg_id, @go_ts, @go_payload, [])
       end
+
+      assert_raise Spark.Options.ValidationError, ~r/expected nonempty key bytes/, fn ->
+        Signing.headers_for_mode(:legacy, @go_msg_id, @go_ts, @go_payload, legacy_secret: "")
+      end
     end
 
     test ":dual emits BOTH envelopes; requires the legacy secret" do
