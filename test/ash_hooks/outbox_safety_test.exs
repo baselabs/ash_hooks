@@ -82,6 +82,7 @@ end
 
 defmodule AshHooks.OutboxSafetyTest do
   use ExUnit.Case, async: false
+  alias AshHooks.Changes.Publish
   alias AshHooks.OutboxAcceptance, as: Cases
   alias AshHooks.OutboxFixtures.Postgres.Emitter, as: PostgresEmitter
   alias AshHooks.OutboxSafety.{Caller, OtherRepo}
@@ -155,6 +156,28 @@ defmodule AshHooks.OutboxSafetyTest do
     end
 
     assert Cases.rows(f, :outbox) == []
+  end
+
+  test "publish options are checked by the action and the DSL verifier", f do
+    state = f.emitter.spark_dsl_config()
+    action = Enum.find(Transformer.get_entities(state, [:actions]), &(&1.name == :create))
+    [%{change: {Publish, opts}} = change] = action.changes
+    invalid_opts = Keyword.put(opts, :build, :invalid)
+    assert {:error, message} = Ash.Resource.Change.init(Publish, invalid_opts)
+    assert message =~ "build"
+
+    invalid_action = %{action | changes: [%{change | change: {Publish, invalid_opts}}]}
+
+    invalid =
+      Transformer.replace_entity(state, [:actions], invalid_action, &(&1.name == action.name))
+
+    error = assert_raise Spark.Error.DslError, fn -> OutboundReferences.verify(invalid) end
+    assert error.path == [:actions, :create]
+    assert error.message == message
+  end
+
+  test "publishing cannot run as a temporal change" do
+    refute Ash.Temporal.temporal_safe?(Publish, [])
   end
 
   test "A15 static verification refuses absent repositories and defers dynamic repo callbacks",

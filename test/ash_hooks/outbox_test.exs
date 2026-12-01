@@ -602,7 +602,6 @@ for {module, namespace} <- [
     ] do
   defmodule module do
     use ExUnit.Case, async: false
-    require Ash.Query
     alias AshHooks.OutboundOutbox.Notifier, as: OutboxNotifier
     alias AshHooks.OutboxAcceptance, as: Cases
     alias AshHooks.Test.HttpReceiver
@@ -1880,8 +1879,12 @@ for {module, namespace} <- [
       assert {:error, %Ash.Error.Invalid{errors: errors}} =
                Ash.update(record, %{value: "updated"}, authorize?: false, tenant: "tenant-a")
 
-      assert Enum.any?(errors, fn error ->
-               match?(%AshHooks.Errors.Invalid.Publication{reason: :publication_conflict}, error)
+      assert Enum.any?(errors, fn
+               %AshHooks.Errors.Invalid.Publication{reason: :publication_conflict} = error ->
+                 Exception.message(error) =~ "webhook publication refused: publication_conflict"
+
+               _ ->
+                 false
              end)
 
       assert Enum.find(Cases.rows(f, :emitter), &(&1.id == record.id)).value ==
@@ -1899,6 +1902,15 @@ for {module, namespace} <- [
       assert result.status == :success
       assert length(result.records) == 2
       assert length(Cases.rows(f, :outbox)) == 3
+    end
+
+    test "a builder refusal rolls back the publishing action", f do
+      assert {:error, error} =
+               Ash.create(f.emitter, %{value: nil}, authorize?: false, tenant: "tenant-a")
+
+      assert Exception.message(error) =~ "event payload must be a non-empty binary"
+      assert Cases.rows(f, :emitter) == []
+      assert Cases.rows(f, :outbox) == []
     end
   end
 end
