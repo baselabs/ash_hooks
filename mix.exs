@@ -127,7 +127,7 @@ defmodule AshHooks.MixProject do
       # are named individually (not `documentation`) so untracked files at
       # its root (.DS_Store) can never ride a glob into the tarball.
       files:
-        ~w(lib .formatter.exs mix.exs README* LICENSE LICENSES/MIT.txt CHANGELOG* usage-rules* SECURITY* CONTRIBUTING* UPGRADING* documentation/tutorials documentation/livebooks documentation/dsls),
+        ~w(lib .formatter.exs mix.exs README* LICENSE LICENSES/MIT.txt LICENSES/CC-BY-4.0.txt CHANGELOG* usage-rules* SECURITY* CONTRIBUTING* CODE_OF_CONDUCT.md UPGRADING* documentation/tutorials documentation/how-to documentation/topics documentation/livebooks documentation/dsls),
       licenses: ["MIT"],
       links: %{"GitHub" => @source_url}
     ]
@@ -142,82 +142,120 @@ defmodule AshHooks.MixProject do
       # No EPUB: ExDoc stamps the build time into it. HexDocs offers HTML and
       # Markdown.
       formatters: ["html", "markdown"],
+      extra_section: "Guides",
       extras:
         [
-          "README.md",
-          "CHANGELOG.md",
-          "usage-rules.md",
-          "UPGRADING.md",
-          "SECURITY.md",
-          "CONTRIBUTING.md"
+          {"README.md", title: "Home"},
+          "documentation/tutorials/get-started.md",
+          {"documentation/livebooks/get-started.livemd", filename: "guided-tour"},
+          "documentation/tutorials/row-security.md",
+          "documentation/tutorials/pinned-egress.md",
+          "documentation/tutorials/tenancy-adoption-checklist.md",
+          {"documentation/how-to/index.md", filename: "integration-guides"},
+          "documentation/how-to/receive-http.md",
+          "documentation/how-to/verify-any-sender.md",
+          "documentation/how-to/verify-remote-keys.md",
+          "documentation/how-to/protect-against-replay.md",
+          "documentation/how-to/handle-inbound-events.md",
+          "documentation/how-to/configure-inbound-sources.md",
+          "documentation/how-to/publish-transactionally.md",
+          "documentation/how-to/outbound-contracts.md",
+          "documentation/how-to/pause-subscriptions.md",
+          "documentation/how-to/sign-with-a-host.md",
+          "documentation/how-to/configure-outbound-transport.md",
+          "documentation/how-to/observe-deliveries.md",
+          "documentation/how-to/outbound-recovery.md",
+          "documentation/how-to/key-custody.md",
+          "documentation/how-to/bind-databases.md",
+          "documentation/topics/delivery-lifecycle.md"
         ] ++
-          Enum.map(Path.wildcard("documentation/tutorials/*.md"), fn
-            "documentation/tutorials/get-started.md" = path -> {path, filename: "get-started"}
-            path -> path
-          end) ++
           Path.wildcard("documentation/dsls/*.md") ++
-          Enum.map(Path.wildcard("documentation/livebooks/*.livemd"), fn
-            "documentation/livebooks/get-started.livemd" = path -> {path, filename: "guided-tour"}
-            path -> path
-          end),
+          [
+            "usage-rules.md",
+            "UPGRADING.md",
+            "CHANGELOG.md",
+            "SECURITY.md",
+            "CONTRIBUTING.md",
+            "CODE_OF_CONDUCT.md"
+          ],
       groups_for_extras: [
-        Guides: ~r"documentation/tutorials/?",
-        Livebooks: ~r"documentation/livebooks/?",
-        DSLs: ~r"documentation/dsls/?"
+        Tutorials: ~r"^documentation/(tutorials|livebooks)/",
+        "How-to guides": ~r"^documentation/how-to/",
+        Topics: ~r"^documentation/topics/",
+        Reference: ~r"^documentation/dsls/|^usage-rules[.]md$",
+        "About AshHooks": [
+          "UPGRADING.md",
+          "CHANGELOG.md",
+          "SECURITY.md",
+          "CONTRIBUTING.md",
+          "CODE_OF_CONDUCT.md"
+        ]
       ],
       groups_for_modules: [
-        Egress: [
-          AshHooks.Egress,
-          AshHooks.Egress.Destination,
-          AshHooks.Egress.Response,
-          AshHooks.Egress.Error,
-          AshHooks.Egress.ReqAdapter
-        ],
-        Core: [
+        "Webhook declarations": [
           AshHooks,
           AshHooks.Info,
-          AshHooks.Errors,
-          AshHooks.DestinationPolicy,
-          AshHooks.Keyset,
+          AshHooks.Inbound,
+          AshHooks.Outbound,
+          AshHooks.Tenancy,
           AshHooks.PrimaryKey,
-          AshHooks.Ssrf,
-          AshHooks.Telemetry,
-          AshHooks.Tenancy
+          AshHooks.Binding
         ],
         Inbound: [
-          AshHooks.BodyReader,
-          AshHooks.Plug,
           AshHooks.Ingress,
-          AshHooks.Inbound,
+          AshHooks.Ingress.BatchResult,
+          AshHooks.Plug,
+          AshHooks.BodyReader,
           AshHooks.InboundDelivery,
           AshHooks.InboundDelivery.LegacyAdoption,
+          AshHooks.InboundDelivery.Payload,
           AshHooks.InboundSource,
+          AshHooks.Inbound.BindingEvidence,
+          AshHooks.Inbound.EnrollmentRef,
           AshHooks.Inbound.ResolvedSource,
+          AshHooks.Inbound.RouteBinding,
+          AshHooks.Inbound.VerifiedMember,
+          AshHooks.Inbound.VerifiedSubject,
+          AshHooks.ConfirmationPolicy,
+          AshHooks.ConfirmationPolicy.Reconciliation
+        ],
+        Verification: [
+          AshHooks.Provider,
+          AshHooks.Provider.Conformance,
           AshHooks.Provider.DeliveryContext,
-          AshHooks.InboundDelivery.Payload
+          AshHooks.Provider.Event,
+          AshHooks.Provider.Hmac,
+          AshHooks.Provider.Scheme,
+          AshHooks.Provider.Signature,
+          AshHooks.Provider.SignedTimestamp,
+          AshHooks.RemoteKeyProfile,
+          AshHooks.RemoteKeyProfile.Enrollment,
+          AshHooks.RemoteKeyProfile.Verified,
+          AshHooks.VerificationKeys.Cache
         ],
         Outbound: [
           AshHooks.Event,
-          AshHooks.Subscription,
+          AshHooks.Type.EventType,
           AshHooks.Endpoint,
           AshHooks.Endpoint.SecretRef,
           AshHooks.Endpoint.Url,
+          AshHooks.Subscription,
           AshHooks.OutboundDelivery,
           AshHooks.OutboundAttempt,
           AshHooks.OutboundEvent,
+          AshHooks.OutboundBinding,
           AshHooks.OutboundOutbox,
           AshHooks.Changes.Publish,
-          AshHooks.EndpointHealth,
-          AshHooks.Catalog,
-          AshHooks.OutboundBinding,
-          AshHooks.Outbound,
           AshHooks.Dispatcher,
           AshHooks.Delivery,
-          AshHooks.Binding,
-          AshHooks.Worker
+          AshHooks.Worker,
+          AshHooks.Catalog,
+          AshHooks.EndpointHealth,
+          AshHooks.Telemetry
         ],
-        Signing: [
+        "Signing and key custody": [
           AshHooks.Signing,
+          AshHooks.Signer,
           AshHooks.Legacy,
           AshHooks.Custody,
           AshHooks.Custody.Key,
@@ -225,23 +263,26 @@ defmodule AshHooks.MixProject do
           AshHooks.Custody.Conformance,
           AshHooks.KeyRegistry
         ],
-        "Inbound verification": [
-          AshHooks.Provider,
-          AshHooks.Provider.Conformance,
-          AshHooks.Provider.Scheme,
-          AshHooks.Provider.Signature,
-          AshHooks.Provider.Event,
-          AshHooks.Provider.Hmac,
+        Testing: [
           AshHooks.Provider.Mock,
           AshHooks.Provider.Mock.Event
         ],
-        "HTTP adapters": [
+        Egress: [
+          AshHooks.Egress,
+          AshHooks.Egress.Destination,
+          AshHooks.Egress.Error,
+          AshHooks.Egress.Response,
+          AshHooks.Egress.ReqAdapter,
+          AshHooks.DestinationPolicy,
+          AshHooks.Ssrf,
           AshHooks.Transport,
           AshHooks.Http,
           AshHooks.Http.Bounded,
+          AshHooks.Http.CertSan,
           AshHooks.Http.Httpc,
-          AshHooks.Http.CertSan
-        ]
+          AshHooks.Http.Request
+        ],
+        Errors: [AshHooks.Errors, ~r"^AshHooks[.]Errors[.]"]
       ]
     ]
   end
