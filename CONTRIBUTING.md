@@ -1,5 +1,5 @@
 <!--
-SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
 
 SPDX-License-Identifier: MIT
 -->
@@ -69,7 +69,8 @@ outside that denominator. Do not add an exclusion to hide reachable runtime beha
 Add a meaningful test for reachable behavior or remove an unreachable branch.
 
 Run `mix check` from the repository root before pushing. It uses the pinned toolchain
-and needs `pipx` for the REUSE license check.
+and needs `pipx` for the REUSE license check, which runs
+reuse 6.3.0 exactly as `.check.exs` pins it.
 
 Push your work branch outside `main` and `kci/**` for quick checks on GitHub-hosted runners.
 Read the result once after it finishes, without polling, and fix failures in a new commit.

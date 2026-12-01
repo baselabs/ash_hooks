@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 ash_hooks contributors <https://github.com/baselabs/ash_hooks/graphs/contributors>
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
 #
 # SPDX-License-Identifier: MIT
 
@@ -12,7 +12,15 @@
     {:check_formatter, command: "mix spark.check"},
     {:doctor, false},
     {:reuse,
-     command: ["pipx", "run", "--spec", "reuse[charset-normalizer]", "reuse", "lint", "-q"]},
+     command: [
+       "pipx",
+       "run",
+       "--spec",
+       "reuse[charset-normalizer]==6.3.0",
+       "reuse",
+       "lint",
+       "-q"
+     ]},
     {:ex_doc, command: "mix docs --warnings-as-errors"},
     {:document_dashes,
      command: ["python3", "scripts/check-document-dashes.py", "--docs", "doc"],
