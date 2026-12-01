@@ -60,6 +60,7 @@ defmodule AshHooks.OutboundAttempt do
 
   alias AshHooks.Keyset
 
+  require Ash.Expr
   require Ash.Query
 
   @outcomes [:succeeded, :failed_retryable, :dead_letter]
@@ -146,7 +147,6 @@ defmodule AshHooks.OutboundAttempt do
   defp optional_eq(query, _field, nil), do: query
 
   defp optional_eq(query, field, value) do
-    require Ash.Expr
     ref = Ash.Expr.ref(field)
     expression = Ash.Expr.expr(^ref == ^value)
     Ash.Query.filter(query, ^expression)
@@ -155,7 +155,6 @@ defmodule AshHooks.OutboundAttempt do
   defp optional_in(query, _field, nil), do: query
 
   defp optional_in(query, field, values) when is_list(values) do
-    require Ash.Expr
     ref = Ash.Expr.ref(field)
     expression = Ash.Expr.expr(^ref in ^values)
     Ash.Query.filter(query, ^expression)
@@ -165,8 +164,7 @@ defmodule AshHooks.OutboundAttempt do
   def filter_time_range(query, nil, nil), do: query
 
   def filter_time_range(query, from, to) do
-    require Ash.Expr
-    time = Ash.Expr.ref(:attempted_at)
+    {time, from, to} = attempt_time_bounds(Ash.DataLayer.data_layer(query.resource), from, to)
 
     lower = if from, do: Ash.Expr.expr(^time >= ^from)
     upper = if to, do: Ash.Expr.expr(^time <= ^to)
@@ -180,6 +178,32 @@ defmodule AshHooks.OutboundAttempt do
 
     if expression, do: Ash.Query.filter(query, ^expression), else: query
   end
+
+  defp attempt_time_bounds(AshSqlite.DataLayer, from, to) do
+    # SQLite stores both ISO 8601 and space-separated UTC timestamps as text.
+    # Parse whole seconds and fractional microseconds separately to preserve precision.
+    time =
+      Ash.Expr.expr(
+        fragment(
+          """
+          unixepoch(substr(?, 1, 19)) * 1000000 +
+          CASE WHEN substr(?, 20, 1) IN ('.', ',') THEN
+            CAST(round(CAST('.' || substr(?, 21, 6) AS REAL) * 1000000) AS INTEGER)
+          ELSE 0 END
+          """,
+          attempted_at,
+          attempted_at,
+          attempted_at
+        )
+      )
+
+    {time, unix_microseconds(from), unix_microseconds(to)}
+  end
+
+  defp attempt_time_bounds(_data_layer, from, to), do: {Ash.Expr.ref(:attempted_at), from, to}
+
+  defp unix_microseconds(nil), do: nil
+  defp unix_microseconds(time), do: DateTime.to_unix(time, :microsecond)
 
   @scope %Spark.Dsl.Section{
     name: :outbound_attempt,

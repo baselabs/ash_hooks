@@ -193,13 +193,13 @@ defmodule AshHooks.EndpointHealthTest do
     Ash.get!(module, id, authorize?: false)
   end
 
-  defp seed_attempt!(endpoint_id, n, outcome, latency_ms) do
+  defp seed_attempt!(endpoint_id, n, outcome, latency_ms, attempted_at \\ nil) do
     Repo.query!(
       """
       INSERT INTO #{@attempts}
         (id, delivery_pk, endpoint_id, event_uuid, event_type, attempt, outcome,
          response_status, latency_ms, attempted_at)
-      VALUES (?, ?, ?, ?, 'order_paid', ?, ?, ?, ?, datetime('now'))
+      VALUES (?, ?, ?, ?, 'order_paid', ?, ?, ?, ?, COALESCE(?, datetime('now')))
       """,
       [
         Ash.UUID.generate(),
@@ -209,7 +209,8 @@ defmodule AshHooks.EndpointHealthTest do
         1,
         Atom.to_string(outcome),
         if(outcome == :succeeded, do: 200, else: nil),
-        latency_ms
+        latency_ms,
+        attempted_at
       ]
     )
   end
@@ -242,6 +243,20 @@ defmodule AshHooks.EndpointHealthTest do
     assert stats.latency_p50_ms == 20
     assert stats.latency_p90_ms == 300
     assert stats.latency_p99_ms == 300
+  end
+
+  test "window bounds include both SQLite timestamp formats to the microsecond" do
+    endpoint = endpoint!()
+    from = ~U[2026-01-02 03:04:05.000001Z]
+    to = ~U[2026-01-02 03:04:05.000002Z]
+
+    seed_attempt!(endpoint.id, 1, :succeeded, 1, "2026-01-02 03:04:05")
+    seed_attempt!(endpoint.id, 2, :succeeded, 2, "2026-01-02 03:04:05.000001")
+    seed_attempt!(endpoint.id, 3, :dead_letter, 3, "2026-01-02T03:04:05.000002Z")
+    seed_attempt!(endpoint.id, 4, :dead_letter, 4, "2026-01-02T03:04:05.000003Z")
+
+    assert {:ok, %{attempts: 2, succeeded: 1, failed: 1}} =
+             AshHooks.EndpointHealth.stats(Attempt, endpoint_id: endpoint.id, from: from, to: to)
   end
 
   test "an empty window reports zeros, not errors" do
