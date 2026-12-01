@@ -1121,6 +1121,7 @@ defmodule AshHooks.Test.RowSecurityCases do
              Ingress.counts(ctx.inbound, now: opts[:now], scope: scope, tracer: [], action: nil)
 
     aggregate_span = Ash.Domain.Info.span_name(ctx.domain, ctx.inbound, :aggregate)
+
     assert_received {:span,
                      %{pid: ^parent, context: ^context, type: :action, name: ^aggregate_span}}
 
