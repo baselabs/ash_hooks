@@ -57,6 +57,9 @@ same contract. Use the canonical type when retrying a formerly padded value.
 Endpoint health statistics and sweeps apply their inclusive time bounds in
 the read query.
 
+Typed subscription event arrays use Ash's array intersection for matching the
+event name or wildcard. Custom storage retains row-level matching.
+
 <a id="upgrade-3-18"></a>
 
 ## 3.17.0 → 3.18.0

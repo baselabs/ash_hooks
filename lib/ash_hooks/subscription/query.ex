@@ -50,12 +50,8 @@ defmodule AshHooks.Subscription.Query do
       values == [] ->
         false
 
-      layer == AshPostgres.DataLayer ->
-        names = Enum.map(values, &to_string/1)
-        expr(fragment("?::text[] && ?::text[]", event_types, ^names))
-
       true ->
-        Enum.reduce(values, false, fn value, acc -> expr(^acc or ^value in event_types) end)
+        expr(intersects(event_types, ^values))
     end
   end
 
