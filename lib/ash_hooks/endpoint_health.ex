@@ -22,7 +22,7 @@ defmodule AshHooks.EndpointHealth do
   require Ash.Expr
   require Ash.Query
 
-  alias AshHooks.{Endpoint, Phase, Tenancy}
+  alias AshHooks.{Endpoint, OutboundAttempt, Phase, Tenancy}
   alias Spark.Dsl.Extension
 
   @typedoc "One endpoint's trailing-window health."
@@ -315,12 +315,6 @@ defmodule AshHooks.EndpointHealth do
   defp share(0, _total), do: 0.0
   defp share(failed, total), do: failed / total
 
-  # The window's attempt rows for one endpoint: the endpoint filter runs
-  # in SQL; the TIME bounds apply in memory over the cast DateTime values.
-  # A per-endpoint attempt history is a bounded read (this is one
-  # endpoint's rows, not the ledger's), and in-memory bounds compare
-  # identically on every supported data layer; no storage-format text
-  # comparisons anywhere.
   defp window_attempts(attempts_mod, endpoint_id, opts, tenant, read_opts) do
     {from, to} = bounds(opts)
 
@@ -329,22 +323,8 @@ defmodule AshHooks.EndpointHealth do
 
     attempts_mod
     |> Ash.Query.do_filter(expression)
+    |> OutboundAttempt.filter_time_range(from, to)
     |> Phase.read(tenant, read_opts)
-    |> case do
-      {:ok, rows} ->
-        {:ok,
-         Enum.filter(rows, fn row ->
-           in_window?(row.attempted_at, from, to)
-         end)}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  defp in_window?(attempted_at, from, to) do
-    DateTime.compare(attempted_at, from) != :lt and
-      (is_nil(to) or DateTime.compare(attempted_at, to) != :gt)
   end
 
   defp validate_bounds(opts) do

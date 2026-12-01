@@ -54,6 +54,9 @@ Send nonempty UTF-8 event types of at most 255 bytes without leading or
 trailing whitespace. Construction, dispatch, and outbound ledgers now apply the
 same contract. Use the canonical type when retrying a formerly padded value.
 
+Endpoint health statistics and sweeps apply their inclusive time bounds in
+the read query.
+
 <a id="upgrade-3-18"></a>
 
 ## 3.17.0 → 3.18.0

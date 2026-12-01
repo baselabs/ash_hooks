@@ -27,6 +27,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   invalid error for known outbox refusals.
 - Outbound event types share one Ash type in construction, dispatch, and
   storage. It refuses surrounding whitespace and uses a 255-byte limit.
+### Changed
+
+- Endpoint health applies inclusive time bounds in the Ash attempt query.
 
 ## [3.18.0] - 2026-12-01
 

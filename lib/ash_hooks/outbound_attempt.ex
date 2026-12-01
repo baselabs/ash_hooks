@@ -139,7 +139,7 @@ defmodule AshHooks.OutboundAttempt do
     |> optional_eq(:delivery_pk, opts[:delivery_pk])
     |> optional_eq(:test, opts[:test])
     |> optional_in(:outcome, opts[:outcome])
-    |> time_range(opts[:from], opts[:to])
+    |> filter_time_range(opts[:from], opts[:to])
   end
 
   defp optional_eq(query, _field, nil), do: query
@@ -160,9 +160,10 @@ defmodule AshHooks.OutboundAttempt do
     Ash.Query.filter(query, ^expression)
   end
 
-  defp time_range(query, nil, nil), do: query
+  @doc false
+  def filter_time_range(query, nil, nil), do: query
 
-  defp time_range(query, from, to) do
+  def filter_time_range(query, from, to) do
     require Ash.Expr
     time = Ash.Expr.ref(:attempted_at)
 
