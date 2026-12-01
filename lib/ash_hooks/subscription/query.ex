@@ -50,6 +50,10 @@ defmodule AshHooks.Subscription.Query do
       values == [] ->
         false
 
+      # AshSqlite 0.3.1 inherits AshSql's PostgreSQL overlap operator default.
+      layer == AshSqlite.DataLayer ->
+        Enum.reduce(values, false, fn value, acc -> expr(^acc or ^value in event_types) end)
+
       true ->
         expr(intersects(event_types, ^values))
     end

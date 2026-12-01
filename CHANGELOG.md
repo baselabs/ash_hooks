@@ -37,8 +37,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - Endpoint health applies inclusive time bounds in the Ash attempt query.
-- Subscription event-name matching uses Ash's array intersection on supported
-  storage.
+- Subscription event-name matching uses Ash's array intersection on PostgreSQL,
+  ETS, and Simple. SQLite uses Ash's array membership predicate.
 
 ## [3.18.0] - 2026-12-01
 

@@ -59,8 +59,8 @@ For host-declared outbound `:event_type` attributes, use `AshHooks.Type.EventTyp
 
 Endpoint health statistics and sweeps apply their inclusive time bounds in
 the read query. Typed subscription event arrays use Ash's array intersection
-for matching the event name or wildcard. Custom storage retains row-level
-matching.
+on PostgreSQL, ETS, and Simple. SQLite uses Ash's array membership predicate.
+Custom storage retains row-level matching.
 
 ### Webhook introspection
 
