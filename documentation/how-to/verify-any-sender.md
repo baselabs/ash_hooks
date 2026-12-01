@@ -56,12 +56,13 @@ and the configured public `request_uri`. Include the scope and tenant for resour
 that require them. The [get-started application](../tutorials/get-started.md#verify-and-handle-an-incoming-event)
 executes direct ingestion against its database.
 
-Pass `conn.req_headers` as it is: an ordered list that keeps every header line.
-Providers receive it twice. `ctx.headers` is a map in which repeated header
-lines are joined with `", "`. Use `ctx.header_list` when the signing contract
-needs individual header lines;
-`ctx.header_list` keeps each line separately, in arrival order. A map you build
-yourself is passed through unchanged, but it has already lost repeated lines.
+Pass `conn.req_headers` as it is: an ordered list that keeps every header
+line. Providers receive it twice. `ctx.headers` is a map in which repeated
+header lines are joined with `", "`. Use `ctx.header_list` when the signing
+contract needs individual header lines; `ctx.header_list` keeps each line
+separately, in arrival order. A map you build yourself is passed through
+unchanged, but it has already lost repeated lines.
+
 Configured header names are matched without regard to case.
 
 `request_uri` must be the URL the sender signed. Behind a TLS-terminating proxy,
@@ -112,11 +113,11 @@ The inbound `secret` source supplies the key. For HMAC (hash-based message
 authentication code) it is the shared secret, decoded according to
 `key_encoding` after `key_prefix` is removed. For RSA, ECDSA (elliptic curve
 digital signature algorithm), and Ed25519 it is the sender's public key,
-PEM-encoded: a `PUBLIC KEY`, an
-`RSA PUBLIC KEY`, or a `CERTIFICATE`. A certificate is used only as a container
-for the key you pinned; ash_hooks does not check its chain, expiry, or
-revocation. An Ed25519 key can also be its 32 raw bytes, decoded with
-`key_encoding`.
+PEM-encoded: a `PUBLIC KEY`, an `RSA PUBLIC KEY`, or a `CERTIFICATE`.
+
+A certificate is used only as a container for the key you pinned; ash_hooks
+does not check its chain, expiry, or revocation. An Ed25519 key can also be
+its 32 raw bytes, decoded with `key_encoding`.
 
 Local keys come from your configuration. Remote verification requires an
 enrolled profile that constrains candidate keys to approved destinations.
@@ -437,29 +438,33 @@ use AshHooks.Provider,
   ]
 ```
 
-The generated `decode_payload/1` stores the verified JWS payload in the ledger,
-and ingress needs no signature header. The generated `event_identity/1`
-deduplicates on the SHA-256 of the verified payload encoded as canonical JSON
-with object keys sorted and array order preserved (`AshHooks.Provider.Scheme.payload_identity/1`),
-so the same signed content counts once even if it arrives with a differently
-encoded signature. The example pins RS256 and loads a PEM-encoded RSA public key
-from the secret source.
+The generated `decode_payload/1` stores the verified JWS payload in the
+ledger, and ingress needs no signature header. The generated
+`event_identity/1` deduplicates on the SHA-256 of the verified payload encoded
+as canonical JSON with object keys sorted and array order preserved
+(`AshHooks.Provider.Scheme.payload_identity/1`), so the same signed content
+counts once even if it arrives with a differently encoded signature.
+
+The example pins RS256 and loads a PEM-encoded RSA public key from the secret
+source.
 
 The ledger's `inbound_delivery.json_decoder` sets the JSON policy for each
 request. It is an MFA called with the JSON bytes followed by its configured
 arguments, returning `{:ok, map_or_list}` or `{:error, reason}`; the default
 is `{Jason, :decode, []}`. The same function decodes the protected header,
 claims, and delivered payload. Claims and delivery decode the same payload
-bytes without caching a value between callbacks. A payload the decoder refuses
-is a malformed payload; a protected header it refuses is an invalid signature,
-as are invalid `exp` or `nbf` types.
+bytes without caching a value between callbacks.
+
+A payload the decoder refuses is a malformed payload; a protected header it
+refuses is an invalid signature, as are invalid `exp` or `nbf` types.
 
 A host-written verifier receives this function as `ctx.json_decoder`.
-Generated payload decoders use it even when verification is overridden.
-Direct calls to the generated `decode_payload/1` use `Jason.decode/1`.
-Providers overriding that decoder must add `decode_payload/2` before a ledger
-configures `json_decoder`, and decode JSON only through the supplied function.
-Use `AshHooks.Provider.Conformance` in provider tests to enforce that contract.
+Generated payload decoders use it even when verification is overridden. Direct
+calls to the generated `decode_payload/1` use `Jason.decode/1`. Providers
+overriding that decoder must add `decode_payload/2` before a ledger configures
+`json_decoder`, and decode JSON only through the supplied function. Use
+`AshHooks.Provider.Conformance` in provider tests to enforce that contract.
+
 See the tested migration example in `UPGRADING.md`.
 
 ### A timestamp in another format
@@ -564,13 +569,14 @@ Use [RequestSeal](https://hex.pm/packages/request_seal) with
 Follow its [webhooks guide](https://hexdocs.pm/request_seal/ash-hooks.html) for
 the policy and key resolver.
 
-Pass the exact public request URL and `conn.req_headers` to ingress so the adapter
-can reconstruct covered components and individual header lines. Configure body
-integrity checks and required signed components in the policy. The ash_hooks
-ledger deduplicates deliveries; configure a RequestSeal replay store when each
-signature nonce must be accepted only once. A policy with `replay: :not_required`
-relies on the ledger for delivery deduplication and does not provide nonce reuse
-protection.
+Pass the exact public request URL and `conn.req_headers` to ingress so the
+adapter can reconstruct covered components and individual header lines.
+Configure body integrity checks and required signed components in the policy.
+The ash_hooks ledger deduplicates deliveries; configure a RequestSeal replay
+store when each signature nonce must be accepted only once.
+
+A policy with `replay: :not_required` relies on the ledger for delivery
+deduplication and does not provide nonce reuse protection.
 
 ## Structured signatures
 
@@ -608,9 +614,11 @@ dropping deliveries:
 
 Add `previous_secret` beside `secret` in the inbound declaration, using the
 same resolver shapes for the outgoing key. Both values can use tenant-aware
-sources. Remove the previous source when the overlap period ends. For source records,
-`roll_secret/2` sets a dated previous custody key. The deadline excludes it even
-before the expiry sweep runs; schedule both source expiry and registry disposal.
+sources. Remove the previous source when the overlap period ends. For source
+records, `roll_secret/2` sets a dated previous custody key. The deadline
+excludes it even before the expiry sweep runs; schedule both source expiry and
+registry disposal.
+
 Public-key registration replaces the pinned key without an automatic overlap.
 See [the key guide](key-custody.md#own-inbound-source-keys).
 

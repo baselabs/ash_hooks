@@ -42,14 +42,17 @@ HMAC signing returns `:not_signable`; non-Ed25519 public disclosure returns
 `:no_public_half`. Check complete MAC lengths and compare in constant time;
 truncation and corruption return `:invalid_signature`.
 
-Store must be idempotent only for the exact reference, material, kind, and tenant.
-Bind a reference globally and atomically to its first tenant, including a destroy
-of an absent reference. Another store of a live reference returns `:ref_exists`.
-A tombstone refuses every later store with `:ref_destroyed`. Reads under another
-tenant return `:unknown_ref`, while wrong-tenant destroy returns `:tenant_mismatch`
-and leaves the original key working. Store and destroy must be linearizable,
-including delayed stores after destruction. Tombstones live as long as the store.
-An outage returns `:unavailable`; do not turn an outage into an invalid signature.
+Store must be idempotent only for the exact reference, material, kind, and
+tenant. Bind a reference globally and atomically to its first tenant,
+including a destroy of an absent reference. Another store of a live reference
+returns `:ref_exists`. A tombstone refuses every later store with
+`:ref_destroyed`.
+
+Reads under another tenant return `:unknown_ref`, while wrong-tenant destroy
+returns `:tenant_mismatch` and leaves the original key working. Store and
+destroy must be linearizable, including delayed stores after destruction.
+Tombstones live as long as the store. An outage returns `:unavailable`; do not
+turn an outage into an invalid signature.
 
 Run `AshHooks.Custody.Conformance` with `custodian: YourCustodian` in an ExUnit
 module. Its setup must provide a fresh real store per test and register cleanup
@@ -60,13 +63,16 @@ establish constant-time behavior of your backend.
 
 ## Declare owners and the registry
 
-Use `extensions: [AshHooks.KeyRegistry]` on a host resource; configure its table
-and repository and register it in your domain. The registry's only primary key
-is `ref`, so do not add an `id` primary key. Owners and registry must share
-transactional AshPostgres or AshSqlite storage, the write repository, and matching
-attribute tenancy. SQLite repositories enable `write_transactions?/0`. Generate
-and apply migrations for all injected attributes before using the resources.
-[UPGRADING](../../UPGRADING.md#upgrade-3-2) lists the columns and database types.
+Use `extensions: [AshHooks.KeyRegistry]` on a host resource; configure its
+table and repository and register it in your domain. The registry's only
+primary key is `ref`, so do not add an `id` primary key. Owners and registry
+must share transactional AshPostgres or AshSqlite storage, the write
+repository, and matching attribute tenancy. SQLite repositories enable
+`write_transactions?/0`.
+
+Generate and apply migrations for all injected attributes before using the
+resources. [UPGRADING](../../UPGRADING.md#upgrade-3-2) lists the columns and
+database types.
 
 The registry injects `:read`, `:issue_key`, `:transition_key`, and `:prune_keys`
 when absent. Host replacements must preserve their documented inputs and state
@@ -163,16 +169,19 @@ references in their intended slots; fix the action before retrying.
 
 ### Legacy slots
 
-Enable `legacy_key_lifecycle :on` as well as `key_lifecycle :on` to track legacy
-keys. Migrate its five nullable timestamps and two nullable kind columns. Pass
-`slot: :legacy` to roll, reissue, schedule, and expire helpers; the default is
-`slot: :standard`. Each operation leaves the other slot unchanged. For a byte-backed slot,
-`new_secret_ref:` must differ from both its incumbent and previous reference;
-reusing either returns `:same_reference`. Legacy issuance uses `generate: {:legacy_hmac, :sha256}` or exact raw `material:` bytes.
-Its disclosure is the raw binary, not a wire-encoded replacement key. Empty legacy
-slots install a current key without a previous key. Overlap rules and first-use
-fences apply to both slots. With the legacy option off, legacy lifecycle columns
-and actions are not injected and host byte references retain their existing behavior.
+Enable `legacy_key_lifecycle :on` as well as `key_lifecycle :on` to track
+legacy keys. Migrate its five nullable timestamps and two nullable kind
+columns. Pass `slot: :legacy` to roll, reissue, schedule, and expire helpers;
+the default is `slot: :standard`. Each operation leaves the other slot
+unchanged. For a byte-backed slot, `new_secret_ref:` must differ from both its
+incumbent and previous reference; reusing either returns `:same_reference`.
+
+Legacy issuance uses `generate: {:legacy_hmac, :sha256}` or exact raw
+`material:` bytes. Its disclosure is the raw binary, not a wire-encoded
+replacement key. Empty legacy slots install a current key without a previous
+key. Overlap rules and first-use fences apply to both slots. With the legacy
+option off, legacy lifecycle columns and actions are not injected and host
+byte references retain their existing behavior.
 
 ## Schedule disposal and handle failures
 
@@ -191,48 +200,56 @@ enclosing transactions and process bounded batches.
 
 Unavailable destruction retries with exponential backoff capped at one hour.
 Other failures park only that reference in `:destroy_failed`. Alert on
-`[:ash_hooks, :key_registry, :destroy_failed]`, measurement `%{count: 1}`, metadata
-`registry`, `ref`, and fixed `reason`. Backend terms never enter telemetry or rows.
-Inspect `pending/2`, repair the cause, then `rearm/3` with registry, reference,
-and tenant. Its generation fence rejects delayed results from before rearming.
-`prune/2` with `before: timestamp` removes only old destroyed audit rows, never
-pending obligations or custody tombstones. Keep owner modules available until
-their obligations have been destroyed and pruned.
+`[:ash_hooks, :key_registry, :destroy_failed]`, measurement `%{count: 1}`,
+metadata `registry`, `ref`, and fixed `reason`. Backend terms never enter
+telemetry or rows. Inspect `pending/2`, repair the cause, then `rearm/3` with
+registry, reference, and tenant.
+
+Its generation fence rejects delayed results from before rearming. `prune/2`
+with `before: timestamp` removes only old destroyed audit rows, never pending
+obligations or custody tombstones. Keep owner modules available until their
+obligations have been destroyed and pruned.
 
 ## Display fingerprints and canonical tenants
 
 Use `AshHooks.Signing.display_fingerprint/1` for `whsec_`, `whsk_`, or `whpk_`
 values; use `AshHooks.Custody.display_fingerprint/1` for an opaque spec key.
 Both return `{:ok, "SHA256:" <> text}` with the same domain-separated 16-byte
-digest. An Ed25519 private seed and its public half share a fingerprint. This is
-separate from telemetry's correlation fingerprint. Sender and legacy kinds have
-no display fingerprint. Fingerprints of weak secrets permit offline guessing;
-use securely generated material.
+digest. An Ed25519 private seed and its public half share a fingerprint. This
+is separate from telemetry's correlation fingerprint. Sender and legacy kinds
+have no display fingerprint.
 
-Derive custody identity with `canonical_tenant/3`, not `to_string/1`. It applies
-`Ash.ToTenant`, the resource's parser, then constrained Ash casting. UUIDs normalize
-case, integers become decimal text, strings stay exact UTF-8, and ci_strings
-normalize case. Non-multitenant resources use `nil`. Invalid values return
-`:invalid_tenant`; unsupported types return `:unsupported_tenant_type`.
-`tenant_type_supported?/2` checks coverage without calling custody.
-For other attribute types, declare `custody_tenant_key {module, function, args}`;
-the callback must give equal UTF-8 text whenever the database treats values as equal.
-Recover stored row tenants with `AshHooks.Tenancy.from_row/1`, which uses
-`tenant_from_attribute`, before passing tenant options or canonicalizing.
+Fingerprints of weak secrets permit offline guessing; use securely generated
+material.
+
+Derive custody identity with `canonical_tenant/3`, not `to_string/1`. It
+applies `Ash.ToTenant`, the resource's parser, then constrained Ash casting.
+UUIDs normalize case, integers become decimal text, strings stay exact UTF-8,
+and ci_strings normalize case. Non-multitenant resources use `nil`. Invalid
+values return `:invalid_tenant`; unsupported types return
+`:unsupported_tenant_type`.
+
+`tenant_type_supported?/2` checks coverage without calling custody. For other
+attribute types, declare `custody_tenant_key {module, function, args}`; the
+callback must give equal UTF-8 text whenever the database treats values as
+equal. Recover stored row tenants with `AshHooks.Tenancy.from_row/1`, which
+uses `tenant_from_attribute`, before passing tenant options or canonicalizing.
 
 ## Migrate byte references and enforce custody
 
 Keep the endpoint's `secret_resolver {module, function}` while adding custody
 and the registry. Give every occupied previous key a deadline before adoption;
-`adopt_keys/2` refuses undated previous references. With legacy lifecycle disabled,
-retire an undated legacy previous byte reference through the host's existing
-management path, or enable legacy lifecycle and schedule it before adoption.
-Run `adopt_keys(endpoint, tenant: tenant)` on every row. It converts occupied
-standard slots together without changing timestamps, skips existing custody
-slots, and includes legacy slots when their lifecycle is enabled. Otherwise
-legacy slots stay byte references. Original host references never enter the
-registry. Failed attempts retire their new issues; repeats are resumable.
-`tenant_aware_secrets: true` passes the tenant as the resolver's second argument.
+`adopt_keys/2` refuses undated previous references. With legacy lifecycle
+disabled, retire an undated legacy previous byte reference through the host's
+existing management path, or enable legacy lifecycle and schedule it before
+adoption. Run `adopt_keys(endpoint, tenant: tenant)` on every row.
+
+It converts occupied standard slots together without changing timestamps,
+skips existing custody slots, and includes legacy slots when their lifecycle
+is enabled. Otherwise legacy slots stay byte references. Original host
+references never enter the registry. Failed attempts retire their new issues;
+repeats are resumable. `tenant_aware_secrets: true` passes the tenant as the
+resolver's second argument.
 
 Mixed slots keep working during the transition: kind markers select custody,
 null markers select bytes. Retain the resolver until every occupied slot is
@@ -251,10 +268,12 @@ with bytes. Direct byte signing and verification APIs remain available.
 An `AshHooks.InboundSource` resource holds source identity, a provider alias,
 keys, and pause state. Declare `ledger`, `providers`, `custodian`, and
 `key_registry`. `source_attribute` defaults to `:source`; local `scope` tuples
-must match the ledger's nonnullable `scope_identity` attributes, including types
-and constraints. Source, ledger, and registry must have compatible tenancy and
-transactional storage. `custody_tenant_key`, `max_overlap_seconds`, and
-`default_overlap_seconds` follow the same contracts as endpoints.
+must match the ledger's nonnullable `scope_identity` attributes, including
+types and constraints. Source, ledger, and registry must have compatible
+tenancy and transactional storage.
+
+`custody_tenant_key`, `max_overlap_seconds`, and `default_overlap_seconds`
+follow the same contracts as endpoints.
 
 Register the resource in the domain, migrate its injected fields, enable ledger
 `record_provider_alias :on` and its nullable `provider_alias` column, and declare
@@ -287,38 +306,44 @@ The sender keeps its private key. Public-key replacement has no automatic overla
 
 ### Resolve once per request
 
-Call `AshHooks.Ingress.resolve_source(ledger, name, tenant: tenant, scope: scope)`.
-It casts and constrains every ledger scope field before reading a source under
-its tenant. Missing, nil, or invalid scope is `MalformedPayload`, even without
-`source_record`. The `AshHooks.Inbound.ResolvedSource` contains the selected
-provider and alias, cast scope, `paused?`, current key, admitted dated previous
-key, and a separate pinned public key. Pass it in the `:resolved_source` ingest
-context together with that request's tenant and scope to reuse it. Resolve afresh
-for each request; it is not a configuration cache. The
-[Livebook source section](../livebooks/get-started.livemd#inbound-source-records)
-executes the complete path.
+Call `AshHooks.Ingress.resolve_source(ledger, name, tenant: tenant, scope:
+scope)`. It casts and constrains every ledger scope field before reading a
+source under its tenant. Missing, nil, or invalid scope is `MalformedPayload`,
+even without `source_record`. The `AshHooks.Inbound.ResolvedSource` contains
+the selected provider and alias, cast scope, `paused?`, current key, admitted
+dated previous key, and a separate pinned public key.
 
-`UnknownSource` means an absent source row (Plug answers 404). `UnknownKey` and
-`KeyKindMismatch` are configuration failures (500); `KeyUnavailable` and contained
-callback faults are outages (503). Paused requests also get 503 by default.
-Outages and pauses do not create failed-verification rejection rows. Invalid
-signatures remain authentication failures. Custody and byte keys may coexist in
-HMAC rotation lists; a key outage is not reduced to a MAC mismatch. A displaced
-unknown reference triggers at most one owner reread, retrying only if that owner
-no longer admits it.
+Pass it in the `:resolved_source` ingest context together with that request's
+tenant and scope to reuse it. Resolve afresh for each request; it is not a
+configuration cache. The [Livebook source
+section](../livebooks/get-started.livemd#inbound-source-records) executes the
+complete path.
+
+`UnknownSource` means an absent source row (Plug answers 404). `UnknownKey`
+and `KeyKindMismatch` are configuration failures (500); `KeyUnavailable` and
+contained callback faults are outages (503). Paused requests also get 503 by
+default. Outages and pauses do not create failed-verification rejection rows.
+Invalid signatures remain authentication failures. Custody and byte keys may
+coexist in HMAC rotation lists; a key outage is not reduced to a MAC mismatch.
+
+A displaced unknown reference triggers at most one owner reread, retrying only
+if that owner no longer admits it.
 
 ### Preserve the authenticating provider
 
-A receipt records the provider alias that authenticated it. Claims and recovery
-use that durable alias and payload, even after the source changes, pauses, or is
-deleted. When moving an existing declaration to `source_record`, enable alias
-recording, switch the declaration, then run `adopt_provider_alias/4` per source
-and tenant with the old module as `expected_provider:`. Use a positive bounded
-`limit:` and repeat until `remaining` is zero; it includes live old claims.
-Each alias stamp and claim commits before handling. Terminal nil-alias rows
-stay unchanged. Incorrect limits, declarations, or aliases return `:invalid_limit`,
-`:source_mismatch`, or `:provider_mismatch`. Run adoption outside an enclosing
-transaction; see [UPGRADING](../../UPGRADING.md) for the full cutover.
+A receipt records the provider alias that authenticated it. Claims and
+recovery use that durable alias and payload, even after the source changes,
+pauses, or is deleted. When moving an existing declaration to `source_record`,
+enable alias recording, switch the declaration, then run
+`adopt_provider_alias/4` per source and tenant with the old module as
+`expected_provider:`.
+
+Use a positive bounded `limit:` and repeat until `remaining` is zero; it
+includes live old claims. Each alias stamp and claim commits before handling.
+Terminal nil-alias rows stay unchanged. Incorrect limits, declarations, or
+aliases return `:invalid_limit`, `:source_mismatch`, or `:provider_mismatch`.
+Run adoption outside an enclosing transaction; see
+[UPGRADING](../../UPGRADING.md) for the full cutover.
 
 Optional `parse_event_type/2`, `event_identity/2`, and `handle_event/3` receive
 `AshHooks.Provider.DeliveryContext`. Tenant, source, cast scope, and provider alias

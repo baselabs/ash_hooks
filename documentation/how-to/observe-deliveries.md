@@ -54,25 +54,30 @@ case sweep_result do
 end
 ```
 
-Schedule a sweep per tenant, passing `tenant:` to both health calls, the worker,
-and direct runner. A qualifying endpoint first gets a persisted warning marker
-and `[:ash_hooks, :endpoint, :disable_warning]` telemetry. Sustained failures can
-disable it only after the full 120 seconds, including overlapping sweeps. The
-application owns scheduling and operator notification. Observe disable telemetry
-with reason `:sustained_failure`; an endpoint below the warning band clears its
-marker. A failed history read emits `[:ash_hooks, :endpoint_health, :read_failed]`
-and increments `unread`, preserving that endpoint's status and warning marker.
-An endpoint-list read failure returns an error. Sweep counts describe committed
-writes and unread histories; a positive `unread` count means an incomplete sweep. Repair storage
-and retry. Persisted warning times preserve the interval.
+Schedule a sweep per tenant, passing `tenant:` to both health calls, the
+worker, and direct runner. A qualifying endpoint first gets a persisted
+warning marker and `[:ash_hooks, :endpoint, :disable_warning]` telemetry.
+Sustained failures can disable it only after the full 120 seconds, including
+overlapping sweeps. The application owns scheduling and operator notification.
 
-After investigating and repairing a disabled receiver, authorize an operator and
-use the application's endpoint update action to set `status: :enabled`. The
-package never reenables it automatically. Pending sends check current endpoint
-state; rearm terminal deliveries with `Delivery.resend/2` or the retained-event
-replay in the recovery guide. Protect disable, reenable, replay, and history reads
-with application policies. Prune attempt history only after the window needed
-for health and incident investigation.
+Observe disable telemetry with reason `:sustained_failure`; an endpoint below
+the warning band clears its marker. A failed history read emits `[:ash_hooks,
+:endpoint_health, :read_failed]` and increments `unread`, preserving that
+endpoint's status and warning marker. An endpoint-list read failure returns an
+error. Sweep counts describe committed writes and unread histories; a positive
+`unread` count means an incomplete sweep. Repair storage and retry.
+
+Persisted warning times preserve the interval.
+
+After investigating and repairing a disabled receiver, authorize an operator
+and use the application's endpoint update action to set `status: :enabled`.
+The package never reenables it automatically. Pending sends check current
+endpoint state; rearm terminal deliveries with `Delivery.resend/2` or the
+retained-event replay in the recovery guide. Protect disable, reenable,
+replay, and history reads with application policies.
+
+Prune attempt history only after the window needed for health and incident
+investigation.
 
 ## Scope history and health to a reader
 
@@ -93,23 +98,25 @@ Pass `actor: current_user` to `AshHooks.Ingress.list/2`,
 `AshHooks.OutboundEvent.list/2`, `AshHooks.Delivery.list/2`,
 `AshHooks.OutboundAttempt.list/2`, or `AshHooks.EndpointHealth.stats/2`. On
 multitenant resources, also pass `tenant:`. The primary read action is the
-default. To select another read action, pass `action: :your_read_action`.
-Use actions that can run without required arguments. For history lists, enable
-`pagination keyset?: true` on custom actions. Ash's generated read actions
-already support keysets. For statistics, select an action that allows an
-unpaginated read. Use action filters for additional row selection. The lists
-sort newest first and break ties with the complete primary key. They request
-50 rows by default and Ash caps the size at the action's `max_page_size`
-(default 250).
+default. To select another read action, pass `action: :your_read_action`. Use
+actions that can run without required arguments.
+
+For history lists, enable `pagination keyset?: true` on custom actions. Ash's
+generated read actions already support keysets. For statistics, select an
+action that allows an unpaginated read. Use action filters for additional row
+selection. The lists sort newest first and break ties with the complete
+primary key. They request 50 rows by default and Ash caps the size at the
+action's `max_page_size` (default 250).
 
 The Ash domain determines the authorization default. An explicit boolean
 `:authorize?` overrides it when the domain permits an override. Use `:scope`
 to pass Ash reader context, or set `:actor`, `:tenant`, `:context`, and
 `:tracer` directly. A policy refusal returns the Ash forbidden error.
 Statistics use the admitted attempts. A full page's `next_cursor` comes from
-its last returned row, even when it is the last nonempty page. Rows excluded
-by policies do not affect the cursor. Scheduled health sweeps use all attempts
-in the tenant's window through the system read.
+its last returned row, even when it is the last nonempty page.
+
+Rows excluded by policies do not affect the cursor. Scheduled health sweeps
+use all attempts in the tenant's window through the system read.
 
 ## Record and inspect attempts
 

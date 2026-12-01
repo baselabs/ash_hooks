@@ -65,10 +65,12 @@ the result. Configure it outside browser/session/CSRF pipelines. Default respons
 | Disallowed method or oversized direct read | 405 or 413 |
 
 Default 503s include `retry-after: 60`; configure `retry_after:` to change it.
-POST is the default method. Direct reads allow 8,000,000 bytes by default; preceding
-parsers have their own limits. Missing or repeated signature headers yield an
-unsigned-request error. With `ingress_tracking :on`, rejected requests may store
-one digest row per source, scope, and body, rather than one row per request.
+POST is the default method. Direct reads allow 8,000,000 bytes by default;
+preceding parsers have their own limits. Missing or repeated signature headers
+yield an unsigned-request error. With `ingress_tracking :on`, rejected
+requests may store one digest row per source, scope, and body, rather than one
+row per request.
+
 Paused sources, unavailable custody keys, and unrecognized callback failures
 do not create those rows or increase failed-verification counts.
 

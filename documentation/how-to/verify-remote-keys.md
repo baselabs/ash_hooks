@@ -35,10 +35,12 @@ Start `{AshHooks.VerificationKeys.Cache, []}` under the application's
 supervisor. Add the following to the ledger. Set the exact topic ARN and
 regional confirmation origin for your enrollment. Supply the public signing
 intermediate certificates for your enrolled publisher as DER or PEM loaded
-from a host-managed trust bundle. The example uses [Amazon RSA 2048 M04](
-https://www.amazontrust.com/repository/Amazon-RSA-2048-M04.pem), the intermediate
-used by the captured signing chain. An omitted `anchors` option uses the OTP
-trust store.
+from a host-managed trust bundle.
+
+The example uses [Amazon RSA 2048 M04](
+https://www.amazontrust.com/repository/Amazon-RSA-2048-M04.pem), the
+intermediate used by the captured signing chain. An omitted `anchors` option
+uses the OTP trust store.
 
 <!-- not-run: This resource fragment needs the host's signing intermediates and transactional subscription resource. -->
 ```elixir
@@ -74,38 +76,44 @@ tenanted ledgers. The provider projects the signed TopicArn as both the
 verified subject (kind `:topic`) and the topic. Bind the authorized enrollment
 to the canonical tenant, alias, and scope. Configure the Plug resolver to
 return a trusted route binding and ingress actor. Direct ingress passes the
-same values in its context. Both paths authenticate the signature and
-freshness before resolving the enrolled source.
+same values in its context.
+
+Both paths authenticate the signature and freshness before resolving the
+enrolled source.
 
 The signing leaf comes from the exact regional HTTPS certificate URL for the
 enrolled topic. Ingress uses the declared signing intermediates and CA trust,
 checks the `sns.amazonaws.com` SAN and signing key usage, then supplies the
 RSA key to the verifier. TLS peer validation uses separate trust. Ingress
-fetches no URLs from the certificate. Update the host trust bundle and
-advance its revision when intermediates rotate. Cache entries last at most an
-hour or until the chain expires, and revocation is limited by the configured
-freshness. Quiesce the routes and invalidate the old namespace before
-re-enabling changed trust. Only the `aws` partition is supported.
+fetches no URLs from the certificate. Update the host trust bundle and advance
+its revision when intermediates rotate.
 
-To automate confirmation, use Ash actions on the same transactional
-repository as the ledger. Define `:admit_confirmation` as a boolean action
-taking `:topic_arn`, `:reference` and a sensitive `:token`, all bounded strings.
-Under the tenant transaction, lock and authorize the pending subscription
-for the signed topic. Store the token in protected host storage under the
-supplied opaque reference. Return `{:ok, true}` only when the protected
-reference and the receipt can commit together. An ineligible pending
-subscription returns `{:ok, false}`.
+Cache entries last at most an hour or until the chain expires, and revocation
+is limited by the configured freshness. Quiesce the routes and invalidate the
+old namespace before re-enabling changed trust. Only the `aws` partition is
+supported.
+
+To automate confirmation, use Ash actions on the same transactional repository
+as the ledger. Define `:admit_confirmation` as a boolean action taking
+`:topic_arn`, `:reference` and a sensitive `:token`, all bounded strings.
+Under the tenant transaction, lock and authorize the pending subscription for
+the signed topic. Store the token in protected host storage under the supplied
+opaque reference.
+
+Return `{:ok, true}` only when the protected reference and the receipt can
+commit together. An ineligible pending subscription returns `{:ok, false}`.
 
 Define `:reconcile_confirmation` as an Ash `:struct` action constrained to
 `AshHooks.ConfirmationPolicy.Reconciliation`. It receives the bounded topic
 and reference. Resolve provider state before permitting a confirmation GET.
-Return `:confirmed` after the provider has applied the effect, `:expired`
-when the token is no longer usable, or `:unknown` while an earlier attempt
-might have applied. Return `:send` with the recovered token only after
-establishing that sending is safe. Run `AshHooks.Ingress.reap/2` on each
-enrolled tenant with the authorized worker `:actor`. A successful admission
-acknowledges the committed receipt. Reconciliation and the GET run in
-recovery with a fenced claim.
+Return `:confirmed` after the provider has applied the effect, `:expired` when
+the token is no longer usable, or `:unknown` while an earlier attempt might
+have applied.
+
+Return `:send` with the recovered token only after establishing that sending
+is safe. Run `AshHooks.Ingress.reap/2` on each enrolled tenant with the
+authorized worker `:actor`. A successful admission acknowledges the committed
+receipt. Reconciliation and the GET run in recovery with a fenced claim.
 
 Choose `verified_control :manual` to acknowledge signed controls with safe
 receipt metadata and manage confirmation through your own provider
@@ -188,22 +196,27 @@ string or a single-element array in the signed payload. Its case-sensitive
 protected `kid` selects public material from the enrolled set. Ingress ignores
 `jku`, `x5u`, embedded keys and certificates in the JWS header. The route's
 JSON decoder must agree with the strict parse of the protected header and
-claims. A hand-written verifier declares `remote_key_algorithm/0` and
+claims.
+
+A hand-written verifier declares `remote_key_algorithm/0` and
 `verification_key_selector/2` and verifies the compact JWS using the supplied
 `AshHooks.Custody.PublicKey`.
 
 For tenant or scope routes, add `source_record` to the inbound declaration,
 enable `record_provider_alias :on` on the ledger and declare
-`remote_verification :on` on the source. Use the same transactional
-SQLite or PostgreSQL write repository for both resources. Follow the
-[migration notes](../../UPGRADING.md#remote-jws-verification). Create a source
-with a host Ash action, then call
-`AshHooks.InboundSource.enroll_remote_keys(source, url, audience, tenant: tenant)`
-from the authorized enrollment path. The URL must use the profile's HTTPS
-origin. The source's audience remains fixed across URL and trust revisions.
-Pass the trusted tenant and configured scope into ingress. Authorize the
-scoped system actor to read the source, guard its revision, and admit the
-receipt. Pause and revision changes serialize with receipt admission.
+`remote_verification :on` on the source. Use the same transactional SQLite or
+PostgreSQL write repository for both resources. Follow the [migration
+notes](../../UPGRADING.md#remote-jws-verification).
+
+Create a source with a host Ash action, then call
+`AshHooks.InboundSource.enroll_remote_keys(source, url, audience, tenant:
+tenant)` from the authorized enrollment path. The URL must use the profile's
+HTTPS origin. The source's audience remains fixed across URL and trust
+revisions. Pass the trusted tenant and configured scope into ingress.
+
+Authorize the scoped system actor to read the source, guard its revision, and
+admit the receipt. Pause and revision changes serialize with receipt
+admission.
 
 If the sender has no covered send time, use `replay_protection :durable_identity`,
 `source_binding :authenticated`, and a ledger with
@@ -215,10 +228,11 @@ The cache can warm a declaration profile with
 `AshHooks.VerificationKeys.Cache.warm/1`. Cache freshness is capped at five
 minutes and can be shortened by the host or publisher. Give rotated keys new
 IDs and publish them before use. Known keys can verify during a publisher
-outage until their snapshot expires. A missing key is a signature refusal
-only after a completed authoritative refresh. Fetch failure, cooldown or
-saturation yields `KeyUnavailable`. Plug answers 503 with
-`Webhook-Error-Code: dependency_unavailable` and `Retry-After`.
+outage until their snapshot expires. A missing key is a signature refusal only
+after a completed authoritative refresh.
+
+Fetch failure, cooldown or saturation yields `KeyUnavailable`. Plug answers
+503 with `Webhook-Error-Code: dependency_unavailable` and `Retry-After`.
 
 For a static trust-policy change, quiesce the routes, invalidate the old
 authority revision on each node, and serve the changed declaration with an
@@ -236,13 +250,14 @@ An inbound route declaration is optional. Call the verifier outside a database
 transaction, with the provider's original body and the profile chosen by your
 application.
 
-The returned `AshHooks.RemoteKeyProfile.Verified` contains the enrolled source,
-the same identity Ingress derives, and the payload. For SNS, it includes the
-signed send time and only the envelope fields the signature covers, including
-subscription confirmations. Unsigned fields such as `MessageAttributes` are
-left out. For compact JWS it includes
-the verified claims and leaves `signed_at_ms` unset. The issuer's signed `exp`
-and `nbf` limits still apply.
+The returned `AshHooks.RemoteKeyProfile.Verified` contains the enrolled
+source, the same identity Ingress derives, and the payload. For SNS, it
+includes the signed send time and only the envelope fields the signature
+covers, including subscription confirmations. Unsigned fields such as
+`MessageAttributes` are left out. For compact JWS it includes the verified
+claims and leaves `signed_at_ms` unset.
+
+The issuer's signed `exp` and `nbf` limits still apply.
 
 Your consumer owns replay protection, acceptable message age, retention and
 control handling. Verification does not write a delivery receipt or run a

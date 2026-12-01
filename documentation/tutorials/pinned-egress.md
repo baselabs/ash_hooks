@@ -89,12 +89,13 @@ final_state = response.acc
 Return `{:halt, acc}` to close the socket immediately, with completion
 `:halted`. Callback failures return `:callback_failed`; raised values are
 discarded. The response's body is nil and its `acc` is the final accumulator.
-Caller death closes its socket. The total deadline starts at the call;
-connect timeout includes validation, DNS, TCP, and TLS. Idle timeout bounds
-time between socket reads, including time spent in callbacks. Cumulative
-headers default to 32 KiB, including informational responses. HEAD, 204, and
-304 responses have no body. Informational responses precede the final status;
-101 is `:unsupported_upgrade`.
+Caller death closes its socket. The total deadline starts at the call; connect
+timeout includes validation, DNS, TCP, and TLS. Idle timeout bounds time
+between socket reads, including time spent in callbacks.
+
+Cumulative headers default to 32 KiB, including informational responses. HEAD,
+204, and 304 responses have no body. Informational responses precede the final
+status; 101 is `:unsupported_upgrade`.
 
 ## Classify outcomes and retries
 
@@ -138,8 +139,7 @@ request =
 Req.request(request)
 ```
 
-`into:` callbacks receive `{:data, bytes}` and `{request, response}` following
-Req 0.7's contract. Collectables receive status-200 bodies; other statuses
+`into:` callbacks receive `{:data, bytes}` and `{request, response}` under Req's adapter contract. Collectables receive status-200 bodies; other statuses
 accumulate a binary. Request bodies are materialized from iodata or enumerable
 chunks before I/O. Async `into: :self` is refused.
 Response private data `:ash_hooks_completion` preserves completion.
@@ -150,11 +150,13 @@ any response decoding.
 
 The adapter works with Req pipelines that have retries disabled. ReqLLM
 1.31.0's buffered transport is one example: it preserves and delegates to a
-custom Req adapter. Its `req_http_options` can select
-`adapter: AshHooks.Egress.ReqAdapter`, `retry: false`, and `redirect: false`,
-with top-level `max_retries: 0`. The retry function that ReqLLM installs is
-accepted with zero effective retries. The destination is attached to the
-resulting Req request through the private-data API shown above.
+custom Req adapter. Its `req_http_options` can select `adapter:
+AshHooks.Egress.ReqAdapter`, `retry: false`, and `redirect: false`, with
+top-level `max_retries: 0`. The retry function that ReqLLM installs is
+accepted with zero effective retries.
+
+The destination is attached to the resulting Req request through the
+private-data API shown above.
 
 `stream/8` also accepts the method, URL, headers, and body produced by a
 client-library request builder. This supplies the same pinned transport to
@@ -166,10 +168,11 @@ One such composition uses `stream_transport: :in_process`,
 `attach_in_process_stream/3`, and an `InProcessStream` cancel callback. The
 provider's documented `attach_stream/4` builds the request. Its
 `stream_protocol_parser/2`, `parse_stream_protocol/2`, `init_stream_state`,
-`decode_stream_event/3`, `flush_stream_state`, and `ReqLLM.Streaming.SSE`
-can consume the chunks and retain parsing state across split SSE events.
-The in-process client's path has no retry loop. Cancelling the process
-running Egress closes its socket.
+`decode_stream_event/3`, `flush_stream_state`, and `ReqLLM.Streaming.SSE` can
+consume the chunks and retain parsing state across split SSE events.
+
+The in-process client's path has no retry loop. Canceling the process running
+Egress closes its socket.
 
 This is an example of composing a client library with the public transport
 API. ReqLLM is not an ash_hooks dependency.
@@ -178,14 +181,16 @@ API. ReqLLM is not an ash_hooks dependency.
 
 Attach to `[:ash_hooks, :egress, :start]` and `[:ash_hooks, :egress, :stop]`.
 Measurements are `dns_duration_ms`, `connect_duration_ms`, `tls_duration_ms`,
-`first_byte_duration_ms`, `total_duration_ms`, `bytes_sent`, and `bytes_received`.
-Durations use milliseconds; byte counts include HTTP framing. `bytes_sent`
-counts bytes submitted to the write, including a failed write with unknown
-delivery. Use `sent` to classify the outcome. Before a first
-byte, its duration is nil. Metadata is exactly `destination_id`, `scheme`,
-`port`, `address_family`, `method`, `phase`, `sent`, `status`, `completion`,
-and `reason`. No host, path, query, headers, bodies, or raw exception terms
-are emitted. The opaque destination identifier is carried unchanged.
+`first_byte_duration_ms`, `total_duration_ms`, `bytes_sent`, and
+`bytes_received`. Durations use milliseconds; byte counts include HTTP
+framing. `bytes_sent` counts bytes submitted to the write, including a failed
+write with unknown delivery. Use `sent` to classify the outcome.
+
+Before a first byte, its duration is nil. Metadata is exactly
+`destination_id`, `scheme`, `port`, `address_family`, `method`, `phase`,
+`sent`, `status`, `completion`, and `reason`. No host, path, query, headers,
+bodies, or raw exception terms are emitted. The opaque destination identifier
+is carried unchanged.
 
 ## Next steps
 

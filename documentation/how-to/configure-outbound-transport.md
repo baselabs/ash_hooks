@@ -77,11 +77,13 @@ so reserve it for an explicit application trust decision. The HTTP adapter's own
 address validation still applies. A non-HTTP transport must enforce its own
 connection boundary. Keep validation enabled for untrusted destinations.
 
-A policy exception or invalid result retries as `destination_policy_failed`.
-A resolver exception or invalid transport retries as `transport_resolution`;
-it does not silently fall back to HTTP. The runtime classifies transport results:
+A policy exception or invalid result retries as `destination_policy_failed`. A
+resolver exception or invalid transport retries as `transport_resolution`; it
+does not silently fall back to HTTP. The runtime classifies transport results:
 2xx succeeds, 408/429/5xx and transport errors retry, redirects are refused,
-other 4xx dead-letter, and 410 records the endpoint-disable obligation. The runner returns `:ok` after recording the outcome, or a snooze/error when
+other 4xx dead-letter, and 410 records the endpoint-disable obligation.
+
+The runner returns `:ok` after recording the outcome, or a snooze/error when
 execution cannot finish. Read the persisted delivery to inspect `status` and
 `last_error`.
 

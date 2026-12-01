@@ -16,10 +16,12 @@ callbacks require [the Plug](receive-http.md).
 Set ledger `inbound_delivery` option `json_decoder` to an MFA such as
 `{MyApp.JsonPolicy, :decode, []}`. It receives bytes followed by its arguments
 and returns `{:ok, map_or_list}` or `{:error, reason}`. The default is
-`{Jason, :decode, []}`. Ingress uses one decoder policy for JWS protected headers,
-claims, and delivery payloads. Scope is cast and constrained before verification,
-including routes without source records. Every required scope field must be
-present and nonnil; invalid scope is `MalformedPayload`.
+`{Jason, :decode, []}`. Ingress uses one decoder policy for JWS protected
+headers, claims, and delivery payloads. Scope is cast and constrained before
+verification, including routes without source records.
+
+Every required scope field must be present and nonnil; invalid scope is
+`MalformedPayload`.
 
 A provider with a host-defined `decode_payload/1` must implement `/2` before its
 ledger configures `json_decoder`, including when configuring the default MFA.
@@ -42,22 +44,26 @@ defmodule MyApp.Webhooks.JsonPolicy do
 end
 ```
 
-Generated JWS decoders honor the request policy without a host override; direct
-`decode_payload/1` calls use Jason. `AshHooks.Provider.Scheme.decode_payload/3`
-accepts the decoder as its third argument. Direct
-`AshHooks.Provider.Signature.jws/3` calls accept `json_decoder:` for protected
-headers and claims. Never decode a token in place of verifying it first.
+Generated JWS decoders honor the request policy without a host override;
+direct `decode_payload/1` calls use Jason.
+`AshHooks.Provider.Scheme.decode_payload/3` accepts the decoder as its third
+argument. Direct `AshHooks.Provider.Signature.jws/3` calls accept
+`json_decoder:` for protected headers and claims. Never decode a token in
+place of verifying it first.
+
 Explicit declaration `body_format` takes precedence over provider decoding,
 then provider `body_format/0`, then JSON. An explicit format on a JWS route
 decodes the token as that format rather than extracting claims.
 
 Run `AshHooks.Provider.Conformance` with `provider: YourProvider` in consumer
-ExUnit tests. It checks that `/2` uses the supplied decoder; envelope providers
-supply a matching `payload:`. ExUnit is not a runtime dependency. The
-[Livebook](../livebooks/get-started.livemd) runs both policy enforcement and
-provider conformance. Decoder errors, exceptions, and scalar results are
-malformed payloads. A refused JWS protected header cannot be verified and is an
-invalid signature; malformed claim types also remain invalid signatures.
+ExUnit tests. It checks that `/2` uses the supplied decoder; envelope
+providers supply a matching `payload:`. ExUnit is not a runtime dependency.
+The [Livebook](../livebooks/get-started.livemd) runs both policy enforcement
+and provider conformance. Decoder errors, exceptions, and scalar results are
+malformed payloads.
+
+A refused JWS protected header cannot be verified and is an invalid signature;
+malformed claim types also remain invalid signatures.
 
 ## Classifying events and running your actions
 
@@ -114,12 +120,14 @@ a background handler, so this path does not use ingress or the ledger. The host
 verifies the signature in its own Plug, decides in its own code, and writes the
 decision into the response. No ledger row is written and nothing is retried.
 
-The plug below receives a Standard Webhooks request. It takes the exact raw bytes
-from `AshHooks.BodyReader` when the endpoint's parser has cached them, and
-otherwise reads the body itself up to a fixed limit. It passes exactly the three
-signed headers to `AshHooks.Signing.verify/4`; a missing or repeated header fails
-closed. The verification key belongs to the tenant: each tenant's key comes from
-the host, and the tenant was resolved by an earlier plug, exactly as for any other
+The plug below receives a Standard Webhooks request. It takes the exact raw
+bytes from `AshHooks.BodyReader` when the endpoint's parser has cached them,
+and otherwise reads the body itself up to a fixed limit. It passes exactly the
+three signed headers to `AshHooks.Signing.verify/4`; a missing or repeated
+header fails closed.
+
+The verification key belongs to the tenant: each tenant's key comes from the
+host, and the tenant was resolved by an earlier plug, exactly as for any other
 tenant-scoped route.
 
 <!-- tested: verify-sync-decision-plug -->
@@ -186,13 +194,15 @@ end
 ```
 
 `MyApp.DecisionKeys.verification_key/1` returns `{:ok, key}` for a tenant that
-has one and `:error` otherwise. The key is the tenant's `whsec_` secret, or the
-sender's `whpk_` public key for a sender that signs with ed25519; `verify/4`
-selects the scheme from the prefix. An unknown tenant, a bad signature and a stale
-timestamp all answer 401 with no decision. A body that cannot be read or is not
-JSON answers 400, and one over the limit answers 413. Mount the plug behind the same tenant
-resolution and the same `AshHooks.BodyReader` configuration as the
-[webhook plug](receive-http.md#mount-the-plug).
+has one and `:error` otherwise. The key is the tenant's `whsec_` secret, or
+the sender's `whpk_` public key for a sender that signs with ed25519;
+`verify/4` selects the scheme from the prefix. An unknown tenant, a bad
+signature and a stale timestamp all answer 401 with no decision. A body that
+cannot be read or is not JSON answers 400, and one over the limit answers 413.
+
+Mount the plug behind the same tenant resolution and the same
+`AshHooks.BodyReader` configuration as the [webhook
+plug](receive-http.md#mount-the-plug).
 
 The response is not authenticated. ash_hooks verifies the request; it does not
 sign the answer. The sender can trust the decision only as far as it trusts the
@@ -226,10 +236,12 @@ never include key or signature bytes:
 
 Ingress turns these into `AshHooks.Errors` values before it writes a delivery
 row. With `ingress_tracking :on`, authentication refusals may record a
-digest-only rejection row. Paused sources, unavailable custody, and unrecognized
-callback failures do not create those rows or increase failed-verification
-counts. Answer `:invalid_signature` and `:stale_timestamp` with a 4xx
-response. Return 5xx for missing secrets, paused sources, and retryable handler
+digest-only rejection row. Paused sources, unavailable custody, and
+unrecognized callback failures do not create those rows or increase
+failed-verification counts. Answer `:invalid_signature` and `:stale_timestamp`
+with a 4xx response.
+
+Return 5xx for missing secrets, paused sources, and retryable handler
 failures. Acknowledge terminal permanent failures with 200 and expose them to
 operators.
 

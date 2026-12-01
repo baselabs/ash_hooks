@@ -71,9 +71,10 @@ An action's transaction reason carries the tenant as the caller passed it and
 names the action's resource, so the callback converts it with `Ash.ToTenant`
 for that resource. An `Ash.transact/3` reason names no resource, so its tenant
 must already be the key. Package phases pass the key: each phase converts the
-operation's tenant with every resource it touches and refuses with
-`{:error, :tenancy_mismatch}` when they disagree. Pass the key to your own
-`Ash.transact/3` calls too.
+operation's tenant with every resource it touches and refuses with `{:error,
+:tenancy_mismatch}` when they disagree.
+
+Pass the key to your own `Ash.transact/3` calls too.
 
 A package phase inside a host transaction joins that transaction and does not
 call the hook again. Bind the outermost transaction with the same tenant, for
@@ -81,14 +82,15 @@ example through `Ash.transact(resources, callback, tenant: key)`. Do not mix
 tenants in that transaction. A raw repository transaction does not invoke
 AshPostgres's Ash transaction hook by itself.
 
-`AshHooks.Delivery.run/2` and `test_send/2` return
-`{:error, :inside_transaction}` when the delivery resource is already in a
-transaction, before starting a process or accessing the database. Their
-monitored child preserves the attempt deadline and opens its own tenant phases.
-If dispatch invokes the driver inline inside a host transaction, it records the
-delivery as `:enqueue_failed` for recovery. Enqueue the job and let its worker
-perform after commit.
-Key issuance and registry sweeps also retain their transaction refusals.
+`AshHooks.Delivery.run/2` and `test_send/2` return `{:error,
+:inside_transaction}` when the delivery resource is already in a transaction,
+before starting a process or accessing the database. Their monitored child
+preserves the attempt deadline and opens its own tenant phases. If dispatch
+invokes the driver inline inside a host transaction, it records the delivery
+as `:enqueue_failed` for recovery.
+
+Enqueue the job and let its worker perform after commit. Key issuance and
+registry sweeps also retain their transaction refusals.
 
 ## Alarm on missing work
 
@@ -100,13 +102,14 @@ or `:unknown_source`, and invalid or absent delivery identity cancels with
 `:invalid_delivery_identity`. These jobs end `cancelled`, without an Oban retry.
 
 Alarm on Oban cancellations, `[:ash_hooks, :outbox, :claim]` outcomes
-`:missing` and `:failed`, and `[:ash_hooks, :delivery, :missing]`. Claim events
-also expose already-done rows and storage errors. These events carry the
-requested identity, classified outcome, and `tenant` identifier so hosts can
-alarm per tenant. Payloads and metadata contents are omitted. Bind the tenant
-in the repository's transaction-begin callback above for every tenant-bearing
-database phase, including the delivery driver's spawned phases. The package
-cannot detect a missing policy binding.
+`:missing` and `:failed`, and `[:ash_hooks, :delivery, :missing]`. Claim
+events also expose already-done rows and storage errors. These events carry
+the requested identity, classified outcome, and `tenant` identifier so hosts
+can alarm per tenant. Payloads and metadata contents are omitted.
+
+Bind the tenant in the repository's transaction-begin callback above for every
+tenant-bearing database phase, including the delivery driver's spawned phases.
+The package cannot detect a missing policy binding.
 
 Fanout completes its trigger for `:busy`, `:stale`, or a persisted pending retry.
 It does not re-enqueue a job. Schedule `AshHooks.fanout_pending/3` for every
@@ -195,14 +198,15 @@ CREATE POLICY engine_peers ON webhook_jobs.oban_peers
   FOR ALL TO my_app_oban_engine USING (true) WITH CHECK (true);
 ```
 
-The runtime role needs `SELECT` for Oban.Basic's unique-job lookup and
-`INSERT ... RETURNING`, `INSERT` for admission, and sequence `USAGE` for IDs.
-The unique path also takes a transaction-scoped advisory lock. The generated
+The runtime role needs `SELECT` for Oban.Basic's unique-job lookup and `INSERT
+... RETURNING`, `INSERT` for admission, and sequence `USAGE` for IDs. The
+unique path also takes a transaction-scoped advisory lock. The generated
 worker does not request conflict replacement, so insertion needs no `UPDATE`.
-Do not grant runtime `UPDATE`, `DELETE`, or access to `oban_peers`. A runtime
-connection can read and insert only its bound tenant's jobs and cannot run the
-queue engine. The engine role has policies over all job and peer rows; give it
-no access to the package's tenant ledgers.
+Do not grant runtime `UPDATE`, `DELETE`, or access to `oban_peers`.
+
+A runtime connection can read and insert only its bound tenant's jobs and
+cannot run the queue engine. The engine role has policies over all job and
+peer rows; give it no access to the package's tenant ledgers.
 
 Configure `MyApp.Repo`, the ledger repository shown above, with runtime-role
 credentials. Configure a separate repository with engine-role credentials and
@@ -256,19 +260,21 @@ writes one tenant key and never rewrites job args after insertion.
 Both instances use the PostgreSQL notifier and the same prefix. An available
 job's insert publishes on `webhook_jobs.oban_insert` through the inserting
 repository; PostgreSQL delivers the notification after commit. The engine
-instance listens on that prefix's channel regardless of its instance name.
-Its stager also polls for due scheduled and retryable jobs and notifies queues,
-so durable jobs remain discoverable after a missed notification. Do not use
-isolated notifiers for these separate instances.
+instance listens on that prefix's channel regardless of its instance name. Its
+stager also polls for due scheduled and retryable jobs and notifies queues, so
+durable jobs remain discoverable after a missed notification.
+
+Do not use isolated notifiers for these separate instances.
 
 Oban calls the worker's real `perform/1` without an ambient tenant binding.
 The job tenant supplies each package database phase's binding through
 `MyApp.Repo`; the engine repository only manages queue metadata. Ordinary
 retryable delivery outcomes snooze the trigger into Oban's `scheduled` state.
 An execution error, including a failed database finalization, becomes
-`retryable`, or `discarded` when the job exhausts its Oban attempts. Terminal
-delivery outcomes can complete the trigger because the delivery row owns the
-delivery result and retry ceiling.
+`retryable`, or `discarded` when the job exhausts its Oban attempts.
+
+Terminal delivery outcomes can complete the trigger because the delivery row
+owns the delivery result and retry ceiling.
 
 Host-scheduled recovery, retention, health, key-lifecycle, and registry sweeps
 must run per tenant and pass `tenant:`. A global scan cannot supply a tenant

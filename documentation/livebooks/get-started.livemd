@@ -8,7 +8,11 @@ SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
 SPDX-License-Identifier: MIT
 -->
 
-## You will learn
+This walkthrough is for developers integrating AshHooks into an Ash application.
+Run the cells to verify inbound webhooks and deliver signed outbound requests
+using SQLite and a WebHook Tester receiver.
+
+## What the tour covers
 
 * Configure verification for an HMAC header, a timestamped structured header with
   a replay window, an Ed25519 signature, a signed JWS body, and a sender that
@@ -27,22 +31,28 @@ SPDX-License-Identifier: MIT
 * Create inbound source records, resolve and verify their keys, and pause new requests
 * Apply request-scoped JSON policy and pause subscription fanout
 
-This notebook uses a real SQLite database and a WebHook Tester
-receiver, an open-source request-capture server. The notebook checks captured
-request bytes, headers, and signatures. Before evaluating cells, provision a receiver from a Git checkout with
-`docker compose -f ops/local/webhook-tester.compose.yaml up -d`, or reuse an
-existing receiver. Probe `http://127.0.0.1:52871/api/version`; set
-`LOCAL_WEBHOOK_TESTER_PORT` for both Compose and the notebook to choose another
-free loopback port. See the [local receiver guide](https://github.com/baselabs/ash_hooks/blob/main/ops/local/README.md).
-Do not restart another user's receiver or delete capture data.
-The notebook starts no server. PostgreSQL row security requires PostgreSQL;
-this SQLite notebook cannot exercise its policies. Use the
-[row-security guide](../tutorials/row-security.md)
-for repository binding, table policies, and per-tenant jobs.
-Works with AshHooks 3.18 and 4.x. The tour plays both sides of each webhook: it signs
-requests the way a sender would and verifies them the way your application does.
-Real senders, a production queue, and your HTTP endpoint come from your own
-application.
+This notebook uses a real SQLite database and a WebHook Tester receiver, an
+open-source request-capture server. The notebook checks captured request
+bytes, headers, and signatures. Before evaluating cells, provision a receiver
+from a Git checkout with `docker compose -f
+ops/local/webhook-tester.compose.yaml up -d`, or reuse an existing receiver.
+
+Probe `http://127.0.0.1:52871/api/version`; set `LOCAL_WEBHOOK_TESTER_PORT`
+for both Compose and the notebook to choose another free loopback port. See
+the [local receiver
+guide](https://github.com/baselabs/ash_hooks/blob/main/ops/local/README.md).
+Do not restart another user's receiver or delete capture data. The notebook
+starts no server.
+
+PostgreSQL row security requires PostgreSQL; this SQLite notebook cannot
+exercise its policies. Use the [row-security
+guide](../tutorials/row-security.md) for repository binding, table policies,
+and per-tenant jobs. The notebook pins the packages it runs in the setup cell.
+See [Compatibility](../topics/support/compatibility.md) for supported
+dependencies.
+
+The tour signs requests as a sender and verifies them as a receiver. Your
+application supplies its senders, queue, and HTTP endpoint.
 
 <!-- livebook:{"break_marks":true} -->
 
@@ -118,10 +128,10 @@ Each sender gets one provider module. `use AshHooks.Provider, verify: [...]`
 describes how the sender signs its requests; ash_hooks checks the options when
 the module compiles and generates the verification callbacks. The options come
 from the sender's documentation: the header, the algorithm, how the signature
-and secret are encoded, what is signed, and where the timestamp is. The
-[Verify any sender](../how-to/verify-any-sender.md)
-guide has recipes for common shapes, and `AshHooks.Provider.Scheme` documents
-every option.
+and secret are encoded, what is signed, and where the timestamp is.
+
+The [Verify any sender](../how-to/verify-any-sender.md) guide has recipes for
+common shapes, and `AshHooks.Provider.Scheme` documents every option.
 
 <!-- tested: livebook-get-started-4 -->
 ```elixir
@@ -966,11 +976,13 @@ In an HTTP application, forward the webhook route to `AshHooks.Plug` with the
 ledger resource and either a fixed `source:` or an endpoint `resolve:` MFA.
 Configure `AshHooks.BodyReader` on preceding `Plug.Parsers`; the plug uses its
 exact cached bytes, or reads the body itself when no parser ran. See the
-[get-started tutorial](../tutorials/get-started.md) for Phoenix wiring and tenant
-resolution. This executable tour uses the lower-level `AshHooks.Ingress.ingest/4`
-with the exact raw body and request headers. One call verifies the signature, stores the
-payload, deduplicates, claims the row under a lease, runs your handler, and
-records the outcome.
+[get-started tutorial](../tutorials/get-started.md) for Phoenix wiring and
+tenant resolution.
+
+This executable tour uses the lower-level `AshHooks.Ingress.ingest/4` with the
+exact raw body and request headers. One call verifies the signature, stores
+the payload, deduplicates, claims the row under a lease, runs your handler,
+and records the outcome.
 
 <!-- tested: livebook-get-started-9 -->
 ```elixir
@@ -2229,14 +2241,16 @@ nil = custody_endpoint.legacy_previous_secret_ref
 IO.puts("custody delivery, mixed-algorithm overlap, reissue, expiry, and destruction completed")
 ```
 
-Schedule both owner expiry and registry sweeps per tenant. Expiry controls slot
-removal; the signing deadline already excludes an expired key. The registry also
-recovers timed-out issues and deleted owners. To migrate existing byte slots,
-keep `secret_resolver` while running `adopt_keys/2` for every row; remove the byte
-resolver only after all occupied slots carry custody kinds. Then the compile-time
-`key_material: :custody_only` setting can refuse new byte sources. The
-[key guide](../how-to/key-custody.md)
-explains imports, canonical tenant equality, fingerprints, and operational recovery.
+Schedule both owner expiry and registry sweeps per tenant. Expiry controls
+slot removal; the signing deadline already excludes an expired key. The
+registry also recovers timed-out issues and deleted owners. To migrate
+existing byte slots, keep `secret_resolver` while running `adopt_keys/2` for
+every row; remove the byte resolver only after all occupied slots carry
+custody kinds.
+
+Then the compile-time `key_material: :custody_only` setting can refuse new
+byte sources. The [key guide](../how-to/key-custody.md) explains imports,
+canonical tenant equality, fingerprints, and operational recovery.
 
 ## Clean up
 

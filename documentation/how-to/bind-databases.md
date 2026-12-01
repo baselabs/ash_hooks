@@ -23,8 +23,9 @@ For example, start two instances of the same repo under `MyApp.LiveRepo` and
 the webhook resources and Oban tables in each database. Start one Oban
 instance per database with the shared repo module and its own
 `:get_dynamic_repo` callback. This wraps Oban's own repo calls, including
-polling and staging outside a request process. Job callbacks establish their
-own repository binding.
+polling and staging outside a request process.
+
+Job callbacks establish their own repository binding.
 
 In Oban testing mode, bind the repository in the process that calls
 `Oban.start_link/1` so the startup migration check queries the intended database.

@@ -110,12 +110,14 @@ replay_options = [
 
 Replay creates a missing delivery when the endpoint is enabled and an active
 subscription matches the event's type and filters. It preserves the event ID
-and uses the endpoint's pinned payload when it can establish the bytes.
-An existing terminal delivery is rearmed. Nonterminal deliveries and missing
+and uses the endpoint's pinned payload when it can establish the bytes. An
+existing terminal delivery is rearmed. Nonterminal deliveries and missing
 deliveries without an eligible endpoint or subscription count as `skipped`.
-Dry-run `count` reports eligible new deliveries. Check `created`, `re_sent`,
-`skipped`, and `errors` for the outcome. An unknown event returns
-`:event_not_found`. Missing or mismatched declarations fail before replay.
+Dry-run `count` reports eligible new deliveries.
+
+Check `created`, `re_sent`, `skipped`, and `errors` for the outcome. An
+unknown event returns `:event_not_found`. Missing or mismatched declarations
+fail before replay.
 
 To allow replay through filters and payload pins, migrate the event table with a
 nullable `:replay_context` map column and set `replay_context(:on)` in the
