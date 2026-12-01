@@ -5,7 +5,7 @@
 if Code.ensure_loaded?(Req.Request) do
   defmodule AshHooks.Egress.ReqAdapter do
     @moduledoc """
-    An optional Req 0.7 adapter using the pinned egress engine.
+    Sends Req requests through the pinned egress engine.
 
     Store the enrolled `AshHooks.Egress.Destination` in request private data
     under `:ash_hooks_destination`, and optional `AshHooks.Egress` options

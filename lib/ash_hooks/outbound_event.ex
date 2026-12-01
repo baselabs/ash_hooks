@@ -38,7 +38,9 @@ defmodule AshHooks.OutboundEvent do
   add the nullable `:replay_context` map column before enabling it. The
   default is `:off`. The column stores only metadata keys listed in the
   declaration's subscription resource `filter_attributes`, the list of
-  keys covered at capture, and payload-version information. Metadata
+  keys covered at capture, and payload-version information.
+
+  Metadata
   uses the outbox's portable JSON limits (32 levels and 1 MiB). If it
   cannot be captured within those limits, the event is still logged.
 

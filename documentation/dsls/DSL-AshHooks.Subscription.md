@@ -23,7 +23,9 @@ The extension injects: `event_types` (`{:array, :string}`, default
 `["*"]`), `endpoint_id` (uuid, the sole UUID-storage-compatible primary
 key of the `endpoint_resource`, under any attribute name), and `signing_mode`
 (`:legacy | :dual | :standard`, NULLABLE, with the outbound declaration's mode
-applying when unset). A subscription's own
+applying when unset).
+
+A subscription's own
 primary key follows the same single UUID-storage-compatible contract because
 outbound delivery rows store it in `subscription_id`. UUIDv7 keys satisfy
 this contract. Composite and non-UUID keys fail at DSL compilation with the
@@ -42,12 +44,16 @@ Events carry string types. You can declare `event_types` yourself,
 including as an array of strings, atoms or terms. Atom arrays may be open
 or constrained to the host's declared event names. Native `Ash.Type.NewType`
 subtypes of the string, atom and term elements, map and Boolean are supported.
-SQLite supports string and atom arrays, including element NewTypes. Term
+SQLite supports string and atom arrays, including element NewTypes.
+
+Term
 arrays and their element NewTypes are supported on PostgreSQL, ETS and
 Simple; SQLite's JSON array codec cannot carry Term binaries.
 When enabled, `paused` must be non-null. A nullable `event_types` value
 matches nothing. `event_filters`
-may be nullable or non-null; null filters match. Boolean, integer and map
+may be nullable or non-null; null filters match.
+
+Boolean, integer and map
 element arrays cannot carry arbitrary declared event names. These types and
 incompatible overrides fail resource verification. Your declaration replaces the
 generated attribute, including its constraints and default. Atom and string

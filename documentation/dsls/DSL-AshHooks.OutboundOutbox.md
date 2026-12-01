@@ -30,6 +30,7 @@ uses native `json` to preserve integer and float kinds; keep that generated
 column type. Subscription filters still use `jsonb`. The extension declares
 tenant-leading partial indexes on `next_attempt_at` for pending rows and
 `failed_at` for failed rows in the data layer's migration configuration.
+
 The upsert requires both INSERT and UPDATE grants and row
 security policies. Host hooks, notifiers, and database triggers may issue
 additional statements beyond publish's single package statement.
@@ -39,7 +40,9 @@ only reduces latency. Raw repository transactions, returned notifications the
 caller never sends, bulk suppression, and writes outside the publish action
 rely on that sweep. With `return_notifications?: true`, `AshHooks.publish/4`
 returns `{:ok, disposition, notifications}` for the caller to send after
-commit. Host notifiers and host hook notifications follow Ash's ordinary
+commit.
+
+Host notifiers and host hook notifications follow Ash's ordinary
 rules, including missed-notification warnings and errors.
 Inspection uses `list/2`; `prune/2` deletes only completed rows older than
 the configured deduplication horizon. Reusing an ID after pruning is a new

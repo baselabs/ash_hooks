@@ -33,7 +33,9 @@ The extension injects `url`, `status` (`:enabled | :disabled`), and four
 secret references (`secret_ref` required,
 `previous_secret_ref` / `legacy_secret_ref` / `legacy_previous_secret_ref`
 for rotation and the legacy envelope). All four are
-`AshHooks.Endpoint.SecretRef`. The type rejects secret-shaped literals
+`AshHooks.Endpoint.SecretRef`.
+
+The type rejects secret-shaped literals
 (`whsec_` / `whsk_` / `whpk_` prefixed material) at cast, on every write
 path including consumer-defined actions: secrets live behind consumer
 callbacks; store references to those secrets in the endpoint rows.
@@ -42,12 +44,16 @@ With `key_lifecycle :on`, a standard previous key signs only before its
 `previous_secret_retired_at`, even if the retirement sweep is delayed.
 A roll inside an active overlap returns `{:error, :overlap_active}`;
 use `expire_previous_secret/2` before rolling again immediately. An ended
-window permits rolling before the sweep. `default_overlap_seconds`
+window permits rolling before the sweep.
+
+`default_overlap_seconds`
 configures the overlap (86,400 seconds when unset), and optional
 `max_overlap_seconds` caps both rolling and retirement scheduling from now.
 A stored previous reference without a retirement time is an undated state:
 it keeps signing, the sweep skips it, and `roll_secret/2` refuses it with
-`{:error, :previous_secret_undated}`. Resolve it with
+`{:error, :previous_secret_undated}`.
+
+Resolve it with
 `schedule_previous_retirement/3` or `expire_previous_secret/2`. No retirement
 date is inferred when lifecycle tracking is adopted. Without lifecycle
 tracking, previous keys keep signing until their references are removed.
@@ -56,12 +62,15 @@ With `legacy_key_lifecycle :on` (requires `key_lifecycle :on`), the legacy
 slot follows the same lifecycle. Migrate its five nullable timestamps:
 `legacy_secret_created_at`, `legacy_secret_first_used_at`,
 `legacy_previous_secret_created_at`, `legacy_previous_secret_first_used_at`,
-and `legacy_previous_secret_retired_at`. The actions
+and `legacy_previous_secret_retired_at`.
+
+The actions
 `:mark_legacy_current_secret_used` and `:mark_legacy_previous_secret_used`
 record first use with the same reference fence. The lifecycle helpers
 accept `slot: :standard | :legacy`, defaulting to `:standard`, and operate
 only on the selected slot. Overlap defaults and caps apply to both slots.
 An empty legacy incumbent installs the new key without a previous key.
+
 With the legacy option off, no legacy timestamps or actions are injected.
 
 With `status_attribute` set, the extension uses that attribute instead of
@@ -92,12 +101,14 @@ With `custodian Module`, declare `key_registry Resource` and
 `key_lifecycle :on`. The registry uses `AshHooks.KeyRegistry`, the same
 transactional AshPostgres or AshSqlite data layer and repository for writes,
 with matching attribute tenancy.
+
 Migrate nullable `:term` columns `secret_kind` and `previous_secret_kind`;
 with legacy lifecycle also migrate `legacy_secret_kind` and
 `legacy_previous_secret_kind`. Each kind marks only its adjacent reference
 as custody-owned. A null kind leaves the slot under its host byte resolver.
 Host create and update actions refuse direct kind input. Direct reference
 writes require a byte resolver and never mark the slot as custody-owned.
+
 Signing reads the custodian from this resource and derives its canonical
 tenant inside the database transaction that reads the owner. Current and
 previous kinds may differ. Declare `secret_resolver {module, function}` for unmarked byte slots;
@@ -127,6 +138,7 @@ migrate existing byte slots with `adopt_keys/2`. These issuing operations
 refuse enclosing transactions before issuing anything. Storage runs outside
 transactions; owner changes and registry attachment commit together. A failed
 attempt retires its own issues, and the registry sweep recovers crashed issues.
+
 Without `secret_resolver`, ordinary create actions refuse direct references.
 
 Custody owners also receive the reserved `read_custody_owner` system action.
@@ -154,14 +166,14 @@ Configuration of this resource as the outbound webhook endpoint.
 
 
 <h3 id="endpoint-auto_disable">endpoint.auto_disable</h3>
-The sustained-failure auto-disable policy, beside the 410 rule: the
-health sweep (`AshHooks.EndpointHealth.sweep/3`) disables an endpoint
-whose trailing failure window meets the configured failure share with
-at least `min_attempts` of evidence, after one full `warning_interval_seconds`
-(default 60) from the stored warning time. The declaration injects the
-`disable_warned_at` marker column; migrate it with the declaration.
-Recovery below the warning band clears the marker. Re-enabling is an
-explicit application action.
+Use `AshHooks.EndpointHealth.sweep/3` to disable an endpoint after sustained
+failures. The trailing window must meet the configured failure share and
+`min_attempts`, and one full `warning_interval_seconds` (default 60) must
+elapse after the stored warning time.
+
+Migrate the `disable_warned_at` column with the declaration. Recovery below
+the warning band clears the marker. Re-enable through an explicit
+application action.
 
 
 

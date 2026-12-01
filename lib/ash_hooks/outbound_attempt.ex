@@ -15,19 +15,20 @@ defmodule AshHooks.OutboundAttempt do
         data_layer: AshPostgres.DataLayer,
         extensions: [AshHooks.OutboundAttempt]
 
-  The extension injects the attempt fields: the complete encoded delivery
-  key (`delivery_pk`), `endpoint_id`, `event_uuid`, `event_type`, the
-  attempt number (`attempt`), the outcome (`:succeeded | :failed_retryable |
-  :dead_letter`), the classified `reason`, `response_status`,
-  `response_snippet`, `response_headers` (allowlisted capture only),
-  `latency_ms`, `signing_key_ref` (a store reference, never secret material),
-  `test`, and `attempted_at`. Every attempted request, including one answered
-  with HTTP 410, records its duration and signing-key reference. A 410 disable
-  stored before 3.1.0 carries neither, so its finalization records both as nil.
-  The extension also injects
-  the `unique_attempt` identity on `[:delivery_pk, :attempt]`, which
-  makes the runtime's history writes idempotent per attempt. Your
-  migration carries the matching unique index.
+  The extension injects the encoded delivery key (`delivery_pk`),
+  `endpoint_id`, `event_uuid`, `event_type`, the attempt number (`attempt`),
+  the outcome (`:succeeded | :failed_retryable | :dead_letter`), the
+  classified `reason`, `response_status`, `response_snippet`,
+  `response_headers` (allowlisted capture only), `latency_ms`,
+  `signing_key_ref` (a store reference), `test`, and `attempted_at`.
+
+  An attempted request records its duration and signing-key reference,
+  including an HTTP 410 response. If a stored 410 disablement lacks those
+  values, finalization records both as nil.
+
+  The `unique_attempt` identity on `[:delivery_pk, :attempt]` makes history
+  writes idempotent per attempt. Add the matching unique index in your
+  migration.
 
   `outbound_attempt do record_signing_provenance :on end` additionally injects
   nullable `signing_key_refs`, the ordered native and host references that
@@ -40,7 +41,9 @@ defmodule AshHooks.OutboundAttempt do
   `response_capture: true` on the row): an opted-in capture bounds the
   bytes by the endpoint's `response_capture_max_bytes`, passes the
   package's redaction floor, and keeps only response header names in the
-  endpoint's `response_header_allowlist`. Without capture, the snippet is
+  endpoint's `response_header_allowlist`.
+
+  Without capture, the snippet is
   the fixed no-body summary grammar and `response_headers` is nil.
 
   The runtime writes through the injected `:record` machine action

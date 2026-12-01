@@ -24,7 +24,9 @@ defmodule AshHooks.InboundDelivery do
   digest, the fenced state machine's status/token/lease/attempts), the
   `unique_ingest` identity spanning provider + external event id + the
   declared scope slots, and the action primitives used by
-  `AshHooks.Ingress`. These include ingest, terminal malformed recording
+  `AshHooks.Ingress`.
+
+  These include ingest, terminal malformed recording
   (`:record_malformed`), claim/finalize/renew, payload redaction, bounded
   retention, and explicit legacy identity adoption. `:record_malformed` shares
   `:ingest`'s accept list and no-touch upsert identity, setting new rows to
@@ -33,6 +35,7 @@ defmodule AshHooks.InboundDelivery do
   The uniqueness identity must be backed by a unique index on the
   consumer's data layer. Storage-level uniqueness preserves one ledger row
   under concurrent ingests; the lease and token govern handler ownership.
+
   Scope slots
   must be non-nullable attributes: a nullable slot would make `nil` scope
   values distinct on SQL unique indexes and silently break dedup for
@@ -43,6 +46,7 @@ defmodule AshHooks.InboundDelivery do
   `AshHooks.Ingress.adopt_legacy_identity/3`. Adoption keeps one deterministic
   representative per canonical identity and marks every retained sibling
   terminal `:superseded`; those rows cannot be reaped into handler execution.
+
   Applying adoption requires a transaction-capable data layer and quiesced
   ingress and reapers. See the ordered upgrade in `UPGRADING.md`.
 
@@ -51,7 +55,9 @@ defmodule AshHooks.InboundDelivery do
   Legacy rows leave it null. Protected rows retain their unique-ingest
   identity through `AshHooks.Ingress.compact_replay_receipts/2` and are excluded
   from `AshHooks.Ingress.prune/2`. Compaction clears the terminal receipt's
-  payload and handler metadata. Restrict direct writes and deletes with host
+  payload and handler metadata.
+
+  Restrict direct writes and deletes with host
   action policies and database privileges.
 
   The injected actions are low-level primitives: the conditional gates
@@ -59,6 +65,7 @@ defmodule AshHooks.InboundDelivery do
   current token under an unexpired lease) live in the query filters that
   `AshHooks.Ingress` builds. Call the driver APIs to preserve those
   conditions; restrict direct access to the generated machine actions.
+
   Atomic writes use the private `:ash_hooks_fence_read` action so a host can
   prepare its primary read independently. For authorized compaction, apply the
   maintenance actor's read policy to `:ash_hooks_fence_read` as well as its
@@ -75,6 +82,7 @@ defmodule AshHooks.InboundDelivery do
   is `{Jason, :decode, []}`. Ingress carries one decoder through each request,
   including JWS protected headers, claims, and the delivered payload. Claims
   and delivery decode the same bytes without caching the result.
+
   Providers with a host-defined `decode_payload/1` need `decode_payload/2`
   before this option is configured; generated decoders use the policy directly.
   See `AshHooks.Provider.Conformance` for the provider test contract.

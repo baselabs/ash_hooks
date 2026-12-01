@@ -18,7 +18,9 @@ Keyless sources declare `remote_verification :on`. Migrate
 `:remote_key_revision` as a non-null integer defaulting to zero, and
 `:remote_key_trust_revision` as a nullable integer. Postgres uses bigint
 for revisions. Add the `:unique_remote_audience` index across all tenants.
-Only the enrollment action writes these fields. Restrict access to
+Only the enrollment action writes these fields.
+
+Restrict access to
 `:read_inbound_source`, `:enroll_remote_keys`, and `:guard_remote_keys`.
 
 Verification-first sources declare `verified_enrollment :on`. The tenant
@@ -26,7 +28,9 @@ source records immutable authority, enrollment, subject, topic and provider
 binding, with a revision of one at enrollment. The named read and guard
 actions run with the ingress actor. Use `:enroll_verified_source` to create
 the source and `:renew_verified_enrollment` to advance its revision. Pause
-and unpause also advance the revision. The host maintains its authorized
+and unpause also advance the revision.
+
+The host maintains its authorized
 subject index and provisions the `:unique_verified_enrollment` index across
 tenants. See the verification-first guide for migration columns.
 
@@ -60,7 +64,9 @@ Local machine actions include `:roll_secret`, `:schedule_previous_retirement`,
 `:expire_previous_secret`, `:register_public_key`, `:pause`, `:unpause`,
 `:mark_current_secret_used`, `:mark_previous_secret_used`, `:set_custody_keys`
 and `:read_custody_owner`. Secret-bearing arguments are sensitive. Direct
-kind input is refused on host create and update actions. Direct reference
+kind input is refused on host create and update actions.
+
+Direct reference
 input is always refused; use `create_source/3` to issue and attach
 references through the key registry.
 
