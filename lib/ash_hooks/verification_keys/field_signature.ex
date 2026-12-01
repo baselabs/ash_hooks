@@ -12,7 +12,7 @@ defmodule AshHooks.VerificationKeys.FieldSignature do
   @locator_path ~r/\ASimpleNotificationService-[0-9a-f]+\.pem\z/
 
   @derive {Inspect, only: [:facts, :unix_ms]}
-  defstruct [:fields, :facts, :unix_ms, :url, :signature]
+  defstruct [:fields, :facts, :unix_ms, :url, :signature, :payload]
 
   def candidate(body, decoder, format) do
     with {:ok, payload} <- decode(body, decoder),
@@ -25,7 +25,8 @@ defmodule AshHooks.VerificationKeys.FieldSignature do
          facts: Map.take(payload, @facts),
          unix_ms: unix_ms,
          url: url,
-         signature: signature
+         signature: signature,
+         payload: payload
        }}
     else
       {:error, _} = error -> error
@@ -93,6 +94,9 @@ defmodule AshHooks.VerificationKeys.FieldSignature do
   defp message?("Notification", message, :json) when is_binary(message),
     do: match?({:ok, _}, StrictJson.decode(message))
 
+  defp message?("Notification", message, :line_or_json),
+    do: message?("Notification", message, :line) or message?("Notification", message, :json)
+
   # The two controls have fixed field positions. A multiline Message cannot
   # move a delimiter because each of the following signed values is one line.
   defp message?(type, message, _format) when type != "Notification",
@@ -102,10 +106,13 @@ defmodule AshHooks.VerificationKeys.FieldSignature do
 
   def verify(body, ctx, key, format) do
     with {:ok, candidate} <- candidate(body, decoder(ctx), format),
-         :ok <- Signature.rsa(canonical(candidate.fields), candidate.signature, key) do
+         :ok <- verify(candidate, key) do
       {:ok, %SignedTimestamp{facts: candidate.facts, unix_ms: candidate.unix_ms}}
     end
   end
+
+  def verify(%__MODULE__{} = candidate, key),
+    do: Signature.rsa(canonical(candidate.fields), candidate.signature, key)
 
   defp canonical(fields) do
     fields

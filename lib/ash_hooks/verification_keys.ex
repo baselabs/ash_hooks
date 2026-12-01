@@ -2,8 +2,9 @@ defmodule AshHooks.VerificationKeys do
   @moduledoc false
 
   alias AshHooks.{Inbound, Info, Phase, PrimaryKey, Provider, RemoteKeyProfile}
-  alias AshHooks.Provider.Scheme
-  alias AshHooks.VerificationKeys.{Cache, FieldSignature, Jws, StrictJson}
+  alias AshHooks.Provider.{Scheme, Signature}
+  alias AshHooks.RemoteKeyProfile.Verified
+  alias AshHooks.VerificationKeys.{Cache, FieldSignature, Jwks, Jws, StrictJson}
 
   def remote?(%{verification_keys: {:remote, _}}), do: true
   def remote?(_inbound), do: false
@@ -29,9 +30,11 @@ defmodule AshHooks.VerificationKeys do
     System.convert_time_unit(started, :native, :millisecond) + profile.timeout_ms
   end
 
-  def check_body(%{max_body_bytes: limit}, body) do
-    if byte_size(body) <= limit, do: :ok, else: {:error, :malformed_payload}
-  end
+  def check_body(%{max_body_bytes: limit}, body)
+      when is_binary(body) and byte_size(body) <= limit,
+      do: :ok
+
+  def check_body(_profile, _body), do: {:error, :malformed_payload}
 
   def decoder(decoder, strict \\ &StrictJson.decode/1) do
     fn bytes ->
@@ -49,27 +52,92 @@ defmodule AshHooks.VerificationKeys do
     url = source.remote_url || profile.url
     audience = source.remote_audience || profile.audience
 
-    with :ok <- require_audience(audience),
-         {:ok, candidate} <- Jws.candidate(body, context.json_decoder, kind),
-         :ok <- enforce_binding(candidate, profile, audience),
+    with {:ok, {candidate, _, _} = selection} <-
+           prepare_jws(profile, body, context.json_decoder, kind, {url, audience}),
          :ok <- confirm_selector(source.provider, body, context, {:kid, candidate.kid}) do
-      {:ok, {candidate, kind, url, audience}}
+      {:ok, selection}
     end
   end
 
   def prepare(%{format: :x509} = profile, source, body, context) do
     %{signature: {:sns_v2, format}} = source.provider.__ash_hooks_scheme__()
 
-    with {:ok, candidate} <- FieldSignature.candidate(body, context.json_decoder, format),
-         {:ok, region} <- enrolled_region(candidate, profile, context[:bound_topic]),
-         true <- FieldSignature.locator?(candidate.url, region),
+    with {:ok, candidate} <-
+           prepare_field(profile, body, context.json_decoder, format, context[:bound_topic]),
          :ok <-
            confirm_selector(source.provider, body, context, {:certificate_url, candidate.url}) do
+      {:ok, candidate}
+    end
+  end
+
+  def verify(profile, body, decoder, deadline) do
+    with :ok <- remaining(deadline),
+         :ok <- check_body(profile, body),
+         {:ok, candidate} <- prepare_profile(profile, body, decoder),
+         {:ok, key} <- key(profile, nil, candidate, deadline),
+         verdict = verify_candidate(candidate, body, key),
+         :ok <- remaining(deadline),
+         :ok <- verdict,
+         {:ok, identity, _control} <- authenticated(candidate, profile, deadline) do
+      {:ok, verified(profile, candidate, identity)}
+    end
+  end
+
+  defp prepare_profile(%{format: :x509} = profile, body, decoder),
+    do: prepare_field(profile, body, decoder, :line_or_json, nil)
+
+  defp prepare_profile(%{format: :jwks} = profile, body, decoder),
+    do: prepare_jws(profile, body, decoder, profile.algorithms, {profile.url, profile.audience})
+
+  defp prepare_jws(profile, body, decoder, kinds, {url, audience}) do
+    with :ok <- require_audience(audience),
+         {:ok, candidate} <- Jws.candidate(body, decoder, kinds),
+         :ok <- enforce_binding(candidate, profile, audience) do
+      {:ok, {candidate, url, audience}}
+    end
+  end
+
+  defp prepare_field(profile, body, decoder, format, topic) do
+    with {:ok, candidate} <- FieldSignature.candidate(body, decoder, format),
+         {:ok, region} <- enrolled_region(candidate, profile, topic),
+         true <- FieldSignature.locator?(candidate.url, region) do
       {:ok, candidate}
     else
       false -> {:error, :invalid_signature}
       error -> error
     end
+  end
+
+  defp verify_candidate(%FieldSignature{} = candidate, _body, key),
+    do: FieldSignature.verify(candidate, key)
+
+  defp verify_candidate({%Jws{kind: kind}, _url, _audience}, body, key) do
+    # Preflight already checked that the host decoder agrees with the strict parse.
+    with {:ok, _} <-
+           Signature.jws(body, key, alg: Jwks.algorithm(kind), json_decoder: &StrictJson.decode/1),
+         do: :ok
+  end
+
+  defp verified(profile, %FieldSignature{} = candidate, identity) do
+    %Verified{
+      profile: profile.name,
+      format: :x509,
+      source: candidate.facts["TopicArn"],
+      identity: identity,
+      signed_at_ms: candidate.unix_ms,
+      payload: candidate.payload
+    }
+  end
+
+  defp verified(profile, {candidate, _url, audience}, identity) do
+    %Verified{
+      profile: profile.name,
+      format: :jwks,
+      source: {profile.issuer, audience},
+      identity: identity,
+      signed_at_ms: nil,
+      payload: candidate.claims
+    }
   end
 
   defp require_audience(nil), do: {:error, :key_unavailable}
@@ -87,7 +155,7 @@ defmodule AshHooks.VerificationKeys do
     exclusive_enrollment(ledger, inbound, profile, &(topic in &1.topics))
   end
 
-  def check_exclusive(ledger, %{source_record: nil} = inbound, profile, {_, _, _, audience}) do
+  def check_exclusive(ledger, %{source_record: nil} = inbound, profile, {_, _, audience}) do
     exclusive_enrollment(ledger, inbound, profile, fn other ->
       other.issuer == profile.issuer and other.audience == audience
     end)
@@ -136,11 +204,11 @@ defmodule AshHooks.VerificationKeys do
     end
   end
 
-  def key(profile, _source, %FieldSignature{url: url}, deadline),
+  def key(profile, _record, %FieldSignature{url: url}, deadline),
     do: Cache.lookup(profile, url, nil, {:certificate, profile.fixture_time_ms}, deadline)
 
-  def key(profile, source, {candidate, kind, url, _audience}, deadline) do
-    case Cache.lookup(profile, url, enrollment(source.record), {candidate.kid, kind}, deadline) do
+  def key(profile, record, {%Jws{kid: kid, kind: kind}, url, _audience}, deadline) do
+    case Cache.lookup(profile, url, enrollment(record), {kid, kind}, deadline) do
       {:error, :algorithm_mismatch} -> {:error, :invalid_signature}
       result -> result
     end
@@ -155,7 +223,7 @@ defmodule AshHooks.VerificationKeys do
     end
   end
 
-  def authenticated({candidate, _kind, _url, audience}, profile, deadline) do
+  def authenticated({candidate, _url, audience}, profile, deadline) do
     with :ok <- enforce_binding(candidate, profile, audience),
          {:ok, identity} <- Scheme.payload_identity(candidate.claims),
          :ok <- remaining(deadline) do

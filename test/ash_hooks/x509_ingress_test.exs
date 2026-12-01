@@ -115,11 +115,12 @@ if Code.ensure_loaded?(Plug.Test) do
     import ExUnit.Callbacks
     import ExUnit.CaptureLog
 
-    alias AshHooks.{Info, Ingress, Phase}
+    alias AshHooks.{Info, Ingress, Phase, RemoteKeyProfile}
 
     alias AshHooks.Errors.Invalid.{InvalidSignature, StaleTimestamp, UnknownSource}
     alias AshHooks.Errors.Unknown.{KeyUnavailable, ReplayStoreUnavailable}
     alias AshHooks.Inbound.RouteBinding
+    alias AshHooks.RemoteKeyProfile.Verified
     alias AshHooks.Test.{HttpReceiver, RegistryRepo, RemoteKeyEnrollment}
     alias AshHooks.VerificationKeys.Cache
     alias AshHooks.X509IngressTest.{Domain, Host, Sender}
@@ -166,6 +167,15 @@ if Code.ensure_loaded?(Plug.Test) do
       [
         {:captured_deliveries,
          "all six captured bodies run through direct and Plug ingress with one live leaf", []},
+        {:verify_only, "verify-only returns SNS evidence and leaves controls to the caller",
+         [auto: true]},
+        {:verify_only_refusals, "verify-only rejects malformed or out-of-profile SNS bodies", []},
+        {:verify_only_runtime, "verify-only uses current SNS enrollment and its whole deadline",
+         [runtime: :peers]},
+        {:verify_only_historical, "verify-only accepts SNS messages older than seven days",
+         [at: @instant + 8 * 86_400_000]},
+        {:verify_only_json, "verify-only accepts a signed multiline JSON message",
+         [rollover: true]},
         {:runtime_enrollment,
          "runtime SNS enrollment gates key retrieval, cached keys and confirmation recovery",
          [runtime: :peers, auto: true]},
@@ -322,6 +332,135 @@ if Code.ensure_loaded?(Plug.Test) do
       assert_receive {:http_received, %{method: "GET", path: ^path, headers: %{"host" => @host}}}
 
       refute_receive {:http_received, _}, 50
+    end
+
+    def verify_only(ctx) do
+      bytes = fixture("03-Notification.body")
+      payload = Jason.decode!(bytes)
+      topic = payload["TopicArn"]
+      {:ok, signed_at, 0} = DateTime.from_iso8601(payload["Timestamp"])
+      signed_at_ms = DateTime.to_unix(signed_at, :millisecond)
+
+      assert {:ok,
+              %Verified{
+                profile: :publisher,
+                format: :x509,
+                source: ^topic,
+                identity: identity,
+                signed_at_ms: ^signed_at_ms,
+                payload: ^payload
+              } = verified} = RemoteKeyProfile.verify(ctx.ledger, :publisher, bytes)
+
+      refute inspect(verified) =~ "payload:"
+      refute inspect(verified) =~ payload["Message"]
+
+      assert {:ok, %Verified{payload: %{"Type" => "SubscriptionConfirmation"} = control}} =
+               RemoteKeyProfile.verify(
+                 ctx.ledger,
+                 :publisher,
+                 fixture("01-SubscriptionConfirmation.body")
+               )
+
+      assert control == ctx.original
+      assert_receive {:http_received, %{path: path}}
+      assert path == ctx.cert_path
+      refute_receive {:http_received, _}, 30
+      assert [[0]] == ctx.db.repo.query!("SELECT count(*) FROM #{ctx.db.table}_receipts").rows
+
+      assert [[0]] ==
+               ctx.db.repo.query!("SELECT count(*) FROM #{ctx.db.table}_subscriptions").rows
+
+      assert {:ok, :created, %{external_event_id: ^identity}} =
+               Ingress.ingest(ctx.ledger, :events, bytes, %{})
+    end
+
+    def verify_only_refusals(ctx) do
+      bytes = fixture("03-Notification.body")
+      payload = Jason.decode!(bytes)
+      verify = &RemoteKeyProfile.verify(ctx.ledger, :publisher, &1)
+
+      assert {:ok, {:error, :key_unavailable}} = ctx.db.repo.transaction(fn -> verify.(bytes) end)
+
+      assert_raise ArgumentError, ~r/unknown remote key profile :missing/, fn ->
+        RemoteKeyProfile.verify(ctx.ledger, :missing, bytes)
+      end
+
+      assert {:error, :key_unavailable} =
+               RemoteKeyProfile.verify(ctx.ledger, :publisher, bytes, nil)
+
+      for bad <- [nil, "{", :binary.copy("x", 1_048_577)] do
+        assert {:error, :malformed_payload} = verify.(bad)
+      end
+
+      assert {:error, :malformed_payload} =
+               RemoteKeyProfile.verify(ctx.ledger, :publisher, bytes,
+                 json_decoder: fn _ -> {:ok, %{}} end
+               )
+
+      for {field, value, reason} <- [
+            {"TopicArn", payload["TopicArn"] <> "-outside", :unknown_source},
+            {"SigningCertURL", payload["SigningCertURL"] <> "?extra=1", :invalid_signature},
+            {"Message", "not JSON\nSubject\nforged", :malformed_payload}
+          ] do
+        assert {:error, ^reason} = verify.(Jason.encode!(Map.put(payload, field, value)))
+      end
+
+      refute_receive {:http_received, _}, 30
+
+      assert {:error, :invalid_signature} =
+               verify.(Jason.encode!(%{payload | "Message" => "tampered"}))
+
+      assert_receive {:http_received, %{method: "GET"}}
+    end
+
+    def verify_only_runtime(ctx) do
+      bytes = fixture("03-Notification.body")
+      verify = fn -> RemoteKeyProfile.verify(ctx.ledger, :publisher, bytes) end
+      profile = Info.remote_key_profile(ctx.ledger, :publisher)
+      topic = ctx.original["TopicArn"]
+
+      RemoteKeyEnrollment.put(:publisher, fn -> raise "unavailable enrollment" end)
+      assert {:error, :key_unavailable} = verify.()
+
+      RemoteKeyEnrollment.put(:publisher, fn ->
+        Process.sleep(profile.timeout_ms + 10)
+        [topics: [topic]]
+      end)
+
+      assert {:error, :key_unavailable} = verify.()
+      refute_receive {:http_received, _}, 30
+
+      RemoteKeyEnrollment.put(:publisher, topics: [topic])
+      RemoteKeyEnrollment.put(:secondary, topics: [topic])
+      assert {:ok, %Verified{source: ^topic}} = verify.()
+      assert_receive {:http_received, %{method: "GET"}}
+    end
+
+    def verify_only_historical(ctx) do
+      bytes = fixture("03-Notification.body")
+      profile = Info.remote_key_profile(ctx.ledger, :publisher)
+
+      assert {:ok, %Verified{signed_at_ms: sent}} =
+               RemoteKeyProfile.verify(ctx.ledger, :publisher, bytes)
+
+      assert profile.fixture_time_ms - sent > 7 * 86_400_000
+      assert {:error, %StaleTimestamp{}} = Ingress.ingest(ctx.ledger, :events, bytes, %{})
+    end
+
+    def verify_only_json(ctx) do
+      message = "{\n  \"hello\": \"world\"\n}"
+
+      payload =
+        "03-Notification"
+        |> fixture_json()
+        |> Map.delete("Subject")
+        |> Map.put("Message", message)
+        |> signed(private_key("server.key"))
+
+      assert {:ok, %Verified{payload: %{"Message" => ^message}}} =
+               RemoteKeyProfile.verify(ctx.ledger, :publisher, Jason.encode!(payload),
+                 json_decoder: &Jason.decode/1
+               )
     end
 
     def runtime_enrollment(ctx) do

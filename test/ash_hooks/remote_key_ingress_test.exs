@@ -318,7 +318,7 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
       unquote(tags)
 
       alias Ash.Resource.Info
-      alias AshHooks.{InboundSource, Ingress}
+      alias AshHooks.{InboundSource, Ingress, RemoteKeyProfile}
 
       alias AshHooks.Errors.Invalid.{
         InvalidSignature,
@@ -328,6 +328,7 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
       }
 
       alias AshHooks.Errors.Unknown.KeyUnavailable
+      alias AshHooks.RemoteKeyProfile.Verified
       alias AshHooks.Test.RemoteKeyEnrollment
       alias AshHooks.Test.RemoteKeyReceiver, as: Receiver
       alias AshHooks.Test.RemoteKeyResources, as: Resources
@@ -365,6 +366,7 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
       end
 
       unquote(static_cases())
+      unquote(verify_only_cases())
       unquote(enrollment_cases())
       unquote(runtime_cases())
       unquote(race_cases())
@@ -374,6 +376,66 @@ defmodule AshHooks.RemoteKeyIngressTest.Cases do
       unquote(tables())
 
       if Code.ensure_loaded?(Plug.Test), do: unquote(plug_cases())
+    end
+  end
+
+  defp verify_only_cases do
+    quote do
+      test "verify-only binds JWS claims to the JWKS profile before fetching", ctx do
+        {jwk, signing} = Receiver.key("current")
+        payload = %{claims("deployment") | "aud" => ["deployment"]}
+
+        verify = fn claims ->
+          RemoteKeyProfile.verify(ctx.static, :publisher, token(signing, claims))
+        end
+
+        for {claim, value} <- [{"iss", "other"}, {"aud", "other"}] do
+          assert {:error, :invalid_signature} = verify.(Map.put(payload, claim, value))
+        end
+
+        refute_receive {:jwks_request, _, _}, 20
+        task = Task.async(fn -> verify.(payload) end)
+        assert_receive {:jwks_request, peer, "GET /keys HTTP/1.1" <> _}, 1_000
+        Receiver.reply(peer, Receiver.encode_jwks([jwk]))
+
+        assert {:ok,
+                %Verified{
+                  profile: :publisher,
+                  format: :jwks,
+                  source: {"publisher", "deployment"},
+                  identity: "jws-payload-sha256:v1:" <> _,
+                  signed_at_ms: nil,
+                  payload: ^payload
+                }} = Task.await(task)
+
+        assert {:error, :stale_timestamp} = verify.(Map.put(payload, "exp", 1))
+        {_other, wrong_signing} = Receiver.key("other")
+
+        assert {:error, :invalid_signature} =
+                 RemoteKeyProfile.verify(ctx.static, :publisher, token(wrong_signing, payload))
+
+        assert Ash.read!(ctx.static) == []
+        refute_receive {:jwks_request, _, _}, 20
+      end
+
+      test "verify-only requires a profile audience for JWKS", ctx do
+        ledger = Module.concat(__MODULE__, VerifyOnlyLedger)
+        on_exit(fn -> Resources.drop(ledger) end)
+
+        Resources.compile_ledger(ledger, Repo, @layer, @table <> "_static", nil, :runtime, nil)
+
+        RemoteKeyEnrollment.put(:publisher,
+          url: ctx.receiver.origin <> "/keys",
+          issuer: "publisher"
+        )
+
+        {_jwk, signing} = Receiver.key("current")
+
+        assert {:error, :key_unavailable} =
+                 RemoteKeyProfile.verify(ledger, :publisher, token(signing, claims("deployment")))
+
+        refute_receive {:jwks_request, _, _}, 20
+      end
     end
   end
 

@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `AshHooks.RemoteKeyProfile.verify/4` verifies SNS SignatureVersion 2 and
+  compact JWS messages received outside Ingress. It returns
+  `AshHooks.RemoteKeyProfile.Verified` evidence so callers can apply their
+  own replay, age and retention policies.
+
 ## [3.17.0] - 2026-11-30
 
 ### Added

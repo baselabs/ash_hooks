@@ -2584,7 +2584,7 @@ defmodule AshHooks.Ingress do
          verify_ctx = remote_context(verify_ctx, ctx, profile, body),
          {:ok, candidate} <- VerificationKeys.prepare(profile, source, body, verify_ctx),
          :ok <- VerificationKeys.check_exclusive(ledger, inbound, profile, candidate),
-         {:ok, key} <- VerificationKeys.key(profile, source, candidate, deadline),
+         {:ok, key} <- VerificationKeys.key(profile, source.record, candidate, deadline),
          {:ok, facts} <- remote_verdict(source, body, verify_ctx, key, inbound, deadline),
          {:ok, identity, control} <- VerificationKeys.authenticated(candidate, profile, deadline) do
       {:ok, %{source | remote_identity: identity, verified_control: control}, facts}

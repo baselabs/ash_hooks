@@ -1008,6 +1008,26 @@ routes. Keep the same audience for the same enrollment and allocate a new
 audience for a new ownership assignment. Redrive uses the first receipt's
 payload and provider alias.
 
+### Verify outside Ingress
+
+Use `AshHooks.RemoteKeyProfile.verify/4` for provider messages received through
+another transport, such as a queue, stream or file drop. Declare the profile
+on a resource and start `AshHooks.VerificationKeys.Cache` under your supervisor.
+An inbound route declaration is optional. Call the verifier outside a database
+transaction, with the provider's original body and the profile chosen by your
+application.
+
+The returned `AshHooks.RemoteKeyProfile.Verified` contains the enrolled source,
+the same identity Ingress derives, and the payload. For SNS, it includes the
+signed send time and the full envelope, including subscription confirmations.
+Only use signature-covered SNS fields as proof. For compact JWS it includes
+the verified claims and leaves `signed_at_ms` unset. The issuer's signed `exp`
+and `nbf` limits still apply.
+
+Your consumer owns replay protection, acceptable message age, retention and
+control handling. Verification does not write a delivery receipt or run a
+handler. You can use the returned `identity` in your consumer's receipt store.
+
 ## Key rotation
 
 For declaration-level key sources, rotate a shared secret or public key without

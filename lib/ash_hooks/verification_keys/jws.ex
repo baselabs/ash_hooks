@@ -4,17 +4,17 @@ defmodule AshHooks.VerificationKeys.Jws do
   alias AshHooks.RemoteKeyProfile
   alias AshHooks.VerificationKeys.Jwks
 
-  @enforce_keys [:kid, :claims]
-  defstruct [:kid, :claims]
+  @enforce_keys [:kid, :kind, :claims]
+  defstruct @enforce_keys
 
-  def candidate(body, decoder, kind) do
+  def candidate(body, decoder, kinds) do
     with {:ok, header, encoded_claims, encoded_signature} <- parts(body),
-         {:ok, kid} <- protected_kid(header, decoder, kind),
+         {:ok, kid, kind} <- protected_key(header, decoder, List.wrap(kinds)),
          {:ok, signature} <- segment(encoded_signature, 683),
          true <- signature_size?(kind, byte_size(signature)),
          {:ok, claims_bytes} <- segment(encoded_claims, 1_048_576),
          {:ok, claims} when is_map(claims) <- decoder.(claims_bytes) do
-      {:ok, %__MODULE__{kid: kid, claims: claims}}
+      {:ok, %__MODULE__{kid: kid, kind: kind, claims: claims}}
     else
       _ -> invalid()
     end
@@ -22,7 +22,7 @@ defmodule AshHooks.VerificationKeys.Jws do
 
   def kid(body, decoder, kind) do
     with {:ok, header, _payload, _signature} <- parts(body),
-         {:ok, kid} <- protected_kid(header, decoder, kind) do
+         {:ok, kid, ^kind} <- protected_key(header, decoder, [kind]) do
       {:ok, {:kid, kid}}
     end
   end
@@ -46,14 +46,14 @@ defmodule AshHooks.VerificationKeys.Jws do
     end
   end
 
-  defp protected_kid(header, decoder, kind) do
+  defp protected_key(header, decoder, kinds) do
     with {:ok, bytes} <- segment(header, 4_096),
          {:ok, %{"kid" => kid, "alg" => alg} = protected} when is_binary(alg) <-
            decoder.(bytes),
-         true <- alg == Jwks.algorithm(kind),
+         kind when not is_nil(kind) <- Enum.find(kinds, &(Jwks.algorithm(&1) == alg)),
          true <- RemoteKeyProfile.identifier?(kid, 128),
          true <- allowed_extensions?(protected) do
-      {:ok, kid}
+      {:ok, kid, kind}
     else
       _ -> invalid()
     end

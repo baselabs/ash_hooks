@@ -158,6 +158,7 @@
       "lib/ash_hooks/provider/verified_facts.ex",
       "lib/ash_hooks/remote_key_profile.ex",
       "lib/ash_hooks/remote_key_profile/enrollment.ex",
+      "lib/ash_hooks/remote_key_profile/verified.ex",
       "lib/ash_hooks/repo_binding.ex",
       "lib/ash_hooks/signer.ex",
       "lib/ash_hooks/signing.ex",

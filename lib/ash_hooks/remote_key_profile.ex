@@ -9,8 +9,8 @@ defmodule AshHooks.RemoteKeyProfile do
   algorithms and retrieval work and version the cache namespace.
   """
 
-  alias AshHooks.Egress
-  alias AshHooks.RemoteKeyProfile.Enrollment
+  alias AshHooks.{Egress, Info, Provider, VerificationKeys}
+  alias AshHooks.RemoteKeyProfile.{Enrollment, Verified}
   alias AshHooks.VerificationKeys.{FieldSignature, Jwks, X509}
 
   @derive {Inspect, except: [:url, :issuer, :audience, :topics, :tls_cacerts]}
@@ -63,6 +63,59 @@ defmodule AshHooks.RemoteKeyProfile do
           allow_loopback?: boolean(),
           __spark_metadata__: term()
         }
+
+  @type option :: {:json_decoder, (binary() -> {:ok, Verified.json_value()} | {:error, term()})}
+
+  @doc """
+  Verifies a provider message against a named profile on `resource`.
+
+  Start `AshHooks.VerificationKeys.Cache` in your supervision tree. The call
+  resolves current enrollment, verifies the message and returns its evidence
+  without writing an InboundDelivery or dispatching a handler or control.
+  Call outside a database transaction. An undeclared profile raises
+  `ArgumentError`.
+
+  For an SNS subscription that delivers to SQS, pass the original SNS
+  envelope from the queue message body (with SNS raw message delivery off).
+
+      AshHooks.RemoteKeyProfile.verify(MyApp.WebhookReceipt, :sns_signing, sqs_message.body)
+
+  The caller enforces replay, age and retention policies. SNS supplies an
+  authenticated send time. JWKS has no profile-defined send time, so
+  `signed_at_ms` is `nil`. A JWS outside its issuer's signed `exp`/`nbf`
+  validity interval returns `{:error, :stale_timestamp}`.
+
+  `:json_decoder` accepts a one-argument decoder and defaults to
+  `Jason.decode/1`. Its result must agree with the strict decoder.
+  """
+  @spec verify(Ash.Resource.t(), atom(), binary(), [option()]) ::
+          {:ok, Verified.t()}
+          | {:error,
+             :malformed_payload
+             | :invalid_signature
+             | :unknown_source
+             | :key_unavailable
+             | :stale_timestamp}
+  def verify(resource, profile_name, raw_body, opts \\ []) do
+    started = System.monotonic_time()
+
+    profile =
+      Info.remote_key_profile(resource, profile_name) ||
+        raise(ArgumentError, "unknown remote key profile #{inspect(profile_name)}")
+
+    verify_profile(resource, profile, raw_body, opts, VerificationKeys.deadline(profile, started))
+  end
+
+  defp verify_profile(resource, profile, body, opts, deadline) do
+    with {:ok, profile} <- resolve(profile),
+         :ok <- VerificationKeys.outside_transaction(resource, nil) do
+      decoder = Keyword.get(opts, :json_decoder, &Jason.decode/1)
+      decoder = VerificationKeys.decoder(&Provider.decode_json(&1, decoder))
+      VerificationKeys.verify(profile, body, decoder, deadline)
+    end
+  catch
+    _, _ -> {:error, :key_unavailable}
+  end
 
   @doc false
   def validate(profile) do
