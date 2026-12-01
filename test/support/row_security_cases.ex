@@ -1078,6 +1078,7 @@ defmodule AshHooks.Test.RowSecurityCases do
     assert {:ok, %{attempts: 2}} =
              EndpointHealth.stats(ctx.attempt,
                endpoint_id: opts[:endpoint_id],
+               now: opts[:now],
                scope: Map.new(list_opts)
              )
 
