@@ -113,7 +113,18 @@ defmodule AshHooks.Payload do
 
   defp normalize_example(_node, value), do: {:ok, value}
 
-  defp fetch_example(map, nil, string), do: Map.fetch(map, string)
+  defp fetch_example(map, nil, string) do
+    keys =
+      Enum.filter(Map.keys(map), fn
+        key when is_atom(key) -> Atom.to_string(key) == string
+        key -> key == string
+      end)
+
+    case keys do
+      [key] -> Map.fetch(map, key)
+      _ambiguous_or_missing -> :error
+    end
+  end
 
   defp fetch_example(map, atom, string) do
     case {Map.fetch(map, atom), Map.fetch(map, string)} do

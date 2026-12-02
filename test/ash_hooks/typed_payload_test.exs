@@ -196,7 +196,6 @@ defmodule AshHooks.TypedPayloadTest do
 
   property "the owned wire representation conforms to its 2020-12 schema across all closed types" do
     contract = contract()
-    {:ok, example} = Payload.example(contract)
 
     schema =
       JSV.build!(
@@ -210,36 +209,81 @@ defmodule AshHooks.TypedPayloadTest do
     check all(
             label <- member_of(["é", " ", "a", "中"]),
             count <- integer(-10..10),
+            sign <- member_of([-1, 1]),
+            coefficient <- integer(0..99),
+            exponent <- integer(-2..2),
             units <- integer(0..9),
             confirmed <- boolean(),
             state <- member_of([:open, :closed]),
+            days <- integer(-40_000..40_000),
+            micros <- integer(0..3_155_759_999_999_999),
+            seconds <- integer(0..3_155_759_999),
+            uuid_prefix <- integer(0..4_294_967_295),
             attempts <- list_of(integer(1..4), min_length: 1, max_length: 4),
             transfer? <- boolean(),
-            nullable? <- boolean()
+            note <- one_of([constant(nil), string(:alphanumeric, max_length: 16)])
           ) do
+      id = uuid(uuid_prefix)
+
       method =
         if transfer? do
-          %Ash.Union{type: :transfer, value: %Transfer{account: example.id}}
+          %Ash.Union{type: :transfer, value: %Transfer{account: id}}
         else
           %Ash.Union{type: :card, value: %Card{kind: :card, verified: confirmed}}
         end
 
-      data = %{
-        example
-        | label: label,
-          count: count,
-          units: Decimal.new(units),
-          confirmed: confirmed,
-          state: state,
-          attempts: attempts,
-          method: method,
-          note: if(nullable?, do: nil, else: %TestPayload{body: "note"})
+      data = %Data{
+        label: label,
+        count: count,
+        amount: Decimal.new(sign, coefficient, exponent),
+        units: Decimal.new(units),
+        confirmed: confirmed,
+        state: state,
+        day: Date.add(~D[2000-01-01], days),
+        at: DateTime.from_unix!(micros, :microsecond),
+        settled_at: DateTime.from_unix!(seconds),
+        id: id,
+        attempts: attempts,
+        method: method,
+        note: if(note, do: %TestPayload{body: note})
       }
 
       assert {:ok, bytes} = Payload.encode(contract, data, @occurred_at)
       assert {:ok, _decoded, @occurred_at} = Payload.decode(contract, bytes)
       assert {:ok, _} = JSV.validate(Jason.decode!(bytes), schema)
     end
+  end
+
+  test "the decimal wire format preserves a negative amount and canonicalizes signed zero" do
+    contract = contract()
+    {:ok, example} = Payload.example(contract)
+    schema = JSV.build!(Payload.schema(contract))
+
+    for {value, expected} <- [{"-0.50", "-0.50"}, {"-0.00", "0.00"}] do
+      data = %{example | amount: Decimal.new(value)}
+      assert {:ok, bytes} = Payload.encode(contract, data, @occurred_at)
+      assert {:ok, _decoded, @occurred_at} = Payload.decode(contract, bytes)
+
+      json = Jason.decode!(bytes)
+      assert json["data"]["amount"] == expected
+      assert {:ok, _} = JSV.validate(json, schema)
+    end
+
+    zero = %{example | amount: Decimal.new("0.00")}
+    assert {:ok, bytes} = Payload.encode(contract, zero, @occurred_at)
+    signed_zero = String.replace(bytes, ~s("amount":"0.00"), ~s("amount":"-0.00"))
+    assert {:error, :invalid_payload_data} = Payload.decode(contract, signed_zero)
+    assert {:error, _} = JSV.validate(Jason.decode!(signed_zero), schema)
+  end
+
+  test "an example for a variant with an injected tag accepts an atom key" do
+    contract = contract()
+    account = contract.example.id
+    variant = %{kind: "transfer", account: account}
+    contract = %{contract | example: %{contract.example | method: variant}}
+
+    assert {:ok, %Data{method: %Ash.Union{type: :transfer, value: %Transfer{account: ^account}}}} =
+             Payload.example(contract)
   end
 
   test "codepoint length includes untrimmed whitespace and decimal precision excludes 11" do
@@ -331,29 +375,21 @@ defmodule AshHooks.TypedPayloadTest do
       Payload.compile("order.paid", %Version{version: 1, data: cyclic, example: %{child: nil}})
     end
 
-    {type, constraints} =
-      Enum.reduce(1..31, {:boolean, []}, fn _, {type, constraints} ->
-        {{:array, type}, [max_length: 1, nil_items?: false, items: constraints]}
-      end)
-
-    deep = Module.concat(__MODULE__, DeepPayload)
-
-    Module.create(
-      deep,
-      quote do
-        use Ash.TypedStruct
-
-        typed_struct do
-          field :child, unquote(Macro.escape(type)),
-            constraints: unquote(Macro.escape(constraints))
-        end
-      end,
-      Macro.Env.location(__ENV__)
-    )
+    beyond_limit = nested_array_version(31)
 
     assert_raise ArgumentError, ~r/exceeds depth/, fn ->
-      Payload.compile("order.paid", %Version{version: 1, data: deep, example: %{child: nil}})
+      Payload.compile("order.paid", beyond_limit)
     end
+  end
+
+  test "the compiler and decoder accept 32 containers including the envelope" do
+    version = nested_array_version(30)
+    contract = Payload.compile("order.paid", version)
+    nested = version.example.child
+
+    assert {:ok, %{child: ^nested} = data} = Payload.example(contract)
+    assert {:ok, bytes} = Payload.encode(contract, data, @occurred_at)
+    assert {:ok, ^data, @occurred_at} = Payload.decode(contract, bytes)
   end
 
   test "Spark refuses a missing ordered transform and an example outside its contract" do
@@ -397,5 +433,34 @@ defmodule AshHooks.TypedPayloadTest do
   defp contract do
     {:ok, contract} = Payload.fetch(Payload.contracts(Emitter, :"order.paid"), 1)
     contract
+  end
+
+  defp uuid(prefix) do
+    hex = prefix |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(8, "0")
+    hex <> "-b2b2-43c3-84d4-e5e5e5e5e5e5"
+  end
+
+  defp nested_array_version(arrays) do
+    {type, constraints, value} =
+      Enum.reduce(1..arrays, {:boolean, [], true}, fn _, {type, constraints, value} ->
+        {{:array, type}, [max_length: 1, nil_items?: false, items: constraints], [value]}
+      end)
+
+    module = Module.concat(__MODULE__, "NestedArray#{arrays}")
+
+    Module.create(
+      module,
+      quote do
+        use Ash.TypedStruct
+
+        typed_struct do
+          field :child, unquote(Macro.escape(type)),
+            constraints: unquote(Macro.escape(constraints))
+        end
+      end,
+      Macro.Env.location(__ENV__)
+    )
+
+    %Version{version: 1, data: module, example: %{child: value}}
   end
 end

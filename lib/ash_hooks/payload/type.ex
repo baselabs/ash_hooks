@@ -21,10 +21,8 @@ defmodule AshHooks.Payload.Type do
     end
   end
 
-  defp compile_type(_type, _constraints, depth, _ancestors) when depth > @max_depth,
-    do: invalid!("payload exceeds depth #{@max_depth}")
-
   defp compile_type({:array, item_type}, constraints, depth, ancestors) do
+    check_container_depth!(depth)
     limit = bound!(constraints, :max_length)
     min = min_length!(constraints)
 
@@ -58,6 +56,7 @@ defmodule AshHooks.Payload.Type do
 
     with {:module, ^module} <- Code.ensure_compiled(module),
          true <- TypedStruct.Dsl in TypedStruct.Info.extensions(module) do
+      check_container_depth!(depth)
       require_keys!(constraints, [])
 
       fields =
@@ -71,6 +70,10 @@ defmodule AshHooks.Payload.Type do
     else
       _other -> invalid!("unsupported Ash payload type #{inspect(module)}")
     end
+  end
+
+  defp check_container_depth!(depth) do
+    if depth > @max_depth, do: invalid!("payload exceeds depth #{@max_depth}")
   end
 
   defp union(constraints, depth, ancestors) do
