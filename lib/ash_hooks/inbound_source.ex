@@ -72,6 +72,7 @@ defmodule AshHooks.InboundSource do
   """
 
   alias AshHooks.Custody.PublicKey
+  alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.InboundSource.VerifiedEnrollment
   alias AshHooks.{KeyLifecycle, Keys, Phase, PrimaryKey, Tenancy}
   alias AshHooks.VerificationKeys.Source, as: RemoteSource
@@ -221,7 +222,7 @@ defmodule AshHooks.InboundSource do
       )
       |> case do
         %Ash.BulkResult{status: :success, records: [row]} -> {:ok, row}
-        %Ash.BulkResult{status: :success, records: []} -> {:error, :rolled_underneath}
+        %Ash.BulkResult{status: :success, records: []} -> {:error, RolledUnderneath.exception([])}
         %Ash.BulkResult{errors: [error | _]} -> {:error, error}
       end
     end
@@ -230,63 +231,65 @@ defmodule AshHooks.InboundSource do
   @source %Spark.Dsl.Section{
     name: :inbound_source,
     describe: "An inbound source with key enrollment and a durable provider allowlist.",
-    schema: [
-      ledger: [
-        type: :module,
-        required: true,
-        doc: "The InboundDelivery resource this source feeds."
-      ],
-      source_attribute: [
-        type: :atom,
-        default: :source,
-        doc: "Attribute holding the inbound declaration name."
-      ],
-      scope: [
-        type: {:list, {:tuple, [:atom, :any, :keyword_list]}},
-        default: [],
-        doc:
-          "Locally declared {name, type, constraints} scope attributes, matching the ledger's scope_identity."
-      ],
-      providers: [
-        type: :keyword_list,
-        required: true,
-        doc: "Provider alias to module allowlist. Rows store aliases."
-      ],
-      verified_enrollment: [
-        type: {:in, [:off, :on]},
-        default: :off,
-        doc: "Store immutable binding and revision for verification-first source resolution."
-      ],
-      remote_verification: [
-        type: {:in, [:off, :on]},
-        default: :off,
-        doc:
-          "Use keyless remote verification enrollment instead of local verification and custody lifecycle actions."
-      ],
-      custodian: [
-        type: :module,
-        doc: "The AshHooks.Custody implementation, required for local keys."
-      ],
-      custody_tenant_key: [
-        type: :mfa,
-        doc: "Canonical custody tenant hook for a tenant type without built-in canonicalization."
-      ],
-      key_registry: [
-        type: :module,
-        doc: """
-        KeyRegistry resource with the same transactional data layer and repository
-        for writes, and matching attribute tenancy. Required for local keys.
-        """
-      ],
-      max_overlap_seconds: [
-        type: :pos_integer,
-        doc: "Maximum permitted overlap in seconds, at least the effective default."
-      ],
-      default_overlap_seconds: [
-        type: :non_neg_integer,
-        doc: "Default overlap in seconds. Defaults to 86,400; zero is a hard cut."
-      ]
-    ] ++ AshHooks.KeyLifecycle.Hooks.schema()
+    schema:
+      [
+        ledger: [
+          type: :module,
+          required: true,
+          doc: "The InboundDelivery resource this source feeds."
+        ],
+        source_attribute: [
+          type: :atom,
+          default: :source,
+          doc: "Attribute holding the inbound declaration name."
+        ],
+        scope: [
+          type: {:list, {:tuple, [:atom, :any, :keyword_list]}},
+          default: [],
+          doc:
+            "Locally declared {name, type, constraints} scope attributes, matching the ledger's scope_identity."
+        ],
+        providers: [
+          type: :keyword_list,
+          required: true,
+          doc: "Provider alias to module allowlist. Rows store aliases."
+        ],
+        verified_enrollment: [
+          type: {:in, [:off, :on]},
+          default: :off,
+          doc: "Store immutable binding and revision for verification-first source resolution."
+        ],
+        remote_verification: [
+          type: {:in, [:off, :on]},
+          default: :off,
+          doc:
+            "Use keyless remote verification enrollment instead of local verification and custody lifecycle actions."
+        ],
+        custodian: [
+          type: :module,
+          doc: "The AshHooks.Custody implementation, required for local keys."
+        ],
+        custody_tenant_key: [
+          type: :mfa,
+          doc:
+            "Canonical custody tenant hook for a tenant type without built-in canonicalization."
+        ],
+        key_registry: [
+          type: :module,
+          doc: """
+          KeyRegistry resource with the same transactional data layer and repository
+          for writes, and matching attribute tenancy. Required for local keys.
+          """
+        ],
+        max_overlap_seconds: [
+          type: :pos_integer,
+          doc: "Maximum permitted overlap in seconds, at least the effective default."
+        ],
+        default_overlap_seconds: [
+          type: :non_neg_integer,
+          doc: "Default overlap in seconds. Defaults to 86,400; zero is a hard cut."
+        ]
+      ] ++ AshHooks.KeyLifecycle.Hooks.schema()
   }
 
   use Spark.Dsl.Extension,

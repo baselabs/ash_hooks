@@ -6,10 +6,17 @@ defmodule AshHooks.Test.KeyIssuingCases do
   @moduledoc false
   import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1]
-  alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.{Endpoint, KeyRegistry, Signing}
+  alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.KeyRegistry.{Storage, Transitions}
-  alias AshHooks.Test.{CustodySigningCases, InboundSourceCases, KeyRegistryCases, RealReceiver}
+  alias AshHooks.Test.{
+    CustodySigningCases,
+    Dsl,
+    InboundSourceCases,
+    KeyLifecycleHookCases,
+    KeyRegistryCases,
+    RealReceiver
+  }
 
   @kind {:standard_webhooks, :v1}
   @clock ~U[2026-11-14 12:00:00.000000Z]
@@ -96,10 +103,11 @@ defmodule AshHooks.Test.KeyIssuingCases do
 
   def key_lifecycle_hooks(ctx) do
     resource = Module.concat(ctx.endpoint, KeyLifecycleHooks)
+
     configured =
       ctx
       |> optional_endpoint_table()
-      |> AshHooks.Test.KeyLifecycleHookCases.configure(:endpoint_table)
+      |> KeyLifecycleHookCases.configure(:endpoint_table)
 
     compile_owner(configured, resource,
       custodian: AshHooks.Test.IssuingCustodian,
@@ -108,7 +116,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
       native_signing: :optional
     )
 
-    AshHooks.Test.KeyLifecycleHookCases.exercise(configured, resource, Endpoint)
+    KeyLifecycleHookCases.exercise(configured, resource, Endpoint)
   end
 
   def invalid_key_lifecycle_hooks(ctx) do
@@ -125,7 +133,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
       configured = Map.put(ctx, :owner_actions, wrong_action)
 
       errors =
-        AshHooks.Test.Dsl.errors(fn ->
+        Dsl.errors(fn ->
           compile_owner(configured, resource, before_key_attach: name)
         end)
 
@@ -652,7 +660,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
 
     if ctx[:source_owner?] do
       assert {:error, _} = AshHooks.InboundSource.unpause(owner, tenant: 17)
-      assert {:error, :rolled_underneath} = AshHooks.InboundSource.pause(owner, tenant: 18)
+      assert {:error, %RolledUnderneath{}} = AshHooks.InboundSource.pause(owner, tenant: 18)
       assert {:error, :tenant_required} = AshHooks.InboundSource.pause(owner)
     end
   end
@@ -909,6 +917,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
         assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}, 15_000
         assert Enum.any?(rows(ctx), &(&1.state == :issued))
       end
+
       assert Ash.read!(resource, tenant: 17, authorize?: false) == []
       sweep!(ctx)
       assert Enum.all?(rows(ctx), &(&1.state == :destroyed))

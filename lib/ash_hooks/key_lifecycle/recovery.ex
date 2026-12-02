@@ -5,6 +5,7 @@
 defmodule AshHooks.KeyLifecycle.Recovery do
   @moduledoc false
 
+  alias Ash.Type.UUIDv7
   alias AshHooks.{Custody, Errors, Tenancy}
   alias AshHooks.Endpoint.SecretRef
   alias AshHooks.KeyRegistry.{Storage, Transitions}
@@ -62,7 +63,7 @@ defmodule AshHooks.KeyLifecycle.Recovery do
         {:ok, resolves?(owner, ref, opts)}
 
       {:ok, "ahk_" <> uuid} ->
-        case Ash.Type.UUIDv7.cast_input(uuid, []) do
+        case UUIDv7.cast_input(uuid, []) do
           {:ok, _} -> managed_usable?(owner, ref, kind, opts)
           _ -> {:ok, false}
         end

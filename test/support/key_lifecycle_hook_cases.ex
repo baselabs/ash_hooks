@@ -94,11 +94,13 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
         actions
       end
 
+    tenant_id = Macro.var(:tenant_id, nil)
+
     quote do
       policies do
         policy action(unquote(actions)) do
           forbid_unless(AshHooks.Test.KeyLifecyclePolicy)
-          authorize_if expr(tenant_id == ^actor(:write_tenant))
+          authorize_if expr(unquote(tenant_id) == ^actor(:write_tenant))
         end
 
         policy always() do
@@ -440,6 +442,7 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
 
       assert {:error, %Ash.Error.Forbidden{}} =
                create(api, resource, opts ++ [generate: @kind, fixture_account: "denied"])
+
       assert {:error, %Ash.Error.Forbidden{}} = api.reissue_secret(row, opts)
 
       assert {:error, %Ash.Error.Forbidden{}} =
@@ -482,7 +485,8 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
              Endpoint.roll_secret(enabled, denied ++ [new_secret_ref: "denied-byte-ref"])
 
     assert {:ok, byte_owner} =
-             Endpoint.roll_secret(enabled,
+             Endpoint.roll_secret(
+               enabled,
                opts ++ [new_secret_ref: "missing-byte-ref", overlap_seconds: 0]
              )
 

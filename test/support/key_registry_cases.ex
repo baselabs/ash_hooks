@@ -6,8 +6,8 @@ defmodule AshHooks.Test.KeyRegistryCases do
   @moduledoc false
   import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1]
-  alias AshHooks.Errors.Invalid.RolledUnderneath
   alias Ash.Resource.Info
+  alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.KeyRegistry
   alias AshHooks.KeyRegistry.{Storage, Transitions}
 
@@ -1097,7 +1097,7 @@ defmodule AshHooks.Test.KeyRegistryCases do
 
   defp refusal_preserves_transaction(ctx, custody?) do
     for slot <- [:standard, :legacy],
-        reason <- [:overlap_active, :previous_secret_undated, :rolled_underneath] do
+        reason <- [:overlap_active, :previous_secret_undated, :stale_generation] do
       check_refusal(ctx, custody?, slot, reason)
     end
   end
@@ -1107,7 +1107,7 @@ defmodule AshHooks.Test.KeyRegistryCases do
     owner = refused_owner(ctx, custody?, slot)
     at = if reason == :previous_secret_undated, do: nil, else: DateTime.add(@clock, 60)
     owner = update!(owner, %{fields.previous_ref => "old-host-ref", fields.retired_at => at})
-    if reason == :rolled_underneath, do: update!(owner, %{fields.ref => "concurrent-host-ref"})
+    if reason == :stale_generation, do: update!(owner, %{fields.ref => "concurrent-host-ref"})
     marker = "committed-#{owner.id}"
 
     assert {:ok, :continued} =
@@ -1120,7 +1120,7 @@ defmodule AshHooks.Test.KeyRegistryCases do
     assert Ash.get!(ctx.endpoint, owner.id, authorize?: false, tenant: 17).url =~ marker
   end
 
-  defp assert_refusal(result, :rolled_underneath),
+  defp assert_refusal(result, :stale_generation),
     do: assert({:error, %RolledUnderneath{}} = result)
 
   defp assert_refusal(result, reason), do: assert({:error, ^reason} = result)

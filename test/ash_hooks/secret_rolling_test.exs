@@ -89,6 +89,7 @@ defmodule AshHooks.SecretRollingTest do
   use ExUnit.Case, async: false
 
   alias AshHooks.Delivery, as: DeliveryRuntime
+  alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.Test.Repo
 
   @endpoints "secret_rolling_endpoints"
@@ -387,7 +388,7 @@ defmodule AshHooks.SecretRollingTest do
     {:ok, _} =
       AshHooks.Endpoint.roll_secret(endpoint, new_secret_ref: "ref-first", overlap_seconds: 60)
 
-    assert {:error, :rolled_underneath} =
+    assert {:error, %RolledUnderneath{}} =
              AshHooks.Endpoint.roll_secret(endpoint,
                new_secret_ref: "ref-second",
                overlap_seconds: 60

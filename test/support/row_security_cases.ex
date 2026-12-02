@@ -69,7 +69,6 @@ defmodule AshHooks.Test.RowSecurityCases do
   import ExUnit.Assertions
   require Ash.Tracer
   import ExUnit.Callbacks, only: [on_exit: 1, start_supervised!: 1]
-  alias AshHooks.Errors.Invalid.RolledUnderneath
   alias Ash.Error.{Forbidden, Framework, Invalid}
   alias Ash.Error.Invalid.{InvalidActionType, NoSuchAction}
   alias Ash.Resource.Info
@@ -86,6 +85,7 @@ defmodule AshHooks.Test.RowSecurityCases do
     PrimaryKey
   }
 
+  alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.KeyRegistry.Transitions
   alias AshHooks.Test.Documentation, as: Docs
   alias AshHooks.Test.RealReceiver

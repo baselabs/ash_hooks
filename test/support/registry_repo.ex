@@ -5,13 +5,14 @@
 defmodule AshHooks.Test.RegistryRepo do
   @moduledoc false
   use AshSqlite.Repo, otp_app: :ash_hooks
+  alias AshHooks.Test.KeyLifecycleHookCases
 
   defoverridable transaction: 2
 
   @impl Ecto.Repo
   def transaction(fun, opts) do
     result = super(fun, opts)
-    AshHooks.Test.KeyLifecycleHookCases.commit_reply(result)
+    KeyLifecycleHookCases.commit_reply(result)
   end
 
   @impl AshSqlite.Repo

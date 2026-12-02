@@ -5,6 +5,8 @@
 defmodule AshHooks.KeyLifecycle.Transaction do
   @moduledoc false
 
+  alias Ash.Error.Forbidden
+  alias Ash.Resource.Info
   alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.Errors.Unknown.{CommitUnknown, UnknownError}
   alias AshHooks.KeyLifecycle.Hooks
@@ -66,7 +68,7 @@ defmodule AshHooks.KeyLifecycle.Transaction do
         do: access ++ [read_action: :read_custody_owner, authorize_query?: false],
         else: access
 
-    if Ash.Resource.Info.authorizers(resource) != [] and opts[:authorize?] != false do
+    if Info.authorizers(resource) != [] and opts[:authorize?] != false do
       authorized_atomic_write(query, action, params, access)
     else
       Ash.bulk_update(query, action, params, access)
@@ -86,7 +88,7 @@ defmodule AshHooks.KeyLifecycle.Transaction do
           %Ash.BulkResult{status: :success, records: []} ->
             %Ash.BulkResult{
               status: :error,
-              errors: [Ash.Error.Forbidden.exception([])]
+              errors: [Forbidden.exception([])]
             }
 
           result ->

@@ -13,11 +13,13 @@ defmodule AshHooks.TestPostgres.Repo do
     otp_app: :ash_hooks,
     warn_on_missing_ash_functions?: false
 
+  alias AshHooks.Test.KeyLifecycleHookCases
+
   defoverridable transaction: 2
 
   def transaction(fun, opts) do
     result = super(fun, opts)
-    AshHooks.Test.KeyLifecycleHookCases.commit_reply(result)
+    KeyLifecycleHookCases.commit_reply(result)
   end
 
   def min_pg_version, do: %Version{major: 16, minor: 0, patch: 0}

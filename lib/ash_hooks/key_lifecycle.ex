@@ -81,16 +81,19 @@ defmodule AshHooks.KeyLifecycle do
   defp roll_reference(endpoint, opts) do
     resource = endpoint.__struct__
 
-    if Storage.custodian(resource) &&
-         is_nil(Extension.get_opt(resource, [:endpoint], :secret_resolver)) do
-      {:error, :secret_resolver_required}
-    else
-      with :ok <- validate_roll(resource, opts) do
-        Transaction.run(endpoint, :roll_secret, opts, nil, fn ->
-          roll_in_transaction(endpoint, opts)
-        end)
-      end
+    with :ok <- require_byte_resolver(resource),
+         :ok <- validate_roll(resource, opts) do
+      Transaction.run(endpoint, :roll_secret, opts, nil, fn ->
+        roll_in_transaction(endpoint, opts)
+      end)
     end
+  end
+
+  defp require_byte_resolver(resource) do
+    if Storage.custodian(resource) &&
+         is_nil(Extension.get_opt(resource, [:endpoint], :secret_resolver)),
+       do: {:error, :secret_resolver_required},
+       else: :ok
   end
 
   def validate_roll(resource, opts) do
@@ -165,8 +168,12 @@ defmodule AshHooks.KeyLifecycle do
 
   defp overlap_available(endpoint, fields, now) do
     case {Map.fetch!(endpoint, fields.previous_ref), Map.fetch!(endpoint, fields.retired_at)} do
-      {nil, _deadline} -> :ok
-      {_ref, nil} -> {:error, :previous_secret_undated}
+      {nil, _deadline} ->
+        :ok
+
+      {_ref, nil} ->
+        {:error, :previous_secret_undated}
+
       {_ref, deadline} ->
         if DateTime.compare(deadline, now) == :gt, do: {:error, :overlap_active}, else: :ok
     end
@@ -276,11 +283,14 @@ defmodule AshHooks.KeyLifecycle do
     with {:ok, opts} <- Transaction.options(resource, opts),
          :ok <- require_lifecycle(resource, fields) do
       Transaction.run(endpoint, :expire_previous_secret, opts, nil, fn ->
-        with {:ok, current} <- Transaction.read_owner(endpoint, opts[:tenant], true) do
-          expire_unchanged(current, endpoint, opts, fields)
-        end
+        expire_in_transaction(endpoint, opts, fields)
       end)
     end
+  end
+
+  defp expire_in_transaction(endpoint, opts, fields) do
+    with {:ok, current} <- Transaction.read_owner(endpoint, opts[:tenant], true),
+         do: expire_unchanged(current, endpoint, opts, fields)
   end
 
   defp expire_unchanged(nil, _endpoint, _opts, _fields),
@@ -387,17 +397,22 @@ defmodule AshHooks.KeyLifecycle do
   end
 
   defp retire_if_absent(before, ref, opts) do
-    with {:ok, persisted} <- Transaction.read_owner(before, opts[:tenant], false) do
-      if Transitions.holds_ref?(persisted, ref) do
-        {:ok, []}
-      else
-        case Transitions.retire(before.__struct__, ref, Transitions.now(opts), opts) do
-          :ok -> {:ok, [ref]}
-          {:error, error} -> Ash.DataLayer.rollback(before.__struct__, error)
-        end
-      end
+    resource = before.__struct__
+
+    case Transaction.read_owner(before, opts[:tenant], false) do
+      {:ok, persisted} -> retire_unheld_ref(resource, persisted, ref, opts)
+      {:error, error} -> Ash.DataLayer.rollback(resource, error)
+    end
+  end
+
+  defp retire_unheld_ref(resource, persisted, ref, opts) do
+    if Transitions.holds_ref?(persisted, ref) do
+      {:ok, []}
     else
-      {:error, error} -> Ash.DataLayer.rollback(before.__struct__, error)
+      case Transitions.retire(resource, ref, Transitions.now(opts), opts) do
+        :ok -> {:ok, [ref]}
+        {:error, error} -> Ash.DataLayer.rollback(resource, error)
+      end
     end
   end
 

@@ -5,9 +5,9 @@
 defmodule AshHooks.KeyIssuing do
   @moduledoc false
 
-  alias AshHooks.KeyRegistry.{Storage, Transitions}
   alias AshHooks.Errors.Unknown.CommitUnknown
   alias AshHooks.KeyLifecycle.Transaction
+  alias AshHooks.KeyRegistry.{Storage, Transitions}
   alias AshHooks.Phase
   require Ash.Query
   require Ash.Expr

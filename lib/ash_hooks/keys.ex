@@ -7,8 +7,8 @@ defmodule AshHooks.Keys do
   alias Ash.Resource.Info
   alias AshHooks.Custody.PublicKey
   alias AshHooks.Errors.Invalid.RolledUnderneath
-  alias AshHooks.KeyLifecycle.{Recovery, Transaction}
   alias AshHooks.{KeyIssuing, KeyLifecycle, Phase, PrimaryKey}
+  alias AshHooks.KeyLifecycle.{Recovery, Transaction}
   alias AshHooks.KeyRegistry.{Storage, Transitions}
   alias Spark.Dsl.Extension
 
@@ -18,17 +18,17 @@ defmodule AshHooks.Keys do
          :ok <- require_custody(resource),
          :ok <- KeyLifecycle.validate_roll(resource, opts),
          {:ok, spec, disclosure} <- input(opts, Keyword.get(opts, :slot, :standard), resource) do
-      result =
-        KeyIssuing.run(owner, :roll_secret, [spec], opts, fn [issued] ->
-          opts =
-            Keyword.merge(opts, new_secret_ref: issued.ref, new_secret_kind: issued.kind)
-
-          with {:ok, rolled, retired} <- KeyLifecycle.roll_in_transaction(owner, opts),
-               do: {:ok, rolled, retired, []}
-        end)
-
-      disclose(result, disclosure)
+      owner
+      |> KeyIssuing.run(:roll_secret, [spec], opts, &roll_issued(owner, &1, opts))
+      |> disclose(disclosure)
     end
+  end
+
+  defp roll_issued(owner, [issued], opts) do
+    opts = Keyword.merge(opts, new_secret_ref: issued.ref, new_secret_kind: issued.kind)
+
+    with {:ok, rolled, retired} <- KeyLifecycle.roll_in_transaction(owner, opts),
+         do: {:ok, rolled, retired, []}
   end
 
   def enable_native(%resource{} = owner, opts) do
@@ -120,18 +120,21 @@ defmodule AshHooks.Keys do
          :ok <- Transaction.check_generation(current, expected, fields),
          {:ok, kind} <- current_kind(current, fields),
          {:ok, spec, disclosure} <- generate(kind, slot, resource) do
-      result =
-        KeyIssuing.run(owner, :reissue_secret, [spec], opts, fn issued ->
-          values = current_values(issued, fields, opts)
+      write = &reissue_owner(owner, &1, expected, fields, opts)
 
-          with {:ok, current} <- Transaction.read_owner(owner, opts[:tenant], true),
-               :ok <- Transaction.check_generation(current, expected, fields),
-               {:ok, updated} <- replace(current, [], values, opts) do
-            {:ok, updated, [], [expected]}
-          end
-        end)
+      owner
+      |> KeyIssuing.run(:reissue_secret, [spec], opts, write)
+      |> disclose(disclosure)
+    end
+  end
 
-      disclose(result, disclosure)
+  defp reissue_owner(owner, issued, expected, fields, opts) do
+    values = current_values(issued, fields, opts)
+
+    with {:ok, current} <- Transaction.read_owner(owner, opts[:tenant], true),
+         :ok <- Transaction.check_generation(current, expected, fields),
+         {:ok, updated} <- replace(current, [], values, opts) do
+      {:ok, updated, [], [expected]}
     end
   end
 
@@ -188,19 +191,7 @@ defmodule AshHooks.Keys do
   end
 
   defp adopt_specs(owner, [], opts) do
-    Transaction.run(owner, :adopt_keys, opts, nil, fn ->
-      case Transaction.read_owner(owner, opts[:tenant], true) do
-        {:ok, nil} ->
-          {:error, RolledUnderneath.exception([])}
-
-        {:ok, current} ->
-          with :ok <- Transaction.authorize_noop(current, :set_custody_keys, %{}, opts),
-               do: {:ok, current, []}
-
-        error ->
-          error
-      end
-    end)
+    Transaction.run(owner, :adopt_keys, opts, nil, fn -> authorize_adoption(owner, opts) end)
   end
 
   defp adopt_specs(owner, specs, opts) do
@@ -212,6 +203,20 @@ defmodule AshHooks.Keys do
     KeyIssuing.run(owner, :adopt_keys, specs, opts, fn issued ->
       write_custody(owner, fence, KeyIssuing.attributes(issued), opts)
     end)
+  end
+
+  defp authorize_adoption(owner, opts) do
+    case Transaction.read_owner(owner, opts[:tenant], true) do
+      {:ok, nil} ->
+        {:error, RolledUnderneath.exception([])}
+
+      {:ok, current} ->
+        with :ok <- Transaction.authorize_noop(current, :set_custody_keys, %{}, opts),
+             do: {:ok, current, []}
+
+      error ->
+        error
+    end
   end
 
   defp dated_previous(owner) do
@@ -284,19 +289,22 @@ defmodule AshHooks.Keys do
          {:ok, opts} <- Transaction.options(resource, opts),
          :ok <- require_custody(resource),
          {:ok, specs, disclosure} <- create_specs(resource, opts) do
-      operation =
-        if Storage.section(resource) == :inbound_source,
-          do: :create_source,
-          else: :create_with_key
-
-      result =
-        KeyIssuing.run(resource, operation, specs, opts, fn issued ->
-          with {:ok, row} <- create_owner(resource, attrs, issued, opts),
-               do: {:ok, row, [], []}
-        end)
-
-      disclose(result, disclosure)
+      resource
+      |> create_with_specs(attrs, specs, opts)
+      |> disclose(disclosure)
     end
+  end
+
+  defp create_with_specs(resource, attrs, specs, opts) do
+    operation =
+      if Storage.section(resource) == :inbound_source,
+        do: :create_source,
+        else: :create_with_key
+
+    KeyIssuing.run(resource, operation, specs, opts, fn issued ->
+      with {:ok, row} <- create_owner(resource, attrs, issued, opts),
+           do: {:ok, row, [], []}
+    end)
   end
 
   defp create_specs(resource, opts) do

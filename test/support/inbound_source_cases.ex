@@ -154,6 +154,7 @@ defmodule AshHooks.Test.InboundSourceCases do
     AnswerCustodian,
     CustodySigningCases,
     KeyIssuingCases,
+    KeyLifecycleHookCases,
     KeyRegistryCases,
     OtherSourceProvider,
     SignedBodyProvider,
@@ -940,9 +941,9 @@ defmodule AshHooks.Test.InboundSourceCases do
 
   def key_lifecycle_hooks(ctx) do
     resource = Module.concat(ctx.source, KeyLifecycleHooks)
-    configured = AshHooks.Test.KeyLifecycleHookCases.configure(ctx, :source_table)
+    configured = KeyLifecycleHookCases.configure(ctx, :source_table)
     compile_source(configured, resource, [])
-    AshHooks.Test.KeyLifecycleHookCases.exercise(configured, resource, InboundSource)
+    KeyLifecycleHookCases.exercise(configured, resource, InboundSource)
   end
 
   def two_tenants(ctx) do
@@ -1236,7 +1237,7 @@ defmodule AshHooks.Test.InboundSourceCases do
                  headers: %{"x-signature" => signature}
                })
 
-      assert {:error, :rolled_underneath} =
+      assert {:error, %RolledUnderneath{}} =
                InboundSource.register_public_key(row, row.public_key,
                  tenant: other,
                  kind: :ed25519

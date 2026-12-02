@@ -7,8 +7,10 @@ defmodule AshHooks.KeyLifecycle.Hooks do
   use Spark.Dsl.Verifier
 
   alias Ash.Resource.Info
+  alias Ash.Scope.ToOpts
   alias AshHooks.{Custody, KeyLifecycle, PrimaryKey}
   alias AshHooks.Endpoint.SecretRef
+  alias AshHooks.KeyLifecycle.Transaction
   alias AshHooks.KeyRegistry.Storage
   alias Spark.Dsl.Verifier
   alias Spark.Error.DslError
@@ -136,13 +138,14 @@ defmodule AshHooks.KeyLifecycle.Hooks do
   end
 
   defp hide_malformed_refs(record) do
-    Enum.reduce([:standard, :legacy], record, fn slot, row ->
-      fields = KeyLifecycle.fields(slot)
+    reference_fields =
+      for slot <- [:standard, :legacy], field <- [:ref, :previous_ref] do
+        Map.fetch!(KeyLifecycle.fields(slot), field)
+      end
 
-      Enum.reduce([fields.ref, fields.previous_ref], row, fn field, row ->
-        ref = Map.get(row, field)
-        if is_nil(ref) or safe_ref?(ref), do: row, else: Map.put(row, field, nil)
-      end)
+    Enum.reduce(reference_fields, record, fn field, row ->
+      ref = Map.get(row, field)
+      if is_nil(ref) or safe_ref?(ref), do: row, else: Map.put(row, field, nil)
     end)
   end
 
@@ -158,7 +161,7 @@ defmodule AshHooks.KeyLifecycle.Hooks do
   defp invoke(resource, name, owner, operation, opts, extra) do
     with {:ok, tenant} <-
            Custody.canonical_tenant(opts[:tenant], resource, Custody.tenant_options(resource)) do
-      access = AshHooks.KeyLifecycle.Transaction.access(resource, opts)
+      access = Transaction.access(resource, opts)
 
       input =
         Map.merge(extra, %{
@@ -177,7 +180,7 @@ defmodule AshHooks.KeyLifecycle.Hooks do
   end
 
   defp caller_context(opts) do
-    case opts[:scope] && Ash.Scope.ToOpts.get_context(opts[:scope]) do
+    case opts[:scope] && ToOpts.get_context(opts[:scope]) do
       {:ok, scope_context} ->
         Ash.Helpers.deep_merge_maps(scope_context || %{}, opts[:context] || %{})
 
