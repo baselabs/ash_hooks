@@ -13,6 +13,9 @@ defmodule AshHooks.Endpoint.Changes.RequireIssuedKeys do
       issued_update?(changeset) ->
         changeset
 
+      changeset.action.name == :recover_secret ->
+        Ash.Changeset.add_error(changeset, field: :secret_ref, message: "use recover_secret/2")
+
       direct_kind_input?(changeset) ->
         Ash.Changeset.add_error(changeset,
           field: :secret_kind,
@@ -32,7 +35,7 @@ defmodule AshHooks.Endpoint.Changes.RequireIssuedKeys do
 
   defp issued_update?(changeset),
     do:
-      changeset.action.name == :set_custody_keys and
+      changeset.action.name in [:set_custody_keys, :recover_secret] and
         is_map(changeset.context[:ash_hooks_issued_attributes])
 
   defp direct_kind_input?(changeset) do

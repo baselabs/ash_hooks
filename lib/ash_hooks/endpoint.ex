@@ -97,9 +97,10 @@ defmodule AshHooks.Endpoint do
   callers to disable endpoints. See `AshHooks.OutboundDelivery` for the
   delivery ledger's action policy requirements.
 
-  The lifecycle helpers perform system writes (`authorize?: false`) after
-  checking tenancy. Authorize application callers before exposing rolling,
-  retirement scheduling, or immediate retirement to them.
+  Caller-initiated key changes run owner actions under the Ash domain's
+  authorization default. Pass `:scope` or `:actor` with the caller's tenant,
+  context, and tracer. Registry writes and scheduled sweeps run as system
+  operations. See the key custody guide for transactional host actions.
 
   With `custodian Module`, declare `key_registry Resource` and
   `key_lifecycle :on`. The registry uses `AshHooks.KeyRegistry`, the same
@@ -255,9 +256,9 @@ defmodule AshHooks.Endpoint do
   returns `{:error, {:overlap_exceeds_max, max}}`. Emits
   `[:ash_hooks, :endpoint, :roll]` with the endpoint id. The row carries
   references and lifecycle timestamps only, never secret material. The
-  gated write fences concurrent rolls
-  (`{:error, :rolled_underneath}` when the incumbent moved first); a
-  resource without `key_lifecycle :on` fails with a named error.
+  current reference is the generation fence. Pass `:expected_ref` to
+  override the reference in the owner snapshot. A mismatch returns
+  `AshHooks.Errors.Invalid.RolledUnderneath`. Requires `key_lifecycle :on`.
   """
   @spec roll_secret(struct(), keyword()) ::
           {:ok, struct()} | {:ok, struct(), binary()} | {:error, term()}
@@ -275,7 +276,7 @@ defmodule AshHooks.Endpoint do
   or the `whpk_` public half for v1a. Import returns `{:ok, endpoint}`.
   Disclosure is returned once and is never persisted or emitted as telemetry.
   Options: `:action` (the resource's primary create action by default), `:tenant`
-  and `:now`. Authorize the caller before this system operation.
+  and `:now`. Pass caller authorization options for the selected create action.
 
   Issuance refuses enclosing transactions with `:inside_transaction`. A timed
   out issue returns `:key_issue_expired`; an owner that did not persist every
@@ -299,8 +300,8 @@ defmodule AshHooks.Endpoint do
   @doc """
   Removes native keys from an optional-native custody endpoint, atomically
   retiring every custody-owned slot for durable registry disposal. Host signing
-  attributes remain on the row. Pass the explicit `:tenant`; authorize callers
-  before invoking this system operation. No key material is disclosed.
+  attributes remain on the row. Pass caller authorization options for
+  `:set_custody_keys`. No key material is disclosed.
   """
   def disable_native_signing(endpoint, opts \\ []), do: Keys.disable_native(endpoint, opts)
 
@@ -315,12 +316,23 @@ defmodule AshHooks.Endpoint do
   time stay unchanged, and only that previous key keeps working through its
   existing window. This operation ignores the overlap gate and recovers a
   committed generation whose one-time disclosure was lost. It refuses an
-  enclosing transaction with `:inside_transaction`. Authorize callers first.
+  enclosing transaction with `:inside_transaction`. Pass `:expected_ref` to
+  override the reference in the owner snapshot.
   """
   @spec reissue_secret(struct(), keyword()) :: {:ok, struct(), binary()} | {:error, term()}
   def reissue_secret(endpoint, opts \\ []) do
     Keys.reissue(endpoint, opts)
   end
+
+  @doc """
+  Replaces an unusable current key with a generated key of the requested `:kind`.
+  Returns the owner and a one-time disclosure. A usable current key returns
+  `:incumbent_usable`. Preserves the previous slot unless it is unusable and due
+  for retirement. The current reference is the generation fence. Pass
+  `:expected_ref` to override the reference in the supplied owner snapshot.
+  """
+  @spec recover_secret(struct(), keyword()) :: {:ok, struct(), binary()} | {:error, term()}
+  def recover_secret(endpoint, opts \\ []), do: Keys.recover(endpoint, opts)
 
   @doc """
   Adopts the occupied standard current and previous byte slots through the
@@ -334,9 +346,9 @@ defmodule AshHooks.Endpoint do
   Options: `:tenant`, `:now`, and `:tenant_aware_secrets` (pass the tenant as
   the resolver's second argument). An undated previous key returns
   `:previous_secret_undated`; schedule or expire it first. A concurrent roll
-  returns `:rolled_underneath` and retires this attempt's issued references.
-  Returns `{:ok, endpoint}`; refuses enclosing transactions with
-  `:inside_transaction`. Authorize callers before this system operation.
+  returns `AshHooks.Errors.Invalid.RolledUnderneath` and retires this attempt's
+  issued references. Returns `{:ok, endpoint}` and refuses enclosing
+  transactions with `:inside_transaction`.
   """
   @spec adopt_keys(struct(), keyword()) :: {:ok, struct()} | {:error, term()}
   def adopt_keys(endpoint, opts \\ []) do
@@ -362,7 +374,7 @@ defmodule AshHooks.Endpoint do
   `legacy_key_lifecycle :on`), `:now` (the application clock, default UTC now),
   and `:tenant`
   (required on multitenant resources). Requires `key_lifecycle :on`.
-  Authorize the caller before invoking this system write.
+  Pass caller authorization options for the scheduling action.
   """
   @spec schedule_previous_retirement(struct(), term(), keyword()) ::
           {:ok, struct()} | {:error, term()}
@@ -463,178 +475,179 @@ defmodule AshHooks.Endpoint do
     describe: """
     Configuration of this resource as the outbound webhook endpoint.
     """,
-    schema: [
-      signer: [
-        type: :module,
-        doc:
-          "Host module implementing AshHooks.Signer. Runs after native signing and delivery_headers with the complete prepared request and explicit delivery context. Requires a prepared-request adapter."
-      ],
-      signer_attributes: [
-        type: {:list, :atom},
-        default: [],
-        doc:
-          "Non-sensitive endpoint attributes selecting host signing keys and scheme. Included in the typed 410 configuration fence. Store references only."
-      ],
-      native_signing: [
-        type: {:in, [:required, :optional]},
-        default: :required,
-        doc:
-          "With :optional, secret_ref is nullable and native signing uses the selected mode's occupied slots only. Requires signer. Relax the database NOT NULL before enabling. Nothing unsigned is sent."
-      ],
-      custodian: [
-        type: :module,
-        doc:
-          "Opaque-key custodian implementing AshHooks.Custody. Requires key_lifecycle :on and key_registry. Injects per-slot kind markers; migrate them before enabling. Create with create_with_key/3, roll with material: or generate:, recover disclosures with reissue_secret/2, and migrate byte slots with adopt_keys/2. Issuing operations refuse enclosing transactions."
-      ],
-      custody_tenant_key: [
-        type: :mfa,
-        doc:
-          "Canonical custody tenant for an otherwise unsupported tenant type: {module, function, args}, called with the cast tenant value followed by args. Must return equal UTF-8 binaries for tenants the database treats as equal. This equality contract belongs to the host."
-      ],
-      secret_resolver: [
-        type: {:tuple, [:module, :atom]},
-        doc:
-          "Byte-reference resolver {module, function}. Unmarked slots use this resolver; custody slots use the custodian. Keep it during adopt_keys/2 migration. Without it, custody create actions refuse direct references and rolls require material: or generate:. Delivery and worker resolvers remain supported for byte signing. Refused with key_material: :custody_only."
-      ],
-      key_registry: [
-        type: :module,
-        doc: """
-        Host resource using `AshHooks.KeyRegistry`, with the same transactional
-        AshPostgres or AshSqlite data layer and repository for writes as this
-        endpoint, and matching attribute tenancy.
-        """
-      ],
-      destination_schemes: [
-        type: {:custom, Url, :validate_schemes, []},
-        default: @destination_schemes,
-        doc:
-          "Non-empty list of permitted destination schemes drawn from `:https` and `:http`. Applies at URL registration and before any delivery transport or destination policy."
-      ],
-      status_attribute: [
-        type: :atom,
-        doc: """
-        The consumer's enable/disable attribute the package maps onto
-        (e.g. `active`). When set, `status` is not injected; the mapped
-        attribute is the one durable switch: the dispatcher skips
-        endpoints whose value is outside `enabled_values`, and the 410
-        auto-disable sets it to `disabled_value`. The attribute must be
-        declared in the resource's own `attributes` block (not another
-        extension's injection), and `enabled_values`/`disabled_value`
-        must be spelled out explicitly, or compilation fails closed.
-        """
-      ],
-      version_pinning: [
-        type: {:in, [:off, :on]},
-        default: :off,
-        doc: """
-        Whether the payload-version pinning column is injected (default
-        `:off`, leaving existing schemas untouched). With `:on`, the
-        extension injects `pinned_payload_version` (integer, nullable).
-        Endpoints without a pin, or pinned to the declaration's current
-        `version`, receive the dispatch payload. Other pins select the
-        matching `payload_versions` builder; a pin on a version with no
-        builder fails that endpoint closed at dispatch, before any row is
-        written. Declaring `:on` requires a migration
-        for the column.
-        """
-      ],
-      key_lifecycle: [
-        type: {:in, [:off, :on]},
-        default: :off,
-        doc: """
-        Whether the signing-key lifecycle columns are injected (default
-        `:off`, leaving existing schemas untouched). With `:on`, the
-        extension injects `secret_created_at`, `secret_first_used_at`,
-        `secret_retired_at`, `previous_secret_created_at`,
-        `previous_secret_first_used_at`, and `previous_secret_retired_at`
-        (the scheduled deadline while the previous reference remains, then the
-        actual retirement time when the reference is removed). Signing omits
-        the standard previous key at its deadline, before the sweep removes
-        its reference. An undated previous key keeps signing and blocks
-        rolling until `schedule_previous_retirement/3` or
-        `expire_previous_secret/2` resolves it; the sweep skips it.
-        An active overlap refuses another roll with `:overlap_active`;
-        expire the previous key before rolling again immediately, or wait
-        for the window to end. An ended window permits rolling before the sweep.
-        `roll_secret/2`, `schedule_previous_retirement/3`,
-        `expire_previous_secret/2` (one endpoint), and
-        `expire_previous_secrets/2` (a resource) accept optional arguments.
-        Declaring `:on`
-        requires a migration for the six columns. Timestamps only, never
-        secret material.
-        """
-      ],
-      legacy_key_lifecycle: [
-        type: {:in, [:off, :on]},
-        default: :off,
-        doc: """
-        Opts the legacy signing slot into the same lifecycle as standard keys.
-        Requires `key_lifecycle :on`. Injects five nullable `utc_datetime_usec`
-        columns: `legacy_secret_created_at`, `legacy_secret_first_used_at`,
-        `legacy_previous_secret_created_at`, `legacy_previous_secret_first_used_at`,
-        and `legacy_previous_secret_retired_at`. Migrate these columns before
-        enabling. Lifecycle helpers accept `slot: :legacy`; the default remains
-        `slot: :standard`. The same overlap gate, defaults, caps, retirement
-        scheduling, sweep, and fenced first-use stamps apply to each slot.
-        Signing omits a dated legacy previous key at its retirement instant.
-        """
-      ],
-      max_overlap_seconds: [
-        type: :pos_integer,
-        doc: """
-        Optional maximum overlap for each enabled signing slot, in seconds.
-        `roll_secret/2` refuses a longer overlap with
-        `{:error, {:overlap_exceeds_max, max}}`. Retirement scheduling
-        refuses a deadline beyond that many seconds from the application
-        clock. Must be at least the effective `default_overlap_seconds`.
-        """
-      ],
-      default_overlap_seconds: [
-        type: :non_neg_integer,
-        doc: """
-        Default overlap for each enabled signing slot in seconds when `roll_secret/2`
-        receives no `:overlap_seconds`. If unset, the default is 86,400.
-        Zero stops the old key signing at the roll instant. Must not exceed
-        `max_overlap_seconds` when a maximum is configured.
-        """
-      ],
-      response_capture_attributes: [
-        type: {:in, [:off, :on]},
-        default: :off,
-        doc: """
-        Whether the per-endpoint response-capture columns are injected
-        (default `:off`, leaving existing schemas untouched). With `:on`,
-        the extension injects `response_capture` (boolean, default
-        `false`), `response_capture_max_bytes` (integer, default 2048),
-        `response_capture_retention_seconds` (integer, default 30 days),
-        and `response_header_allowlist` (string array, default none).
-        Capture is still per ROW: an endpoint records response bodies in
-        its attempt history only when its `response_capture` value is
-        `true`. The captured bytes are bounded by the row's cap, pass the
-        package's redaction floor, and only allowlisted response header
-        names are kept. Declaring `:on` requires a migration for the four
-        new columns.
-        """
-      ],
-      enabled_values: [
-        type: {:list, :any},
-        doc: """
-        Required with `status_attribute`: the mapped attribute's values
-        that make the endpoint deliverable (e.g. `[true]`). A defaulted
-        list against a boolean or custom-enum switch would silently
-        match nothing (zero deliveries, no error), so the mapping
-        refuses to compile without it.
-        """
-      ],
-      disabled_value: [
-        type: :any,
-        doc: """
-        REQUIRED with `status_attribute`: the value the injected
-        `:disable` action (and the 410 auto-disable) writes to the
-        mapped attribute (e.g. `false`).
-        """
-      ]
-    ]
+    schema:
+      [
+        signer: [
+          type: :module,
+          doc:
+            "Host module implementing AshHooks.Signer. Runs after native signing and delivery_headers with the complete prepared request and explicit delivery context. Requires a prepared-request adapter."
+        ],
+        signer_attributes: [
+          type: {:list, :atom},
+          default: [],
+          doc:
+            "Non-sensitive endpoint attributes selecting host signing keys and scheme. Included in the typed 410 configuration fence. Store references only."
+        ],
+        native_signing: [
+          type: {:in, [:required, :optional]},
+          default: :required,
+          doc:
+            "With :optional, secret_ref is nullable and native signing uses the selected mode's occupied slots only. Requires signer. Relax the database NOT NULL before enabling. Nothing unsigned is sent."
+        ],
+        custodian: [
+          type: :module,
+          doc:
+            "Opaque-key custodian implementing AshHooks.Custody. Requires key_lifecycle :on and key_registry. Injects per-slot kind markers; migrate them before enabling. Create with create_with_key/3, roll with material: or generate:, recover disclosures with reissue_secret/2, and migrate byte slots with adopt_keys/2. Issuing operations refuse enclosing transactions."
+        ],
+        custody_tenant_key: [
+          type: :mfa,
+          doc:
+            "Canonical custody tenant for an otherwise unsupported tenant type: {module, function, args}, called with the cast tenant value followed by args. Must return equal UTF-8 binaries for tenants the database treats as equal. This equality contract belongs to the host."
+        ],
+        secret_resolver: [
+          type: {:tuple, [:module, :atom]},
+          doc:
+            "Byte-reference resolver {module, function}. Unmarked slots use this resolver; custody slots use the custodian. Keep it during adopt_keys/2 migration. Without it, custody create actions refuse direct references and rolls require material: or generate:. Delivery and worker resolvers remain supported for byte signing. Refused with key_material: :custody_only."
+        ],
+        key_registry: [
+          type: :module,
+          doc: """
+          Host resource using `AshHooks.KeyRegistry`, with the same transactional
+          AshPostgres or AshSqlite data layer and repository for writes as this
+          endpoint, and matching attribute tenancy.
+          """
+        ],
+        destination_schemes: [
+          type: {:custom, Url, :validate_schemes, []},
+          default: @destination_schemes,
+          doc:
+            "Non-empty list of permitted destination schemes drawn from `:https` and `:http`. Applies at URL registration and before any delivery transport or destination policy."
+        ],
+        status_attribute: [
+          type: :atom,
+          doc: """
+          The consumer's enable/disable attribute the package maps onto
+          (e.g. `active`). When set, `status` is not injected; the mapped
+          attribute is the one durable switch: the dispatcher skips
+          endpoints whose value is outside `enabled_values`, and the 410
+          auto-disable sets it to `disabled_value`. The attribute must be
+          declared in the resource's own `attributes` block (not another
+          extension's injection), and `enabled_values`/`disabled_value`
+          must be spelled out explicitly, or compilation fails closed.
+          """
+        ],
+        version_pinning: [
+          type: {:in, [:off, :on]},
+          default: :off,
+          doc: """
+          Whether the payload-version pinning column is injected (default
+          `:off`, leaving existing schemas untouched). With `:on`, the
+          extension injects `pinned_payload_version` (integer, nullable).
+          Endpoints without a pin, or pinned to the declaration's current
+          `version`, receive the dispatch payload. Other pins select the
+          matching `payload_versions` builder; a pin on a version with no
+          builder fails that endpoint closed at dispatch, before any row is
+          written. Declaring `:on` requires a migration
+          for the column.
+          """
+        ],
+        key_lifecycle: [
+          type: {:in, [:off, :on]},
+          default: :off,
+          doc: """
+          Whether the signing-key lifecycle columns are injected (default
+          `:off`, leaving existing schemas untouched). With `:on`, the
+          extension injects `secret_created_at`, `secret_first_used_at`,
+          `secret_retired_at`, `previous_secret_created_at`,
+          `previous_secret_first_used_at`, and `previous_secret_retired_at`
+          (the scheduled deadline while the previous reference remains, then the
+          actual retirement time when the reference is removed). Signing omits
+          the standard previous key at its deadline, before the sweep removes
+          its reference. An undated previous key keeps signing and blocks
+          rolling until `schedule_previous_retirement/3` or
+          `expire_previous_secret/2` resolves it; the sweep skips it.
+          An active overlap refuses another roll with `:overlap_active`;
+          expire the previous key before rolling again immediately, or wait
+          for the window to end. An ended window permits rolling before the sweep.
+          `roll_secret/2`, `schedule_previous_retirement/3`,
+          `expire_previous_secret/2` (one endpoint), and
+          `expire_previous_secrets/2` (a resource) accept optional arguments.
+          Declaring `:on`
+          requires a migration for the six columns. Timestamps only, never
+          secret material.
+          """
+        ],
+        legacy_key_lifecycle: [
+          type: {:in, [:off, :on]},
+          default: :off,
+          doc: """
+          Opts the legacy signing slot into the same lifecycle as standard keys.
+          Requires `key_lifecycle :on`. Injects five nullable `utc_datetime_usec`
+          columns: `legacy_secret_created_at`, `legacy_secret_first_used_at`,
+          `legacy_previous_secret_created_at`, `legacy_previous_secret_first_used_at`,
+          and `legacy_previous_secret_retired_at`. Migrate these columns before
+          enabling. Lifecycle helpers accept `slot: :legacy`; the default remains
+          `slot: :standard`. The same overlap gate, defaults, caps, retirement
+          scheduling, sweep, and fenced first-use stamps apply to each slot.
+          Signing omits a dated legacy previous key at its retirement instant.
+          """
+        ],
+        max_overlap_seconds: [
+          type: :pos_integer,
+          doc: """
+          Optional maximum overlap for each enabled signing slot, in seconds.
+          `roll_secret/2` refuses a longer overlap with
+          `{:error, {:overlap_exceeds_max, max}}`. Retirement scheduling
+          refuses a deadline beyond that many seconds from the application
+          clock. Must be at least the effective `default_overlap_seconds`.
+          """
+        ],
+        default_overlap_seconds: [
+          type: :non_neg_integer,
+          doc: """
+          Default overlap for each enabled signing slot in seconds when `roll_secret/2`
+          receives no `:overlap_seconds`. If unset, the default is 86,400.
+          Zero stops the old key signing at the roll instant. Must not exceed
+          `max_overlap_seconds` when a maximum is configured.
+          """
+        ],
+        response_capture_attributes: [
+          type: {:in, [:off, :on]},
+          default: :off,
+          doc: """
+          Whether the per-endpoint response-capture columns are injected
+          (default `:off`, leaving existing schemas untouched). With `:on`,
+          the extension injects `response_capture` (boolean, default
+          `false`), `response_capture_max_bytes` (integer, default 2048),
+          `response_capture_retention_seconds` (integer, default 30 days),
+          and `response_header_allowlist` (string array, default none).
+          Capture is still per ROW: an endpoint records response bodies in
+          its attempt history only when its `response_capture` value is
+          `true`. The captured bytes are bounded by the row's cap, pass the
+          package's redaction floor, and only allowlisted response header
+          names are kept. Declaring `:on` requires a migration for the four
+          new columns.
+          """
+        ],
+        enabled_values: [
+          type: {:list, :any},
+          doc: """
+          Required with `status_attribute`: the mapped attribute's values
+          that make the endpoint deliverable (e.g. `[true]`). A defaulted
+          list against a boolean or custom-enum switch would silently
+          match nothing (zero deliveries, no error), so the mapping
+          refuses to compile without it.
+          """
+        ],
+        disabled_value: [
+          type: :any,
+          doc: """
+          REQUIRED with `status_attribute`: the value the injected
+          `:disable` action (and the 410 auto-disable) writes to the
+          mapped attribute (e.g. `false`).
+          """
+        ]
+      ] ++ AshHooks.KeyLifecycle.Hooks.schema()
   }
 
   @doc false
@@ -671,6 +684,7 @@ defmodule AshHooks.Endpoint do
       AshHooks.Endpoint.Transformers.AddEndpointActions
     ],
     verifiers: [
+      AshHooks.KeyLifecycle.Hooks,
       AshHooks.Verifiers.InjectedAttributes,
       AshHooks.Endpoint.Verifiers.Custody,
       AshHooks.Endpoint.Verifiers.Signer,

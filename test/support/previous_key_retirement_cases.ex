@@ -71,6 +71,7 @@ defmodule AshHooks.Test.PreviousKeyRetirementCases do
 
       alias AshHooks.Delivery, as: Runtime
       alias AshHooks.Endpoint, as: Lifecycle
+      alias AshHooks.Errors.Invalid.RolledUnderneath
       alias AshHooks.Http.Bounded
       alias unquote(repo), as: Repo
 
@@ -413,7 +414,10 @@ defmodule AshHooks.Test.PreviousKeyRetirementCases do
         results = Task.await_many(tasks)
 
         assert [{:ok, rolled}] = Enum.filter(results, &match?({:ok, _}, &1))
-        assert [{:error, :rolled_underneath}] = Enum.filter(results, &match?({:error, _}, &1))
+
+        assert [{:error, %RolledUnderneath{}}] =
+                 Enum.filter(results, &match?({:error, _}, &1))
+
         stored = Ash.get!(Endpoint, endpoint.id, authorize?: false)
         assert stored.secret_ref == rolled.secret_ref
         assert stored.previous_secret_ref == "current"

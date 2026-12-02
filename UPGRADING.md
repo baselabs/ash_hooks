@@ -26,6 +26,23 @@ dependency requirements.
 
 ## 3.x → 4.0.0
 
+### Key lifecycle authorization
+
+Review policies on your owner create action and the injected lifecycle
+actions, including `:roll_secret`, `:set_custody_keys`, `:recover_secret`,
+and the previous-key scheduling and retirement actions. Pass the caller's
+actor or scope to lifecycle helpers. Use `authorize?: false` for trusted
+system calls on domains that permit the override.
+
+Match `{:error, %AshHooks.Errors.Invalid.RolledUnderneath{}}` in place of
+`{:error, :rolled_underneath}` for key lifecycle generation conflicts
+and for failed inbound source pause, unpause, and public-key registration
+writes when the source is absent from the selected tenant.
+Handle `{:error, %AshHooks.Errors.Unknown.CommitUnknown{}}` before
+retrying. See the [key custody guide](documentation/how-to/key-custody.md)
+for commit reconciliation and the optional `before_key_attach` and
+`after_key_attach` options in the owner section.
+
 ### Operational reads
 
 History lists, endpoint health statistics, `AshHooks.Ingress.counts/2`,

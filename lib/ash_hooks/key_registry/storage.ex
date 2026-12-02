@@ -72,9 +72,13 @@ defmodule AshHooks.KeyRegistry.Storage do
 
   def owner_query(resource, tenant) do
     resource
-    |> query()
+    |> system_query()
     |> Ash.Query.for_read(:read_custody_owner, %{}, authorize?: false, tenant: tenant)
   end
+
+  def system_query(resource), do: Ash.Query.set_context(query(resource), system_context(resource))
+
+  def system_context(resource), do: Map.put(context(resource), :private, %{internal?: true})
 
   def context(resource), do: AshHooks.Phase.context(resource)
 

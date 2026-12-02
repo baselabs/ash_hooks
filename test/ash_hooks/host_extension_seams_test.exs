@@ -10,6 +10,7 @@ defmodule AshHooks.HostExtensionSeamsTest do
   alias Ash.Type
   alias AshHooks.Delivery, as: Runtime
   alias AshHooks.Endpoint, as: EndpointAPI
+  alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.Http.{Bounded, Httpc}
   alias AshHooks.Ingress
   alias AshHooks.KeyRegistry.Transitions
@@ -905,7 +906,7 @@ defmodule AshHooks.HostExtensionSeamsTest do
         tenant: "tenant-a"
       )
 
-    assert {:error, :rolled_underneath} =
+    assert {:error, %RolledUnderneath{}} =
              EndpointAPI.disable_native_signing(host_only, tenant: "tenant-a")
 
     assert Ash.get!(CustodyEndpoint, native.id, tenant: "tenant-a", authorize?: false).secret_ref ==
