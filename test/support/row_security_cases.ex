@@ -936,7 +936,7 @@ defmodule AshHooks.Test.RowSecurityCases do
                Delivery.test_send(
                  endpoint,
                  Keyword.merge(config,
-                   declaration: AshHooks.TestPayload.probe(endpoint, ctx.delivery, :event),
+                   declaration: {ctx.emitter, :event},
                    tenant: tenant
                  )
                )
@@ -2310,12 +2310,7 @@ defmodule AshHooks.Test.RowSecurityCases do
 
       assert {:error, :endpoint_not_live} =
                Delivery.test_send(struct(ctx.endpoint, id: Ash.UUID.generate()),
-                 declaration:
-                   AshHooks.TestPayload.probe(
-                     struct(ctx.endpoint, id: Ash.UUID.generate()),
-                     ctx.delivery,
-                     :event
-                   ),
+                 declaration: {ctx.emitter, :event},
                  occurred_at: AshHooks.TestPayload.occurred_at(),
                  tenant: tenant
                )
@@ -3217,12 +3212,7 @@ defmodule AshHooks.Test.RowSecurityCases do
 
       assert {:error, :inside_transaction} =
                Delivery.test_send(struct(ctx.endpoint, id: row.endpoint_id),
-                 declaration:
-                   AshHooks.TestPayload.probe(
-                     struct(ctx.endpoint, id: row.endpoint_id),
-                     ctx.delivery,
-                     :event
-                   ),
+                 declaration: {ctx.emitter, :event},
                  occurred_at: AshHooks.TestPayload.occurred_at(),
                  tenant: tenant
                )

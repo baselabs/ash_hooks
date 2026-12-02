@@ -24,6 +24,7 @@ defmodule AshHooks.Outbox do
     with {:ok, catalog} <- catalog(resource),
          {:ok, entry} <- publication(resource, catalog, declaration, event, opts),
          {:ok, disposition, notifications} <- persist(resource, entry, opts) do
+      observe_duplicate(entry, disposition)
       notify(resource, disposition, notifications, opts)
     else
       {:error, reason} = error ->
@@ -38,6 +39,10 @@ defmodule AshHooks.Outbox do
          {:ok, publications} <- prepare_batch(resource, catalog, entries, opts),
          :ok <- validate_wire_ids(publications),
          {:ok, {dispositions, notifications}} <- persist_batch(resource, publications, opts) do
+      publications
+      |> Enum.zip(dispositions)
+      |> Enum.each(fn {entry, disposition} -> observe_duplicate(entry, disposition) end)
+
       notify(resource, dispositions, notifications, opts)
     else
       {:error, reason} = error ->
@@ -46,6 +51,13 @@ defmodule AshHooks.Outbox do
           else: error
     end
   end
+
+  # A duplicate reports the result of comparing a retry. It has no commit
+  # notification because it did not admit a publication.
+  defp observe_duplicate(entry, :duplicate),
+    do: emit(:publish, entry.input, :duplicate, entry.tenant)
+
+  defp observe_duplicate(_entry, _disposition), do: :ok
 
   defp validate_batch([{{_emitter, _name}, %Event{id: fact_id}} | _] = entries) do
     collected =
@@ -159,7 +171,7 @@ defmodule AshHooks.Outbox do
 
   defp prepare_version(entry, existing, _default) do
     with :ok <- compare_publication(entry, existing) do
-      {:ok, Map.put(entry, :duplicate, existing)}
+      {:ok, Map.put(entry, :duplicate?, true)}
     end
   end
 
@@ -198,8 +210,7 @@ defmodule AshHooks.Outbox do
   defp catalog_entry(catalog, declaration),
     do: Map.get(catalog, declaration, {:error, :unknown_declaration})
 
-  defp persist(_resource, %{duplicate: row, tenant: tenant}, _opts),
-    do: {:ok, :duplicate, [Notifier.duplicate(row, tenant)]}
+  defp persist(_resource, %{duplicate?: true}, _opts), do: {:ok, :duplicate, []}
 
   defp persist(resource, entry, opts) do
     context = Map.merge(opts[:context] || %{}, Phase.context(resource))
@@ -220,9 +231,7 @@ defmodule AshHooks.Outbox do
         {:ok, :accepted, notifications}
 
       {:ok, row, _notifications} ->
-        with :ok <- compare_publication(entry, row) do
-          {:ok, :duplicate, [Notifier.duplicate(row, entry.tenant)]}
-        end
+        with :ok <- compare_publication(entry, row), do: {:ok, :duplicate, []}
 
       {:error, _reason} = error ->
         error

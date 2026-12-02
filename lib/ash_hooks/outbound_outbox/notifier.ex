@@ -6,21 +6,7 @@ defmodule AshHooks.OutboundOutbox.Notifier do
   @moduledoc false
   use Ash.Notifier
 
-  alias Ash.Notifier.Notification
-
-  def duplicate(row, tenant) do
-    Notification.new(nil, for: [__MODULE__], data: row, metadata: %{duplicate_tenant: tenant})
-  end
-
   @impl true
-  def notify(%{metadata: %{duplicate_tenant: tenant}, data: row}) do
-    unless Ash.DataLayer.in_transaction?(row.__struct__) do
-      AshHooks.Outbox.emit(:publish, row, :duplicate, tenant)
-    end
-
-    :ok
-  end
-
   def notify(%{action: %{name: :publish}, data: row, changeset: changeset}) do
     unless Ash.DataLayer.in_transaction?(row.__struct__) do
       committed(row, changeset)
