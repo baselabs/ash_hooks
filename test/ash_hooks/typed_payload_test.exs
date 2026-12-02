@@ -177,6 +177,23 @@ defmodule AshHooks.TypedPayloadTest do
     assert {:ok, ^catalog} = OpenApi.merge(catalog, [Domain])
   end
 
+  test "standalone components match a complete canonical JSON vector" do
+    expected =
+      ~S'{"additionalProperties":false,"properties":{' <>
+        ~S'"data":{"additionalProperties":false,"properties":{' <>
+        ~S'"body":{"maxLength":131072,"minLength":0,"type":"string"' <>
+        ~S'}},"required":["body"],"type":"object"},' <>
+        ~S'"timestamp":{"format":"date-time",' <>
+        ~S'"pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z(?![\\s\\S])",' <>
+        ~S'"type":"string"},"type":{"const":"order.paid","type":"string"},' <>
+        ~S'"version":{"const":1,"type":"integer"}},' <>
+        ~S'"required":["type","timestamp","data","version"],"type":"object"}'
+
+    assert {:ok, ^expected} = OpenApi.json_schema(Conflict, :"order.paid", 1)
+    assert {:ok, spec} = OpenApi.webhooks([ConflictDomain])
+    assert get_in(spec, ["components", "schemas", "order.paid.v1"]) == Jason.decode!(expected)
+  end
+
   property "the owned wire representation conforms to its 2020-12 schema across all closed types" do
     contract = contract()
     {:ok, example} = Payload.example(contract)

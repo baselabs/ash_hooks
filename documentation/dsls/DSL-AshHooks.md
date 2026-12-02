@@ -96,12 +96,10 @@ Declares an outbound webhook event this resource emits to subscribed
 endpoints. The event is signed with Standard Webhooks headers by default and
 delivered with retry/backoff/dead-letter semantics.
 
+
 ### Nested DSLs
  * [payload_version](#webhooks-outbound-payload_version)
  * [transform](#webhooks-outbound-transform)
-
-
-
 
 
 
@@ -114,14 +112,12 @@ delivered with retry/backoff/dead-letter semantics.
 <table><thead><tr><th style="text-align: left;">Name</th><th style="text-align: left;">Type</th><th style="text-align: left;">Default</th><th style="text-align: left;">Docs</th></tr></thead><tbody><tr><td style="text-align: left;"><a href="#webhooks-outbound-signing_mode" id="webhooks-outbound-signing_mode"><code class="inline">signing_mode</code></a></td><td style="text-align: left;"><code class="inline">:legacy | :dual | :standard</code></td><td style="text-align: left;"><code class="inline">:standard</code></td><td style="text-align: left;">Signature headers: <code class="inline">:standard</code> sends <code class="inline">webhook-id</code>, <code class="inline">webhook-timestamp</code>, and <code class="inline">webhook-signature</code>; <code class="inline">:dual</code> adds the legacy <code class="inline">x-webhook-signature</code> header; <code class="inline">:legacy</code> sends only that legacy header.</td></tr><tr><td style="text-align: left;"><a href="#webhooks-outbound-subscriptions" id="webhooks-outbound-subscriptions"><code class="inline">subscriptions</code></a></td><td style="text-align: left;"><code class="inline">atom</code></td><td style="text-align: left;"></td><td style="text-align: left;">The consumer's Subscription resource module (carrying <code class="inline">AshHooks.Subscription</code>) this event fans out through. The dispatcher matches its rows against the event type.</td></tr><tr><td style="text-align: left;"><a href="#webhooks-outbound-deliveries" id="webhooks-outbound-deliveries"><code class="inline">deliveries</code></a></td><td style="text-align: left;"><code class="inline">atom</code></td><td style="text-align: left;"></td><td style="text-align: left;">The consumer's OutboundDelivery resource module (carrying <code class="inline">AshHooks.OutboundDelivery</code>) the dispatcher writes the durable per-endpoint rows into.</td></tr><tr><td style="text-align: left;"><a href="#webhooks-outbound-description" id="webhooks-outbound-description"><code class="inline">description</code></a></td><td style="text-align: left;"><code class="inline">String.t</code></td><td style="text-align: left;"></td><td style="text-align: left;">The catalog description of this event type: what it means and when it fires. Read back through <code class="inline">AshHooks.Catalog</code> for event pickers and generated docs.</td></tr><tr><td style="text-align: left;"><a href="#webhooks-outbound-version" id="webhooks-outbound-version"><code class="inline">version</code></a></td><td style="text-align: left;"><code class="inline">pos_integer</code></td><td style="text-align: left;"><code class="inline">1</code></td><td style="text-align: left;">The current payload version of this event type (default 1). Used when the caller supplies no event version. Outbox recovery preserves the version stored when the publication was accepted.</td></tr><tr><td style="text-align: left;"><a href="#webhooks-outbound-wire_id" id="webhooks-outbound-wire_id"><code class="inline">wire_id</code></a></td><td style="text-align: left;"><code class="inline">:fact | :derived</code></td><td style="text-align: left;"><code class="inline">:fact</code></td><td style="text-align: left;">Use the fact ID directly or derive a wire ID from the tenant, fact and event type.</td></tr><tr><td style="text-align: left;"><a href="#webhooks-outbound-wildcard" id="webhooks-outbound-wildcard"><code class="inline">wildcard</code></a></td><td style="text-align: left;"><code class="inline">:include | :exclude</code></td><td style="text-align: left;"></td><td style="text-align: left;">Whether a wildcard subscription receives this type. Defaults to <code class="inline">:include</code> for fact IDs. Derived wire IDs require an explicit policy.</td></tr><tr><td style="text-align: left;"><a href="#webhooks-outbound-events" id="webhooks-outbound-events"><code class="inline">events</code></a></td><td style="text-align: left;"><code class="inline">atom</code></td><td style="text-align: left;"></td><td style="text-align: left;">The consumer's OutboundEvent resource module (carrying <code class="inline">AshHooks.OutboundEvent</code>): when set, every dispatch records the event ONCE (id, type, declared version, time, and exact payload bytes), whether or not any endpoint was enabled. The log has its own retention (<code class="inline">AshHooks.OutboundEvent.prune/2</code>) and answers replays (<code class="inline">AshHooks.OutboundEvent.replay/3</code>).</td></tr></tbody></table>
 
 
-
-
-
 <h3 id="webhooks-outbound-payload_version">webhooks.outbound.payload_version</h3>
 <!-- not-run: This Spark DSL signature requires a named declaration in an enclosing host resource. -->
 ```elixir
 payload_version version
 ```
+
 
 Declares the typed data and catalog example for one payload version.
 
@@ -154,6 +150,9 @@ Transforms data from one declared payload version to another.
 ### Options
 
 <table><thead><tr><th style="text-align: left;">Name</th><th style="text-align: left;">Type</th><th style="text-align: left;">Default</th><th style="text-align: left;">Docs</th></tr></thead><tbody><tr><td style="text-align: left;"><a href="#webhooks-outbound-transform-from" class="spark-required" id="webhooks-outbound-transform-from"><code class="inline">from</code></a> <strong>required</strong></td><td style="text-align: left;"><code class="inline">pos_integer</code></td><td style="text-align: left;"></td><td style="text-align: left;">The source payload version.</td></tr><tr><td style="text-align: left;"><a href="#webhooks-outbound-transform-to" class="spark-required" id="webhooks-outbound-transform-to"><code class="inline">to</code></a> <strong>required</strong></td><td style="text-align: left;"><code class="inline">pos_integer</code></td><td style="text-align: left;"></td><td style="text-align: left;">The target payload version.</td></tr><tr><td style="text-align: left;"><a href="#webhooks-outbound-transform-with" class="spark-required" id="webhooks-outbound-transform-with"><code class="inline">with</code></a> <strong>required</strong></td><td style="text-align: left;"><code class="inline">{atom, atom}</code></td><td style="text-align: left;"></td><td style="text-align: left;">The {module, function} accepting the source struct and event context.</td></tr></tbody></table>
+
+
+
 
 
 
