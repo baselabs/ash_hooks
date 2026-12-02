@@ -508,6 +508,7 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
     assert reload(owner).secret_ref == owner.secret_ref
     assert reload(owner).previous_secret_ref == owner.previous_secret_ref
     assert registry(ctx, owner.secret_ref).state == :attached
+    assert registry(ctx, owner.previous_secret_ref).state == :attached
     assert host_count(opts[:context].host) == before
   end
 
@@ -530,21 +531,25 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
   defp assert_post_write_read_failed(ctx, api, owner, opts) do
     handler = {__MODULE__, make_ref()}
     event = ctx.repo.config()[:telemetry_prefix] ++ [:query]
-    config = {self(), ctx.lifecycle_table, owner.__struct__}
+    resource = owner.__struct__
+    config = {self(), ctx.lifecycle_table, resource}
     :ok = :telemetry.attach(handler, event, &refuse_post_write_read/4, config)
 
     try do
+      opts = Keyword.put(opts, :authorize?, false)
       assert {:error, error} = api.expire_previous_secret(owner, opts)
-      assert Exception.message(error) =~ "lifecycle read refused"
+      assert Exception.message(error) =~ "post-retirement read refused"
+      assert_received {:post_retirement_read_refused, ^resource}
     after
       :telemetry.detach(handler)
+      Process.delete({LifecycleReadPreparation, resource})
     end
   end
 
   def refuse_post_write_read(_event, _measurements, %{query: query}, {sink, table, resource}) do
     if sink == self() and String.starts_with?(query, "UPDATE") and
          String.contains?(query, ~s("#{table}")) do
-      Process.put({LifecycleReadPreparation, resource}, true)
+      Process.put({LifecycleReadPreparation, resource}, :post_write)
     end
   end
 
@@ -812,9 +817,32 @@ defmodule AshHooks.Test.LifecycleReadPreparation do
 
   @impl true
   def prepare(query, _opts, _context) do
-    if Process.delete({__MODULE__, query.resource}),
-      do: Ash.Query.add_error(query, "lifecycle read refused"),
-      else: query
+    key = {__MODULE__, query.resource}
+    fault = Process.get(key)
+
+    cond do
+      fault == true ->
+        Process.delete(key)
+        Ash.Query.add_error(query, "lifecycle read refused")
+
+      fault == :post_write and retirement_read?(query) ->
+        Process.delete(key)
+        Ash.Query.before_action(query, &refuse_retirement_read/1)
+
+      true ->
+        query
+    end
+  end
+
+  defp retirement_read?(query) do
+    # The consistency read is prepared before the lifecycle adds the owner filter.
+    query.action.name == :read_custody_owner and is_nil(query.filter) and
+      query.context[:private][:internal?] == true
+  end
+
+  defp refuse_retirement_read(query) do
+    send(self(), {:post_retirement_read_refused, query.resource})
+    Ash.Query.add_error(query, "post-retirement read refused")
   end
 end
 
