@@ -591,6 +591,7 @@ defmodule AshHooks.EventLogTest do
         )
 
       assert is_nil(old.replay_context)
+
       assert {:error, :invalid_publication_metadata} =
                dispatch!("over-limit", %{"store" => String.duplicate("x", 1_048_576)})
 

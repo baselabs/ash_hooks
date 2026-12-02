@@ -1575,7 +1575,7 @@ matching_captures =
 
 [capture] = matching_captures
 captured_bytes = Base.decode64!(capture["request_payload_base64"])
-true = captured_bytes == event.payload
+true = captured_bytes == final.payload
 captured_headers = Map.new(capture["headers"], &{String.downcase(&1["name"]), &1["value"]})
 
 {:ok, %{id: verified_id}} =

@@ -24,6 +24,7 @@ defmodule AshHooks do
         end
 
         outbound :order_paid do
+          payload_version 1, data: MyApp.OrderPaid, example: %{order_id: "order-1"}
           signing_mode :dual
         end
       end
