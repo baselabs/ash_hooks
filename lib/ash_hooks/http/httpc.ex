@@ -40,6 +40,9 @@ defmodule AshHooks.Http.Httpc do
   @default_timeout 15_000
   @default_connect_timeout 5_000
   @default_max_body_bytes 65_536
+  # The receive deadline decides a stalled request. :httpc's own request
+  # timeout trails it by this margin, so the receive fires first.
+  @httpc_timeout_margin 1_000
 
   @methods %{
     "delete" => :delete,
@@ -132,7 +135,7 @@ defmodule AshHooks.Http.Httpc do
     http_options =
       [
         autoredirect: false,
-        timeout: remaining_timeout(deadline),
+        timeout: remaining_timeout(deadline) + @httpc_timeout_margin,
         connect_timeout:
           min(remaining_timeout(deadline), opts[:connect_timeout] || @default_connect_timeout)
       ]
@@ -171,8 +174,7 @@ defmodule AshHooks.Http.Httpc do
         # the transparent path assembles inside :httpc before delivery
         # (no earlier cut exists in the client API); truncate OUR
         # retention at the bound; the transient allocation is the
-        # documented residual. :httpc delivers its own timeout error
-        # message first, so no caller-side backstop fires here.
+        # documented residual.
         {:ok,
          %{
            status: status,

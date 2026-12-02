@@ -297,7 +297,7 @@ defmodule AshHooks.HttpTest do
       assert {:ok, %{status: 200}} = Httpc.request(:get, base <> "/x", %{}, nil, opts)
     end
 
-    test "a stalled response surfaces httpc's own timeout reason" do
+    test "a stalled response times out at the operation deadline" do
       {base, opts} = raw_server(pause: 1_000)
 
       assert {:error, :timeout} =
@@ -311,14 +311,14 @@ defmodule AshHooks.HttpTest do
       assert {:error, _reason} = Httpc.request(:get, base <> "/x", %{}, nil, opts)
     end
 
-    test "a stream that stalls surfaces httpc's timeout reason" do
+    test "a stream that stalls times out at the operation deadline" do
       {base, opts} =
         raw_server(
           send: "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5\r\nab",
           pause: 1_000
         )
 
-      assert {:error, _reason} =
+      assert {:error, :timeout} =
                Httpc.request(:get, base <> "/x", %{}, nil, Keyword.put(opts, :timeout, 200))
     end
   end
