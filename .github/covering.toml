@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
+# Covering parity (estate delivery spec Part 3). `gate` lists the CI gate
+# job's commands in order; `mix covering_tests` runs them first. Every other
+# step of the gate job is runner setup and is listed under ci_only.
+
+gate = [
+  "bash scripts/check-edit.sh",
+]
+
+setup = [
+  "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+  "erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124",
+]
+
+[[ci_only]]
+job = "gate"
+step = "Test the version-file parser"
+reason = "Runner setup before the lanes are read; check-edit.sh runs the same self-test."
+
+[[ci_only]]
+job = "gate"
+step = "Read defaults and compatibility lanes"
+reason = "Writes the runtime versions to job outputs for later jobs."
+
+[[ci_only]]
+job = "gate"
+step = "Compose the default, no-optional and compatibility lanes"
+reason = "Builds the test job matrix output."
+
+[[ci_only]]
+job = "gate"
+step = "Install and verify the exact Hex client"
+reason = "Provisions the runner's Hex client; a local run uses the installed toolchain."
+
+[[ci_only]]
+job = "gate"
+step = "Refuse a runtime other than .tool-versions names"
+reason = "Checks the runner's BEAM against .tool-versions; locally the version manager reads the same file."
+
+[[ci_only]]
+job = "gate"
+step = "Read the PostgreSQL lanes"
+reason = "Writes the PostgreSQL matrix output; check-edit.sh runs the same lane read and its self-test."

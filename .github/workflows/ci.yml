@@ -46,6 +46,9 @@ jobs:
       test_matrix: ${{ steps.toolchain.outputs.test_matrix }}
       postgres_matrix: ${{ steps.postgres.outputs.postgres_matrix }}
     env:
+      # .github/covering.toml declares this job's commands; the covering
+      # command runs them first, in the same order.
+      GATE_CLASS: edit-computable
       MIX_OS_CONCURRENCY_LOCK: "0" # Remove when the pinned Elixir includes the build-lock port fix (elixir-lang/elixir#15765).
       MIX_ENV: test
     steps:
