@@ -1057,6 +1057,14 @@ defmodule AshHooks.Test.KeyIssuingCases do
   end
 
   def real_delivery(ctx) do
+    resource = Module.concat(ctx.endpoint, SkippingSigner)
+
+    compile_owner(ctx, resource,
+      custodian: AshHooks.Test.IssuingCustodian,
+      signer: AshHooks.Test.LifecycleSigner
+    )
+
+    ctx = %{ctx | endpoint: resource}
     session = RealReceiver.open!()
     on_exit(fn -> RealReceiver.close!(session) end)
 
