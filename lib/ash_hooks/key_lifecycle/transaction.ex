@@ -159,6 +159,13 @@ defmodule AshHooks.KeyLifecycle.Transaction do
       else: :ok
   end
 
+  # A write action denied inside the shared transaction rolls back with the bare
+  # policy error. Return it as the Forbidden class, like every other denial.
+  defp policy_class({:error, %Forbidden.Policy{} = error}),
+    do: {:error, Ash.Error.to_error_class(error)}
+
+  defp policy_class(result), do: result
+
   defp transact(resource, record, operation, opts, issued_ref, body) do
     completed = make_ref()
 
@@ -171,6 +178,7 @@ defmodule AshHooks.KeyLifecycle.Transaction do
           {:ok, updated}
         end
       end)
+      |> policy_class()
     rescue
       error ->
         if Process.get(completed) do
