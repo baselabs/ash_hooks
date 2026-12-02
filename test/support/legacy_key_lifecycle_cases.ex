@@ -9,6 +9,7 @@ defmodule AshHooks.Test.LegacyKeyLifecycleCases do
 
   alias Ash.Resource.Info, as: ResourceInfo
   alias AshHooks.Endpoint, as: Lifecycle
+  alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.Http.Bounded
 
   @clock ~U[2026-11-14 12:00:00.000000Z]
@@ -168,7 +169,7 @@ defmodule AshHooks.Test.LegacyKeyLifecycleCases do
     results = Task.await_many(tasks)
     assert [{:ok, rolled}] = Enum.filter(results, &match?({:ok, _}, &1))
 
-    assert [{:error, %AshHooks.Errors.Invalid.RolledUnderneath{}}] =
+    assert [{:error, %RolledUnderneath{}}] =
              Enum.filter(results, &match?({:error, _}, &1))
 
     assert stored(endpoint).legacy_secret_ref == rolled.legacy_secret_ref

@@ -6,6 +6,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
   @moduledoc false
   import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1]
+  alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.{Endpoint, KeyRegistry, Signing}
   alias AshHooks.KeyRegistry.{Storage, Transitions}
   alias AshHooks.Test.{CustodySigningCases, InboundSourceCases, KeyRegistryCases, RealReceiver}
@@ -755,7 +756,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
 
     assert {:ok, adopted} = Endpoint.adopt_keys(owner, tenant: 17, tenant_aware_secrets: true)
     assert_receive {:resolve, "byte-current", 17}
-    assert {:error, %AshHooks.Errors.Invalid.RolledUnderneath{}} = Endpoint.adopt_keys(adopted, tenant: 18)
+    assert {:error, %RolledUnderneath{}} = Endpoint.adopt_keys(adopted, tenant: 18)
   end
 
   def adoption_store_failure(ctx) do
@@ -896,7 +897,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
     {:ok, owner, _} = create(ctx)
     {:ok, _, _} = owner_api(ctx).roll_secret(owner, tenant: 17, generate: @kind)
 
-    assert {:error, %AshHooks.Errors.Invalid.RolledUnderneath{}} =
+    assert {:error, %RolledUnderneath{}} =
              owner_api(ctx).roll_secret(owner, tenant: 17, generate: @kind)
 
     assert Enum.count(rows(ctx), &(&1.state == :retired)) == 1
@@ -974,7 +975,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
     Application.put_env(:ash_hooks, :issuing_bytes, %{"byte-current" => Signing.generate_secret()})
 
     Process.put(:issuing_store_answer, {:roll, owner})
-    assert {:error, %AshHooks.Errors.Invalid.RolledUnderneath{}} = Endpoint.adopt_keys(owner, tenant: 17)
+    assert {:error, %RolledUnderneath{}} = Endpoint.adopt_keys(owner, tenant: 17)
     assert Enum.all?(rows(ctx), &(&1.state == :retired))
   end
 
@@ -993,7 +994,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
                  @body
                )
 
-      assert {:error, %AshHooks.Errors.Invalid.RolledUnderneath{}} =
+      assert {:error, %RolledUnderneath{}} =
                Endpoint.roll_secret(reissued, tenant: 35 - tenant, generate: @kind)
 
       Application.put_env(:ash_hooks, :issuing_bytes, %{
@@ -1267,7 +1268,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
   defp race(operations) do
     results = operations |> Enum.map(&Task.async/1) |> Enum.map(&Task.await(&1, 15_000))
     assert Enum.count(results, &match?({:ok, _, _}, &1)) == 1
-    assert Enum.count(results, &match?({:error, %AshHooks.Errors.Invalid.RolledUnderneath{}}, &1)) == 1
+    assert Enum.count(results, &match?({:error, %RolledUnderneath{}}, &1)) == 1
   end
 end
 

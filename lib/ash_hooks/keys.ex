@@ -116,29 +116,22 @@ defmodule AshHooks.Keys do
          slot = Keyword.get(opts, :slot, :standard),
          fields = KeyLifecycle.fields(slot),
          expected = Transaction.expected_ref(owner, fields, opts),
-         {:ok, kind} <- reissue_kind(owner, expected, fields, opts),
+         {:ok, current} <- Transaction.read_owner(owner, opts[:tenant], false),
+         :ok <- Transaction.check_generation(current, expected, fields),
+         {:ok, kind} <- current_kind(current, fields),
          {:ok, spec, disclosure} <- generate(kind, slot, resource) do
       result =
         KeyIssuing.run(owner, :reissue_secret, [spec], opts, fn issued ->
+          values = current_values(issued, fields, opts)
+
           with {:ok, current} <- Transaction.read_owner(owner, opts[:tenant], true),
                :ok <- Transaction.check_generation(current, expected, fields),
-               {:ok, updated} <- replace(current, [], current_values(issued, fields, opts), opts) do
+               {:ok, updated} <- replace(current, [], values, opts) do
             {:ok, updated, [], [expected]}
           end
         end)
 
       disclose(result, disclosure)
-    end
-  end
-
-  defp reissue_kind(owner, expected, fields, opts) do
-    if expected == Map.fetch!(owner, fields.ref) do
-      current_kind(owner, fields)
-    else
-      with {:ok, current} <- Transaction.read_owner(owner, opts[:tenant], false),
-           :ok <- Transaction.check_generation(current, expected, fields) do
-        current_kind(current, fields)
-      end
     end
   end
 
@@ -302,7 +295,9 @@ defmodule AshHooks.Keys do
          :ok <- require_custody(resource),
          {:ok, specs, disclosure} <- create_specs(resource, opts) do
       operation =
-        if Storage.section(resource) == :inbound_source, do: :create_source, else: :create_with_key
+        if Storage.section(resource) == :inbound_source,
+          do: :create_source,
+          else: :create_with_key
 
       result =
         KeyIssuing.run(resource, operation, specs, opts, fn issued ->

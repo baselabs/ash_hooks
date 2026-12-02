@@ -86,7 +86,9 @@ defmodule AshHooks.KeyRegistry.Transitions do
 
     with :ok <- Storage.check(registry, owner),
          query =
-           registry |> Storage.system_query() |> Ash.Query.filter(ref == ^ref and state == :attached),
+           registry
+           |> Storage.system_query()
+           |> Ash.Query.filter(ref == ^ref and state == :attached),
          {:ok, rows} <-
            cas(query, %{state: :retired, destroy_after: destroy_after}, opts[:tenant]) do
       case rows do
@@ -150,7 +152,11 @@ defmodule AshHooks.KeyRegistry.Transitions do
   end
 
   defp retire_issued(registry, ref, opts) do
-    query = registry |> Storage.system_query() |> Ash.Query.filter(ref == ^ref and state == :issued)
+    query =
+      registry
+      |> Storage.system_query()
+      |> Ash.Query.filter(ref == ^ref and state == :issued)
+
     cas(query, %{state: :retired, destroy_after: now(opts)}, opts[:tenant])
   end
 

@@ -355,11 +355,20 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
 
     assert {:ok, repaired, _} = Endpoint.recover_secret(byte_owner, opts ++ [kind: @kind])
     assert repaired.previous_secret_ref == enabled.secret_ref
+    assert {:error, %RolledUnderneath{}} = Endpoint.reissue_secret(byte_owner, opts)
+
+    assert :ok = ctx.custodian.destroy(repaired.secret_ref, "17")
+    assert :ok = ctx.custodian.destroy(repaired.previous_secret_ref, "17")
+    assert {:ok, recovered, _} = Endpoint.recover_secret(repaired, opts ++ [kind: @kind])
+    assert recovered.previous_secret_ref == nil
+    assert registry(ctx, enabled.secret_ref).state == :retired
+
+    assert {:ok, _, _} =
+             Endpoint.roll_secret(recovered, opts ++ [generate: @kind, overlap_seconds: 0])
 
     before = host_count(opts[:context].host)
     assert {:ok, 1} = Endpoint.expire_previous_secrets(owner.__struct__, tenant: 17, now: @clock)
     assert host_count(opts[:context].host) == before
-    assert registry(ctx, enabled.secret_ref).state == :retired
   end
 
   def commit_reply({:ok, _} = result) do

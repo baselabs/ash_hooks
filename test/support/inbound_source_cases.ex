@@ -144,6 +144,7 @@ defmodule AshHooks.Test.InboundSourceCases do
   @compile {:no_warn_undefined, [AshHooks.Plug, Plug.Conn, Plug.Test]}
   import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1]
+  alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.Errors.Invalid.UnknownSource
   alias AshHooks.Errors.Unknown.KeyUnavailable
   alias AshHooks.{InboundSource, Ingress, KeyRegistry, Signing}
@@ -951,7 +952,7 @@ defmodule AshHooks.Test.InboundSourceCases do
     assert {:error, %AshHooks.Errors.Invalid.InvalidSignature{}} =
              ingest(ctx, disclosure, tenant: 18)
 
-    assert {:error, %AshHooks.Errors.Invalid.RolledUnderneath{}} =
+    assert {:error, %RolledUnderneath{}} =
              InboundSource.roll_secret(first, tenant: 18, generate: @kind)
 
     assert {:error, :unknown_ref} =
@@ -972,9 +973,8 @@ defmodule AshHooks.Test.InboundSourceCases do
       assert {:error, %AshHooks.Errors.Invalid.InvalidSignature{}} =
                ingest(ctx, generated, tenant: other, id: "foreign-roll")
 
-      assert {:error, %AshHooks.Errors.Invalid.RolledUnderneath{}} =
+      assert {:error, %RolledUnderneath{}} =
                InboundSource.reissue_secret(rolled, tenant: other)
-
 
       assert {:ok, _, reissued} = InboundSource.reissue_secret(rolled, tenant: tenant)
 
@@ -1715,7 +1715,7 @@ defmodule AshHooks.Test.InboundSourceCases do
   defp race(operations) do
     results = operations |> Enum.map(&Task.async/1) |> Enum.map(&Task.await(&1, 15_000))
     assert Enum.count(results, &match?({:ok, _, _}, &1)) == 1
-    assert Enum.count(results, &match?({:error, %AshHooks.Errors.Invalid.RolledUnderneath{}}, &1)) == 1
+    assert Enum.count(results, &match?({:error, %RolledUnderneath{}}, &1)) == 1
   end
 
   defp plug(ctx, body, opts \\ []) do

@@ -6,6 +6,7 @@ defmodule AshHooks.Test.KeyRegistryCases do
   @moduledoc false
   import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1]
+  alias AshHooks.Errors.Invalid.RolledUnderneath
   alias Ash.Resource.Info
   alias AshHooks.KeyRegistry
   alias AshHooks.KeyRegistry.{Storage, Transitions}
@@ -1120,7 +1121,7 @@ defmodule AshHooks.Test.KeyRegistryCases do
   end
 
   defp assert_refusal(result, :rolled_underneath),
-    do: assert({:error, %AshHooks.Errors.Invalid.RolledUnderneath{}} = result)
+    do: assert({:error, %RolledUnderneath{}} = result)
 
   defp assert_refusal(result, reason), do: assert({:error, ^reason} = result)
 

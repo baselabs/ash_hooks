@@ -71,6 +71,7 @@ defmodule AshHooks.Test.PreviousKeyRetirementCases do
 
       alias AshHooks.Delivery, as: Runtime
       alias AshHooks.Endpoint, as: Lifecycle
+      alias AshHooks.Errors.Invalid.RolledUnderneath
       alias AshHooks.Http.Bounded
       alias unquote(repo), as: Repo
 
@@ -413,7 +414,7 @@ defmodule AshHooks.Test.PreviousKeyRetirementCases do
 
         assert [{:ok, rolled}] = Enum.filter(results, &match?({:ok, _}, &1))
 
-        assert [{:error, %AshHooks.Errors.Invalid.RolledUnderneath{}}] =
+        assert [{:error, %RolledUnderneath{}}] =
                  Enum.filter(results, &match?({:error, _}, &1))
 
         stored = Ash.get!(Endpoint, endpoint.id, authorize?: false)
