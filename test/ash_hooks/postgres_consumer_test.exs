@@ -513,7 +513,7 @@ defmodule AshHooks.PostgresConsumerTest do
       assert call.body == @wire
 
       assert {:ok, _} =
-               AshHooks.Signing.verify(@payload, call.headers, @secret,
+               AshHooks.Signing.verify(@wire, call.headers, @secret,
                  now: String.to_integer(call.headers["webhook-timestamp"])
                )
 

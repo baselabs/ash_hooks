@@ -436,7 +436,8 @@ if Code.ensure_loaded?(Oban) do
       assert jobs("a") == []
       assert [%Oban.Job{args: %{@binding_key => "b"}}] = jobs("b")
       assert %{success: 1, cancelled: 0} = drain("b")
-      assert_receive {:http_received, %{body: "B only"}}
+      bytes = AshHooks.TestPayload.wire(:changed, "B only")
+      assert_receive {:http_received, %{body: ^bytes}}
       assert read("a", Delivery) == []
       assert read("a", Attempt) == []
       assert [%{id: id, status: :succeeded, attempts: 1}] = read("b", Delivery)
@@ -464,7 +465,8 @@ if Code.ensure_loaded?(Oban) do
       end)
 
       assert %{success: 1} = drain("b")
-      assert_receive {:http_received, %{path: "/200", body: "right database"}}
+      bytes = AshHooks.TestPayload.wire(:changed, "right database")
+      assert_receive {:http_received, %{path: "/200", body: ^bytes}}
       refute_receive {:http_received, _request}
       assert [%{status: :pending, attempts: 0}] = read("a", Delivery)
       assert read("a", Attempt) == []
@@ -492,14 +494,10 @@ if Code.ensure_loaded?(Oban) do
       assert :ok = Custodian.store(endpoint.secret_ref, wrong_material, nil, kind)
 
       assert %{success: 1} = drain("b")
-      assert_receive {:http_received, %{body: "signed by B", headers: headers}}
+      bytes = AshHooks.TestPayload.wire(event.type, event.data.body)
+      assert_receive {:http_received, %{body: ^bytes, headers: headers}}
 
-      assert {:ok, _} =
-               AshHooks.Signing.verify(
-                 AshHooks.TestPayload.wire(event.type, event.data.body),
-                 headers,
-                 disclosure
-               )
+      assert {:ok, _} = AshHooks.Signing.verify(bytes, headers, disclosure)
     end
 
     for {ref, reason} <- [{"timeout", "attempt_timeout"}, {"crash", "driver_crash"}] do
@@ -600,7 +598,8 @@ if Code.ensure_loaded?(Oban) do
                jobs("b", "available")
 
       assert %{snoozed: 1} = drain("b")
-      assert_receive {:http_received, %{path: "/503", body: "from B"}}
+      bytes = AshHooks.TestPayload.wire(event.type, event.data.body)
+      assert_receive {:http_received, %{path: "/503", body: ^bytes}}
       assert [%Oban.Job{id: ^id, args: %{@binding_key => "b"}}] = jobs("b", "scheduled")
       assert [%{status: :failed_retryable, response_status: 503}] = read("b", Delivery)
 
@@ -655,9 +654,11 @@ if Code.ensure_loaded?(Oban) do
       assert :ok = Worker.perform(job_b)
       assert Repo.get_dynamic_repo() == Repo
       assert VaultRepo.get_dynamic_repo() == VaultRepo
-      assert_receive {:http_received, %{body: "bound B"}}
+      bound = AshHooks.TestPayload.wire(:changed, "bound B")
+      assert_receive {:http_received, %{body: ^bound}}
       assert :ok = Worker.perform(legacy_job)
-      assert_receive {:http_received, %{body: "legacy A"}}
+      legacy = AshHooks.TestPayload.wire(:changed, "legacy A")
+      assert_receive {:http_received, %{body: ^legacy}}
       assert [%{id: id, status: :succeeded, attempts: 1}] = read("a", Delivery)
       assert id == row_a.id
     end
@@ -861,7 +862,8 @@ if Code.ensure_loaded?(Oban) do
       input = %{
         event_uuid: event.id,
         event_type: event.type,
-        payload: event.data.body,
+        payload: AshHooks.TestPayload.wire(event.type, event.data.body),
+        payload_version: 1,
         endpoint_id: endpoint.id
       }
 

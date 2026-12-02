@@ -6,7 +6,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
   @moduledoc false
   import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1]
-  alias AshHooks.{Endpoint, KeyRegistry, Signing}
+  alias AshHooks.{Endpoint, KeyRegistry, Signing, TestPayload}
   alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.KeyRegistry.{Storage, Transitions}
 
@@ -1096,13 +1096,10 @@ defmodule AshHooks.Test.KeyIssuingCases do
         end)
 
       headers = Map.new(request["headers"], &{String.downcase(&1["name"]), &1["value"]})
+      bytes = Base.decode64!(request["request_payload_base64"])
 
-      assert {:ok, _} =
-               Signing.verify(
-                 Base.decode64!(request["request_payload_base64"]),
-                 headers,
-                 disclosure
-               )
+      assert bytes == delivery.payload
+      assert {:ok, _} = Signing.verify(bytes, headers, disclosure)
     end
   end
 
@@ -1123,14 +1120,9 @@ defmodule AshHooks.Test.KeyIssuingCases do
 
     assert {:ok, %{status: :succeeded}} =
              AshHooks.Delivery.test_send(owner,
-               data: %AshHooks.TestPayload{body: @body},
-               declaration:
-                 AshHooks.TestPayload.probe(
-                   owner,
-                   ctx.delivery,
-                   :checked
-                 ),
-               occurred_at: AshHooks.TestPayload.occurred_at(),
+               data: %TestPayload{body: @body},
+               declaration: TestPayload.probe(owner, ctx.delivery, :checked),
+               occurred_at: TestPayload.occurred_at(),
                tenant: 17,
                destination_policy: policy,
                http_opts: [validate_destination: false]
@@ -1138,8 +1130,10 @@ defmodule AshHooks.Test.KeyIssuingCases do
 
     assert_receive {:replacement_disclosure, disclosure}
     [request] = RealReceiver.requests!(session)
+    bytes = Base.decode64!(request["request_payload_base64"])
     headers = Map.new(request["headers"], &{String.downcase(&1["name"]), &1["value"]})
-    assert {:ok, _} = Signing.verify(@body, headers, disclosure)
+    assert bytes == TestPayload.wire(:checked, @body)
+    assert {:ok, _} = Signing.verify(bytes, headers, disclosure)
 
     {:ok, removed, _} = create(ctx, attrs: %{url: RealReceiver.url(session)})
 
@@ -1309,17 +1303,19 @@ defmodule AshHooks.Test.KeyIssuingCases do
              )
 
     [request] = RealReceiver.requests!(session)
-    assert Base.decode64!(request["request_payload_base64"]) == @body
+    bytes = Base.decode64!(request["request_payload_base64"])
     headers = Map.new(request["headers"], &{String.downcase(&1["name"]), &1["value"]})
 
+    assert bytes == TestPayload.wire(:checked, @body)
+
     if slot == :standard,
-      do: assert({:ok, _} = Signing.verify(@body, headers, disclosure)),
+      do: assert({:ok, _} = Signing.verify(bytes, headers, disclosure)),
       else:
         assert(
           {:ok, _} =
             AshHooks.Legacy.verify(
               disclosure,
-              @body,
+              bytes,
               headers["x-webhook-signature"],
               System.system_time(:second)
             )

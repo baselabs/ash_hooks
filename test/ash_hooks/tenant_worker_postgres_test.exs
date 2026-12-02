@@ -76,6 +76,35 @@ if Code.ensure_loaded?(Oban) do
       end
     end
 
+    defmodule Subscription do
+      @moduledoc false
+      use Ash.Resource,
+        domain: nil,
+        data_layer: Ash.DataLayer.Simple,
+        extensions: [AshHooks.Subscription]
+
+      subscription do
+        endpoint_resource Endpoint
+      end
+    end
+
+    defmodule Emitter do
+      @moduledoc false
+      use Ash.Resource, domain: nil, data_layer: Ash.DataLayer.Simple, extensions: [AshHooks]
+
+      attributes do
+        uuid_primary_key :id
+      end
+
+      webhooks do
+        outbound :qualification do
+          subscriptions Subscription
+          deliveries Delivery
+          payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
+        end
+      end
+    end
+
     defmodule Domain do
       @moduledoc false
       use Ash.Domain, otp_app: nil, validate_config_inclusion?: false
@@ -181,7 +210,7 @@ if Code.ensure_loaded?(Oban) do
     end
 
     use ExUnit.Case, async: false
-    alias AshHooks.PrimaryKey
+    alias AshHooks.{OutboundBinding, PrimaryKey}
     alias AshHooks.Test.HttpReceiver
     alias AshHooks.TestPostgres.{Repo, RuntimeRole}
 
@@ -369,7 +398,9 @@ if Code.ensure_loaded?(Oban) do
         %{
           event_uuid: event.id,
           event_type: "qualification",
-          payload: event.data.body,
+          payload: AshHooks.TestPayload.wire(event.type, event.data.body),
+          payload_version: 1,
+          dispatch_source: OutboundBinding.source(Emitter, :qualification, Endpoint),
           endpoint_id: endpoint.id
         },
         tenant: tenant,
