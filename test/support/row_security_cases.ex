@@ -85,6 +85,7 @@ defmodule AshHooks.Test.RowSecurityCases do
     PrimaryKey
   }
 
+  alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.KeyRegistry.Transitions
   alias AshHooks.OutboundBinding
   alias AshHooks.Test.Documentation, as: Docs
@@ -2437,8 +2438,25 @@ defmodule AshHooks.Test.RowSecurityCases do
                  headers: %{"x-signature" => signature}
                })
 
+      other_tenant = if tenant == "tenant_a", do: "tenant_b", else: "tenant_a"
+
+      assert {:error, %RolledUnderneath{}} =
+               InboundSource.recover_secret(reissued, tenant: other_tenant, kind: kind)
+
+      assert :ok = ctx.custodian.destroy(reissued.secret_ref, tenant)
+
+      assert {:ok, recovered, _} =
+               InboundSource.recover_secret(reissued, tenant: tenant, kind: kind)
+
+      assert recovered.tenant_id == tenant
+      assert recovered.previous_secret_ref == reissued.previous_secret_ref
+      assert recovered.previous_secret_retired_at == reissued.previous_secret_retired_at
+
       assert {:ok, scheduled} =
-               InboundSource.schedule_previous_retirement(reissued, now, tenant: tenant, now: now)
+               InboundSource.schedule_previous_retirement(recovered, now,
+                 tenant: tenant,
+                 now: now
+               )
 
       assert {:ok, 1} =
                InboundSource.expire_previous_secrets(ctx.source, tenant: tenant, now: now)

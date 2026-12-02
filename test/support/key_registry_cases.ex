@@ -7,6 +7,7 @@ defmodule AshHooks.Test.KeyRegistryCases do
   import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1]
   alias Ash.Resource.Info
+  alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.KeyRegistry
   alias AshHooks.KeyRegistry.{Storage, Transitions}
 
@@ -14,6 +15,7 @@ defmodule AshHooks.Test.KeyRegistryCases do
     AnswerCustodian,
     CustodySigningCases,
     Dsl,
+    KeyLifecycleHookCases,
     RegistryCustodian,
     RegistryOtherRepo
   }
@@ -66,6 +68,9 @@ defmodule AshHooks.Test.KeyRegistryCases do
       :persisted_legacy_roll,
       :byte_refusal_preserves_transaction,
       :custody_refusal_preserves_transaction,
+      :sweep_rechecks_candidates,
+      :expiration_suppressed_by_storage,
+      :byte_policy_uses_primary_read,
       :post_write_failure_rolls_back,
       :owner_read_isolation,
       :destroy_raise_containment,
@@ -1096,7 +1101,7 @@ defmodule AshHooks.Test.KeyRegistryCases do
 
   defp refusal_preserves_transaction(ctx, custody?) do
     for slot <- [:standard, :legacy],
-        reason <- [:overlap_active, :previous_secret_undated, :rolled_underneath] do
+        reason <- [:overlap_active, :previous_secret_undated, :stale_generation] do
       check_refusal(ctx, custody?, slot, reason)
     end
   end
@@ -1106,12 +1111,12 @@ defmodule AshHooks.Test.KeyRegistryCases do
     owner = refused_owner(ctx, custody?, slot)
     at = if reason == :previous_secret_undated, do: nil, else: DateTime.add(@clock, 60)
     owner = update!(owner, %{fields.previous_ref => "old-host-ref", fields.retired_at => at})
-    if reason == :rolled_underneath, do: update!(owner, %{fields.ref => "concurrent-host-ref"})
+    if reason == :stale_generation, do: update!(owner, %{fields.ref => "concurrent-host-ref"})
     marker = "committed-#{owner.id}"
 
     assert {:ok, :continued} =
              transaction(ctx, fn ->
-               assert {:error, ^reason} = roll_for_review(owner, slot)
+               assert_refusal(roll_for_review(owner, slot), reason)
                update!(owner, %{url: "https://hooks.example.test/" <> marker})
                :continued
              end)
@@ -1119,10 +1124,120 @@ defmodule AshHooks.Test.KeyRegistryCases do
     assert Ash.get!(ctx.endpoint, owner.id, authorize?: false, tenant: 17).url =~ marker
   end
 
+  defp assert_refusal(result, :stale_generation),
+    do: assert({:error, %RolledUnderneath{}} = result)
+
+  defp assert_refusal(result, reason), do: assert({:error, ^reason} = result)
+
   defp refused_owner(ctx, false, _slot), do: endpoint!(ctx, [])
 
   defp refused_owner(ctx, true, slot),
     do: elem(attached!(ctx, {:current, slot, slot_kind(slot)}), 1)
+
+  def sweep_rechecks_candidates(ctx) do
+    {_, deleted} = attached!(ctx, :previous)
+    {key, postponed} = attached!(ctx, :previous)
+    future = DateTime.add(@clock, 60)
+
+    KeyLifecycleHookCases.after_next_commit(fn ->
+      Ash.destroy!(deleted, authorize?: false, tenant: 17)
+
+      assert {:ok, updated} =
+               AshHooks.Endpoint.schedule_previous_retirement(postponed, future,
+                 tenant: 17,
+                 now: @clock
+               )
+
+      assert updated.previous_secret_retired_at == future
+    end)
+
+    assert {:ok, 0} =
+             AshHooks.Endpoint.expire_previous_secrets(ctx.endpoint, tenant: 17, now: @clock)
+
+    assert stored(ctx, key).state == :attached
+    assert Ash.get!(ctx.endpoint, postponed.id, tenant: 17).previous_secret_retired_at == future
+  end
+
+  def expiration_suppressed_by_storage(ctx) do
+    {key, owner} = attached!(ctx, :previous)
+    suppress_updates(ctx)
+
+    assert {:ok, unchanged} =
+             AshHooks.Endpoint.expire_previous_secret(owner, tenant: 17, now: @clock)
+
+    assert unchanged.previous_secret_ref == owner.previous_secret_ref
+    assert stored(ctx, key).state == :attached
+  end
+
+  defp suppress_updates(%{storage: :postgres, endpoint_table: table, repo: repo}) do
+    name = table <> "_suppress_update"
+
+    repo.query!("""
+    CREATE FUNCTION #{name}() RETURNS trigger LANGUAGE plpgsql
+    AS $$ BEGIN RETURN NULL; END; $$
+    """)
+
+    repo.query!("""
+    CREATE TRIGGER #{name} BEFORE UPDATE ON #{table}
+    FOR EACH ROW EXECUTE FUNCTION #{name}()
+    """)
+
+    on_exit(fn ->
+      repo.query!("DROP TRIGGER #{name} ON #{table}")
+      repo.query!("DROP FUNCTION #{name}()")
+    end)
+  end
+
+  defp suppress_updates(%{storage: :sqlite, endpoint_table: table, repo: repo}) do
+    name = table <> "_suppress_update"
+
+    repo.query!("""
+    CREATE TRIGGER #{name} BEFORE UPDATE ON #{table}
+    FOR EACH ROW BEGIN SELECT RAISE(IGNORE); END
+    """)
+
+    on_exit(fn -> repo.query!("DROP TRIGGER #{name}") end)
+  end
+
+  def byte_policy_uses_primary_read(ctx) do
+    resource = unique(ctx, "AuthorizedByteOwner")
+
+    policies =
+      quote do
+        policies do
+          policy always() do
+            authorize_if actor_present()
+          end
+        end
+      end
+
+    policy_ctx =
+      Map.merge(ctx, %{owner_authorizers: [Ash.Policy.Authorizer], owner_policies: policies})
+
+    compile_endpoint(policy_ctx, resource, custodian: nil, key_registry: nil)
+
+    owner =
+      Ash.create!(
+        resource,
+        %{url: "https://hooks.example.test/registry", tenant_id: 17, secret_ref: "host-current"},
+        action: :create,
+        tenant: 17,
+        authorize?: false
+      )
+
+    assert {:ok, rolled} =
+             AshHooks.Endpoint.roll_secret(owner,
+               tenant: 17,
+               actor: %{id: "byte-owner"},
+               new_secret_ref: "next-byte-ref",
+               now: @clock
+             )
+
+    assert rolled.previous_secret_ref == owner.secret_ref
+
+    assert Ash.get!(resource, owner.id, authorize?: false, tenant: 17).secret_ref ==
+             "next-byte-ref"
+  end
 
   def post_write_failure_rolls_back(ctx) do
     registry = unique(ctx, "ChangingRegistry")
@@ -1380,10 +1495,14 @@ defmodule AshHooks.Test.KeyRegistryCases do
       query = ctx.registry |> Storage.query() |> Ash.Query.filter(ref == ^key.ref)
       assert {:ok, [_]} = Transitions.cas(query, %{state: state}, 17)
 
-      assert {:error, _} =
+      assert {:error, :key_not_attached} =
                transaction(ctx, fn ->
+                 update!(owner, %{url: "https://hooks.example.test/refused-retirement"})
                  AshHooks.Endpoint.expire_previous_secret(owner, tenant: 17, now: @clock)
                end)
+
+      persisted = Ash.get!(ctx.endpoint, owner.id, authorize?: false, tenant: 17)
+      assert persisted.url == owner.url
 
       assert Ash.get!(ctx.endpoint, owner.id, tenant: 17, authorize?: false).previous_secret_ref ==
                key.ref
@@ -1500,6 +1619,8 @@ defmodule AshHooks.Test.KeyRegistryCases do
           extensions: [AshHooks.KeyRegistry]
 
         unquote(storage)
+        unquote(ctx[:registry_preparations])
+        unquote(ctx[:registry_changes])
 
         key_registry do
           unquote(issue_timeout)
@@ -1588,12 +1709,16 @@ defmodule AshHooks.Test.KeyRegistryCases do
           domain: unquote(ctx.domain),
           data_layer: unquote(ctx.layer),
           primary_read_warning?: false,
-          extensions: [AshHooks.Endpoint]
+          extensions: [AshHooks.Endpoint],
+          authorizers: unquote(ctx[:owner_authorizers] || [])
 
         unquote(storage)
+        unquote(ctx[:owner_policies])
+        unquote(ctx[:owner_preparations])
 
         endpoint do
           (unquote_splicing(options))
+          unquote(ctx[:owner_lifecycle])
         end
 
         attributes do
@@ -1609,6 +1734,7 @@ defmodule AshHooks.Test.KeyRegistryCases do
         actions do
           defaults unquote(defaults)
           unquote(primary_read)
+          unquote(ctx[:owner_actions])
         end
       end,
       Macro.Env.location(__ENV__)

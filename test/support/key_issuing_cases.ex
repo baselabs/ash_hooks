@@ -7,8 +7,17 @@ defmodule AshHooks.Test.KeyIssuingCases do
   import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1]
   alias AshHooks.{Endpoint, KeyRegistry, Signing}
+  alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.KeyRegistry.{Storage, Transitions}
-  alias AshHooks.Test.{CustodySigningCases, InboundSourceCases, KeyRegistryCases, RealReceiver}
+
+  alias AshHooks.Test.{
+    CustodySigningCases,
+    Dsl,
+    InboundSourceCases,
+    KeyLifecycleHookCases,
+    KeyRegistryCases,
+    RealReceiver
+  }
 
   @kind {:standard_webhooks, :v1}
   @clock ~U[2026-11-14 12:00:00.000000Z]
@@ -41,6 +50,8 @@ defmodule AshHooks.Test.KeyIssuingCases do
 
   def cases do
     [
+      :key_lifecycle_hooks,
+      :invalid_key_lifecycle_hooks,
       :outer_transaction,
       :create_generated_and_imported,
       :create_failure,
@@ -90,6 +101,70 @@ defmodule AshHooks.Test.KeyIssuingCases do
       :adoption,
       :partial_adoption
     ]
+
+  def key_lifecycle_hooks(ctx) do
+    resource = Module.concat(ctx.endpoint, KeyLifecycleHooks)
+
+    configured =
+      ctx
+      |> optional_endpoint_table()
+      |> KeyLifecycleHookCases.configure(:endpoint_table)
+
+    compile_owner(configured, resource,
+      custodian: AshHooks.Test.IssuingCustodian,
+      secret_resolver: {__MODULE__, :resolve},
+      signer: AshHooks.Test.LifecycleSigner,
+      native_signing: :optional
+    )
+
+    KeyLifecycleHookCases.exercise(configured, resource, Endpoint)
+  end
+
+  def invalid_key_lifecycle_hooks(ctx) do
+    wrong_action =
+      quote do
+        action :wrong_arguments do
+          argument :operation, :string
+          run {AshHooks.Test.KeyLifecycleHook, stage: :before}
+        end
+      end
+
+    for name <- [:missing_hook, :read, :wrong_arguments] do
+      resource = Module.concat(ctx.endpoint, "Hook#{System.unique_integer([:positive])}")
+      configured = Map.put(ctx, :owner_actions, wrong_action)
+
+      errors =
+        Dsl.errors(fn ->
+          compile_owner(configured, resource, before_key_attach: name)
+        end)
+
+      assert [{^resource, [%Spark.Error.DslError{} = error]}] = errors
+      assert error.path == [:endpoint, :before_key_attach]
+      assert Exception.message(error) =~ "requires a generic action"
+    end
+  end
+
+  defp optional_endpoint_table(ctx) do
+    table = ctx.endpoint_table <> "_optional"
+
+    if ctx.storage == :postgres do
+      ctx.repo.query!("CREATE TABLE #{table} (LIKE #{ctx.endpoint_table} INCLUDING ALL)")
+      ctx.repo.query!("ALTER TABLE #{table} ALTER COLUMN secret_ref DROP NOT NULL")
+    else
+      %{rows: [[ddl]]} =
+        ctx.repo.query!("SELECT sql FROM sqlite_schema WHERE name = ?", [ctx.endpoint_table])
+
+      ddl =
+        ddl
+        |> String.replace(ctx.endpoint_table, table)
+        |> String.replace("secret_ref text NOT NULL", "secret_ref text")
+
+      ctx.repo.query!(ddl)
+    end
+
+    on_exit(fn -> ctx.repo.query!("DROP TABLE #{table}") end)
+    %{ctx | endpoint_table: table}
+  end
 
   def outer_transaction(ctx) do
     owner = byte_owner!(ctx)
@@ -586,7 +661,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
 
     if ctx[:source_owner?] do
       assert {:error, _} = AshHooks.InboundSource.unpause(owner, tenant: 17)
-      assert {:error, :rolled_underneath} = AshHooks.InboundSource.pause(owner, tenant: 18)
+      assert {:error, %RolledUnderneath{}} = AshHooks.InboundSource.pause(owner, tenant: 18)
       assert {:error, :tenant_required} = AshHooks.InboundSource.pause(owner)
     end
   end
@@ -715,7 +790,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
 
     assert {:ok, adopted} = Endpoint.adopt_keys(owner, tenant: 17, tenant_aware_secrets: true)
     assert_receive {:resolve, "byte-current", 17}
-    assert {:error, :rolled_underneath} = Endpoint.adopt_keys(adopted, tenant: 18)
+    assert {:error, %RolledUnderneath{}} = Endpoint.adopt_keys(adopted, tenant: 18)
   end
 
   def adoption_store_failure(ctx) do
@@ -825,16 +900,25 @@ defmodule AshHooks.Test.KeyIssuingCases do
       custodian: AshHooks.Test.IssuingCustodian
     )
 
+    parent = self()
+
     for point <- [:before_store, :after_store, :after_owner_write] do
       {pid, monitor} =
         spawn_monitor(fn ->
           crash_at(point)
-          create(%{ctx | endpoint: resource})
+          result = create(%{ctx | endpoint: resource})
+          send(parent, {:issued_result, self(), result})
         end)
 
-      expected = if point == :after_owner_write, do: :issuing_crash, else: :killed
-      assert_receive {:DOWN, ^monitor, :process, ^pid, ^expected}, 15_000
-      assert Enum.any?(rows(ctx), &(&1.state == :issued))
+      if point == :after_owner_write do
+        assert_receive {:issued_result, ^pid, {:error, %Ash.Error.Unknown{}}}, 15_000
+        assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}, 15_000
+        assert Enum.any?(rows(ctx), &(&1.state == :retired))
+      else
+        assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}, 15_000
+        assert Enum.any?(rows(ctx), &(&1.state == :issued))
+      end
+
       assert Ash.read!(resource, tenant: 17, authorize?: false) == []
       sweep!(ctx)
       assert Enum.all?(rows(ctx), &(&1.state == :destroyed))
@@ -848,7 +932,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
     {:ok, owner, _} = create(ctx)
     {:ok, _, _} = owner_api(ctx).roll_secret(owner, tenant: 17, generate: @kind)
 
-    assert {:error, :rolled_underneath} =
+    assert {:error, %RolledUnderneath{}} =
              owner_api(ctx).roll_secret(owner, tenant: 17, generate: @kind)
 
     assert Enum.count(rows(ctx), &(&1.state == :retired)) == 1
@@ -926,7 +1010,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
     Application.put_env(:ash_hooks, :issuing_bytes, %{"byte-current" => Signing.generate_secret()})
 
     Process.put(:issuing_store_answer, {:roll, owner})
-    assert {:error, :rolled_underneath} = Endpoint.adopt_keys(owner, tenant: 17)
+    assert {:error, %RolledUnderneath{}} = Endpoint.adopt_keys(owner, tenant: 17)
     assert Enum.all?(rows(ctx), &(&1.state == :retired))
   end
 
@@ -945,7 +1029,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
                  @body
                )
 
-      assert {:error, :rolled_underneath} =
+      assert {:error, %RolledUnderneath{}} =
                Endpoint.roll_secret(reissued, tenant: 35 - tenant, generate: @kind)
 
       Application.put_env(:ash_hooks, :issuing_bytes, %{
@@ -973,6 +1057,14 @@ defmodule AshHooks.Test.KeyIssuingCases do
   end
 
   def real_delivery(ctx) do
+    resource = Module.concat(ctx.endpoint, SkippingSigner)
+
+    compile_owner(ctx, resource,
+      custodian: AshHooks.Test.IssuingCustodian,
+      signer: AshHooks.Test.LifecycleSigner
+    )
+
+    ctx = %{ctx | endpoint: resource}
     session = RealReceiver.open!()
     on_exit(fn -> RealReceiver.close!(session) end)
 
@@ -1079,7 +1171,9 @@ defmodule AshHooks.Test.KeyIssuingCases do
   end
 
   def resolve(ref) do
-    case Application.fetch_env!(:ash_hooks, :issuing_bytes) |> Map.fetch!(ref) do
+    bytes = Application.fetch_env!(:ash_hooks, :issuing_bytes)
+
+    case Map.get(bytes, ref, {:error, :not_found}) do
       {:error, _} = error -> error
       bytes -> {:ok, bytes}
     end
@@ -1240,7 +1334,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
   defp race(operations) do
     results = operations |> Enum.map(&Task.async/1) |> Enum.map(&Task.await(&1, 15_000))
     assert Enum.count(results, &match?({:ok, _, _}, &1)) == 1
-    assert Enum.count(results, &(&1 == {:error, :rolled_underneath})) == 1
+    assert Enum.count(results, &match?({:error, %RolledUnderneath{}}, &1)) == 1
   end
 end
 

@@ -35,7 +35,7 @@ defmodule AshHooks.KeyRegistry.Transitions do
           },
           tenant: tenant
         )
-        |> Ash.Changeset.set_context(Storage.context(registry))
+        |> Ash.Changeset.set_context(Storage.system_context(registry))
         |> Ash.create(authorize?: false)
       end)
     end
@@ -53,7 +53,7 @@ defmodule AshHooks.KeyRegistry.Transitions do
   end
 
   defp attach_in_phase(registry, owner, ref, tenant, _opts) do
-    query = registry |> Storage.query() |> Ash.Query.filter(ref == ^ref)
+    query = registry |> Storage.system_query() |> Ash.Query.filter(ref == ^ref)
 
     with {:ok, row} <- owner_by_ref(owner, ref, tenant),
          {:ok, canonical} <-
@@ -86,7 +86,9 @@ defmodule AshHooks.KeyRegistry.Transitions do
 
     with :ok <- Storage.check(registry, owner),
          query =
-           registry |> Storage.query() |> Ash.Query.filter(ref == ^ref and state == :attached),
+           registry
+           |> Storage.system_query()
+           |> Ash.Query.filter(ref == ^ref and state == :attached),
          {:ok, rows} <-
            cas(query, %{state: :retired, destroy_after: destroy_after}, opts[:tenant]) do
       case rows do
@@ -95,6 +97,49 @@ defmodule AshHooks.KeyRegistry.Transitions do
       end
     end
   end
+
+  def owner_registry_row(%resource{} = owner, ref, opts) do
+    owner_key = PrimaryKey.encode(owner)
+
+    query =
+      resource
+      |> Storage.registry()
+      |> Storage.system_query()
+      |> Ash.Query.filter(ref == ^ref and owner_resource == ^resource)
+
+    case Ash.read_one(query, authorize?: false, tenant: opts[:tenant]) do
+      {:ok, %{state: :issued}} = result -> result
+      {:ok, %{owner_key: ^owner_key}} = result -> result
+      {:ok, _} -> {:ok, nil}
+      error -> error
+    end
+  end
+
+  def retire_replaced(_owner, "", _opts), do: {:ok, []}
+
+  def retire_replaced(%resource{} = owner, ref, opts) do
+    with {:ok, row} <- owner_registry_row(owner, ref, opts) do
+      retire_replaced_row(row, resource, opts)
+    end
+  end
+
+  defp retire_replaced_row(%{state: state} = row, resource, opts)
+       when state in [:issued, :attached] do
+    registry = Storage.registry(resource)
+    row_ref = row.ref
+
+    query =
+      registry
+      |> Storage.system_query()
+      |> Ash.Query.filter(ref == ^row_ref and state == ^state)
+
+    case cas(query, %{state: :retired, destroy_after: now(opts)}, opts[:tenant]) do
+      {:ok, rows} -> {:ok, Enum.map(rows, & &1.ref)}
+      error -> error
+    end
+  end
+
+  defp retire_replaced_row(_row, _resource, _opts), do: {:ok, []}
 
   def cleanup(owner, ref, opts) do
     registry = Storage.registry(owner)
@@ -109,7 +154,11 @@ defmodule AshHooks.KeyRegistry.Transitions do
   end
 
   defp retire_issued(registry, ref, opts) do
-    query = registry |> Storage.query() |> Ash.Query.filter(ref == ^ref and state == :issued)
+    query =
+      registry
+      |> Storage.system_query()
+      |> Ash.Query.filter(ref == ^ref and state == :issued)
+
     cas(query, %{state: :retired, destroy_after: now(opts)}, opts[:tenant])
   end
 
@@ -122,7 +171,7 @@ defmodule AshHooks.KeyRegistry.Transitions do
            return_records?: true,
            return_errors?: true,
            strategy: [:atomic],
-           context: Storage.context(query.resource)
+           context: Storage.system_context(query.resource)
          ) do
       %Ash.BulkResult{status: :success, records: rows} -> {:ok, rows}
       %Ash.BulkResult{errors: [error | _]} -> {:error, error}

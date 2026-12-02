@@ -439,42 +439,30 @@ defmodule AshHooks.Dispatcher do
   defp dispatch_with_supplied_id(deliv_mod, input, tenant) do
     id = Ash.UUID.generate()
 
-    case AshHooks.Contention.run(fn ->
-           AshHooks.Phase.run(
-             deliv_mod,
-             tenant,
-             &Ash.create(&1.resource, Map.put(input, :id, id),
-               context: AshHooks.Phase.context(deliv_mod),
-               action: :dispatch,
-               authorize?: false,
-               tenant: tenant
-             )
-           )
-         end) do
-      {:ok, row} -> {:ok, row, if(row.id == id, do: :created, else: :duplicate)}
-      {:error, reason} -> {:error, reason}
+    with {:ok, row} <- create_dispatch_row(deliv_mod, Map.put(input, :id, id), tenant, []) do
+      {:ok, row, if(row.id == id, do: :created, else: :duplicate)}
     end
   end
 
   defp create_pre_read_row(deliv_mod, input, tenant) do
-    AshHooks.Contention.run(fn ->
-      AshHooks.Phase.run(
-        deliv_mod,
-        tenant,
-        &Ash.create(&1.resource, input,
-          context: AshHooks.Phase.context(deliv_mod),
-          action: :dispatch,
-          authorize?: false,
-          return_skipped_upsert?: true,
-          tenant: tenant
-        )
-      )
-    end)
-    |> case do
+    # The conflict key always has an event UUID. A false condition makes a
+    # racing insert return the winner's row with skipped-upsert metadata.
+    opts = [upsert_condition: Ash.Expr.expr(is_nil(event_uuid)), return_skipped_upsert?: true]
+
+    case create_dispatch_row(deliv_mod, input, tenant, opts) do
       {:ok, %{__metadata__: %{upsert_skipped: true}} = row} -> {:ok, row, :duplicate}
       {:ok, row} -> {:ok, row, :created}
-      {:error, reason} -> {:error, reason}
+      {:error, _reason} = error -> error
     end
+  end
+
+  defp create_dispatch_row(deliv_mod, input, tenant, opts) do
+    context = AshHooks.Phase.context(deliv_mod)
+    opts = [context: context, action: :dispatch, authorize?: false, tenant: tenant] ++ opts
+
+    AshHooks.Contention.run(fn ->
+      AshHooks.Phase.run(deliv_mod, tenant, &Ash.create(&1.resource, input, opts))
+    end)
   end
 
   defp fetch_delivery(deliv_mod, endpoint_id, event_uuid, tenant) do

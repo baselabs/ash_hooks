@@ -1222,17 +1222,16 @@ defmodule AshHooks.Delivery do
     end
   end
 
-  defp test_worker({module, :enqueue}) do
-    if Code.ensure_loaded?(module) and function_exported?(module, :enqueue_test_job, 2),
-      do: module
+  defp test_worker({module, function}) do
+    if function == :enqueue and Code.ensure_loaded?(module) and
+         function_exported?(module, :enqueue_test_job, 2),
+       do: module
   end
 
   defp test_worker(callback) when is_function(callback, 2) do
     info = Function.info(callback)
     if info[:type] == :external, do: test_worker({info[:module], info[:name]})
   end
-
-  defp test_worker(_callback), do: nil
 
   defp notify_test_hint(nil), do: :ok
 

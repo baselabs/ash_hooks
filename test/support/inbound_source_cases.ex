@@ -144,6 +144,7 @@ defmodule AshHooks.Test.InboundSourceCases do
   @compile {:no_warn_undefined, [AshHooks.Plug, Plug.Conn, Plug.Test]}
   import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1]
+  alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.Errors.Invalid.UnknownSource
   alias AshHooks.Errors.Unknown.KeyUnavailable
   alias AshHooks.{InboundSource, Ingress, KeyRegistry, Signing}
@@ -153,6 +154,7 @@ defmodule AshHooks.Test.InboundSourceCases do
     AnswerCustodian,
     CustodySigningCases,
     KeyIssuingCases,
+    KeyLifecycleHookCases,
     KeyRegistryCases,
     OtherSourceProvider,
     SignedBodyProvider,
@@ -229,6 +231,7 @@ defmodule AshHooks.Test.InboundSourceCases do
 
   def cases do
     [
+      :key_lifecycle_hooks,
       :parsed_attach,
       :parsed_delivery,
       :parsed_source,
@@ -936,6 +939,13 @@ defmodule AshHooks.Test.InboundSourceCases do
     if String.contains?(query, table), do: send(sink, {:source_query, query})
   end
 
+  def key_lifecycle_hooks(ctx) do
+    resource = Module.concat(ctx.source, KeyLifecycleHooks)
+    configured = KeyLifecycleHookCases.configure(ctx, :source_table)
+    compile_source(configured, resource, [])
+    KeyLifecycleHookCases.exercise(configured, resource, InboundSource)
+  end
+
   def two_tenants(ctx) do
     {:ok, first, disclosure} = create(ctx, tenant: "017")
     {:ok, second, _} = create(ctx, tenant: 18)
@@ -943,7 +953,7 @@ defmodule AshHooks.Test.InboundSourceCases do
     assert {:error, %AshHooks.Errors.Invalid.InvalidSignature{}} =
              ingest(ctx, disclosure, tenant: 18)
 
-    assert {:error, :rolled_underneath} =
+    assert {:error, %RolledUnderneath{}} =
              InboundSource.roll_secret(first, tenant: 18, generate: @kind)
 
     assert {:error, :unknown_ref} =
@@ -964,7 +974,9 @@ defmodule AshHooks.Test.InboundSourceCases do
       assert {:error, %AshHooks.Errors.Invalid.InvalidSignature{}} =
                ingest(ctx, generated, tenant: other, id: "foreign-roll")
 
-      assert {:error, :rolled_underneath} = InboundSource.reissue_secret(rolled, tenant: other)
+      assert {:error, %RolledUnderneath{}} =
+               InboundSource.reissue_secret(rolled, tenant: other)
+
       assert {:ok, _, reissued} = InboundSource.reissue_secret(rolled, tenant: tenant)
 
       assert {:ok, _, %{status: :processed}} =
@@ -1225,7 +1237,7 @@ defmodule AshHooks.Test.InboundSourceCases do
                  headers: %{"x-signature" => signature}
                })
 
-      assert {:error, :rolled_underneath} =
+      assert {:error, %RolledUnderneath{}} =
                InboundSource.register_public_key(row, row.public_key,
                  tenant: other,
                  kind: :ed25519
@@ -1704,7 +1716,7 @@ defmodule AshHooks.Test.InboundSourceCases do
   defp race(operations) do
     results = operations |> Enum.map(&Task.async/1) |> Enum.map(&Task.await(&1, 15_000))
     assert Enum.count(results, &match?({:ok, _, _}, &1)) == 1
-    assert Enum.count(results, &(&1 == {:error, :rolled_underneath})) == 1
+    assert Enum.count(results, &match?({:error, %RolledUnderneath{}}, &1)) == 1
   end
 
   defp plug(ctx, body, opts \\ []) do
@@ -1765,9 +1777,12 @@ defmodule AshHooks.Test.InboundSourceCases do
         use Ash.Resource,
           domain: unquote(ctx.domain),
           data_layer: unquote(ctx.layer),
-          extensions: [AshHooks.InboundSource]
+          extensions: [AshHooks.InboundSource],
+          authorizers: unquote(ctx[:owner_authorizers] || [])
 
         unquote(storage)
+        unquote(ctx[:owner_policies])
+        unquote(ctx[:owner_preparations])
 
         attributes do
           unquote(tenant_attribute)
@@ -1796,10 +1811,12 @@ defmodule AshHooks.Test.InboundSourceCases do
           key_registry(unquote(ctx.registry))
 
           unquote_splicing(overlap_options)
+          unquote(ctx[:owner_lifecycle])
         end
 
         actions do
           defaults([:read, :destroy, create: :*, update: :*])
+          unquote(ctx[:owner_actions])
         end
 
         unquote(ctx[:endpoint_changes])

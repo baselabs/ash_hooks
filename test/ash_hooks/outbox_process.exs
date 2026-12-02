@@ -33,8 +33,13 @@ defmodule AshHooks.OutboxProcess do
     count = Process.get(:outbox_builder_calls, 0) + 1
     Process.put(:outbox_builder_calls, count)
 
-    if observer = Application.get_env(:ash_hooks, :outbox_observer),
-      do: send(observer, {:outbox_builder, self()})
+    if observer = Process.get(:outbox_variant_observer) do
+      send(observer, {:outbox_variant_ready, self()})
+
+      receive do
+        :insert_delivery -> :ok
+      end
+    end
 
     if count == 2, do: checkpoint(:mid_fanout)
     {:ok, %{data | body: "v2:" <> data.body}}
