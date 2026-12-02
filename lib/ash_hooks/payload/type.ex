@@ -342,8 +342,7 @@ defmodule AshHooks.Payload.Type do
   def decode({:decimal, precision, scale, nonnegative?}, value) when is_binary(value) do
     with {decimal, ""} <- Decimal.parse(value),
          %Decimal{coef: coefficient, sign: sign} = decimal <- normalize_decimal(decimal),
-         true <-
-           is_integer(coefficient) and byte_size(Integer.to_string(coefficient)) <= precision,
+         true <- byte_size(Integer.to_string(coefficient)) <= precision,
          true <- not nonnegative? or sign == 1,
          ^value <- decimal_string(decimal, scale) do
       {:ok, decimal}

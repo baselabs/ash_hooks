@@ -380,7 +380,7 @@ defmodule AshHooks.OutboundEvent do
     entity = opts[:declaration]
     endpoint_id = PrimaryKey.scalar!(endpoint)
 
-    with {:ok, emitter, name} <- OutboundBinding.declaration(logged.dispatch_source),
+    with {:ok, emitter, name} <- AshHooks.OutboundBinding.declaration(logged.dispatch_source),
          contracts = Payload.contracts(emitter, name),
          {:match, endpoint} <-
            Dispatcher.resolve_endpoint(endpoint.__struct__, endpoint_id, tenant),
