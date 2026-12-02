@@ -58,17 +58,44 @@ fingerprint = fn ->
     unless Path.join(root, known_positive) in paths,
       do: raise("identity instrument cannot see known-positive #{known_positive}")
 
+    hashes =
+      for path <- paths do
+        {Path.relative_to(path, root), :crypto.hash(:sha256, File.read!(path))}
+      end
+
     digest =
-      Enum.reduce(paths, :crypto.hash_init(:sha256), fn path, context ->
-        name = Path.relative_to(path, root)
-        bytes = File.read!(path)
-        :crypto.hash_update(context, [name, <<0>>, :crypto.hash(:sha256, bytes)])
+      Enum.reduce(hashes, :crypto.hash_init(:sha256), fn {name, hash}, context ->
+        :crypto.hash_update(context, [name, <<0>>, hash])
       end)
       |> :crypto.hash_final()
       |> Base.encode16(case: :lower)
 
-    {category, %{files: length(paths), sha256: digest}}
+    {category, %{files: length(paths), sha256: digest, hashes: Map.new(hashes)}}
   end
+end
+
+summary = fn identity ->
+  Map.new(identity, fn {category, entry} -> {category, Map.delete(entry, :hashes)} end)
+end
+
+# Names every root file the qualification added, removed or rewrote.
+identity_changes = fn before, later ->
+  Enum.flat_map(Enum.sort(Map.keys(before)), fn category ->
+    old = before[category].hashes
+    new = later[category].hashes
+
+    (Map.keys(old) ++ Map.keys(new))
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.flat_map(fn path ->
+      cond do
+        not Map.has_key?(old, path) -> ["added #{path}"]
+        not Map.has_key?(new, path) -> ["removed #{path}"]
+        old[path] != new[path] -> ["changed #{path}"]
+        true -> []
+      end
+    end)
+  end)
 end
 
 dependencies =
@@ -114,7 +141,7 @@ if update_lock? do
 end
 
 before = fingerprint.()
-IO.puts("ROOT IDENTITY BEFORE: #{inspect(before)}")
+IO.puts("ROOT IDENTITY BEFORE: #{inspect(summary.(before))}")
 
 source_paths =
   [
@@ -186,6 +213,10 @@ try do
 after
   File.rm_rf!(qualification)
   after_identity = fingerprint.()
-  IO.puts("ROOT IDENTITY AFTER: #{inspect(after_identity)}")
-  unless before == after_identity, do: raise("root lock/dependency/build identity changed")
+  IO.puts("ROOT IDENTITY AFTER: #{inspect(summary.(after_identity))}")
+
+  case identity_changes.(before, after_identity) do
+    [] -> :ok
+    changes -> raise("root lock/dependency/build identity changed:\n" <> Enum.join(changes, "\n"))
+  end
 end
