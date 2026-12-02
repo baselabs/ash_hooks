@@ -531,14 +531,9 @@ defmodule AshHooks.Delivery do
 
     timeout = config[:attempt_timeout] || 25_000
     allowance = config[:finalization_allowance] || 5_000
-    owner = self()
     started = System.monotonic_time(:millisecond)
     attempt_deadline = started + timeout
     final_deadline = attempt_deadline + allowance
-
-    config =
-      config
-      |> Keyword.put(:claim_owner, owner)
 
     context =
       Ash.ProcessHelpers.get_context_for_transfer(tracer: Application.get_env(:ash, :tracer))
@@ -549,6 +544,8 @@ defmodule AshHooks.Delivery do
         config[:repo_binding]
       )
 
+    reply = Process.alias([])
+
     {pid, monitor} =
       spawn_monitor(fn ->
         result =
@@ -556,19 +553,33 @@ defmodule AshHooks.Delivery do
             Ash.ProcessHelpers.transfer_context(context)
 
             config =
-              Keyword.put(
-                config,
-                :driver_deadline,
-                DateTime.add(now(config), timeout + allowance, :millisecond)
+              Keyword.merge(config,
+                claim_reply: reply,
+                driver_deadline: DateTime.add(now(config), timeout + allowance, :millisecond)
               )
 
             execute(args, config)
           end
 
-        send(owner, {:delivery_result, self(), result})
+        send(reply, {reply, :result, result})
       end)
 
-    await_driver(pid, monitor, attempt_deadline, final_deadline, nil, config)
+    case await_worker(reply, pid, monitor, attempt_deadline, final_deadline) do
+      {:result, result} ->
+        result
+
+      {:down, reason, nil} ->
+        {:error, {:driver_crash, AshHooks.Telemetry.classify_token(reason)}}
+
+      {:down, _reason, {row, tenant}} ->
+        finalize_driver_failure(row, "driver_crash", config, tenant, final_deadline)
+
+      {:attempt_timeout, {row, tenant}} ->
+        finalize_driver_failure(row, "attempt_timeout", config, tenant, final_deadline)
+
+      {timeout, _claimed} ->
+        {:error, timeout}
+    end
   end
 
   defp execute(args, config) do
@@ -596,57 +607,52 @@ defmodule AshHooks.Delivery do
     end
   end
 
-  defp await_driver(pid, monitor, deadline, final_deadline, claimed, config) do
-    remaining = max(deadline - System.monotonic_time(:millisecond), 0)
-
-    receive do
-      {:delivery_claimed, ^pid, row, tenant} ->
-        await_driver(pid, monitor, deadline, final_deadline, {row, tenant}, config)
-
-      {:delivery_result, ^pid, result} ->
-        Process.demonitor(monitor, [:flush])
-        result
-
-      {:DOWN, ^monitor, :process, ^pid, reason} ->
-        case claimed do
-          nil ->
-            {:error, {:driver_crash, AshHooks.Telemetry.classify_token(reason)}}
-
-          {row, tenant} ->
-            finalize_driver_failure(row, "driver_crash", config, tenant, final_deadline)
-        end
-    after
-      remaining ->
+  defp await_worker(reply, pid, monitor, deadline, final_deadline) do
+    case receive_worker(reply, monitor, deadline, nil, :attempt_timeout) do
+      {:attempt_timeout, claimed} ->
         Process.exit(pid, :kill)
+        timeout = await_termination(monitor, final_deadline)
+        close_worker(reply, monitor)
 
-        case await_termination(pid, monitor, final_deadline) do
-          :ok ->
-            case claimed do
-              nil ->
-                {:error, :attempt_timeout}
+        # The worker's replies precede its DOWN. Drain any that arrived even
+        # if the cleanup deadline expired before the monitor signaled.
+        receive_worker(reply, monitor, System.monotonic_time(:millisecond), claimed, timeout)
 
-              {row, tenant} ->
-                finalize_driver_failure(row, "attempt_timeout", config, tenant, final_deadline)
-            end
-
-          :timeout ->
-            {:error, :finalization_timeout}
-        end
+      outcome ->
+        close_worker(reply, monitor)
+        outcome
     end
   end
 
-  defp await_termination(pid, monitor, deadline) do
+  defp close_worker(reply, monitor) do
+    Process.unalias(reply)
+    Process.demonitor(monitor, [:flush])
+  end
+
+  defp receive_worker(reply, monitor, deadline, claimed, timeout) do
     receive do
-      {:DOWN, ^monitor, :process, ^pid, _reason} -> :ok
+      {^reply, :claimed, row, tenant} ->
+        receive_worker(reply, monitor, deadline, {row, tenant}, timeout)
+
+      {^reply, :result, result} ->
+        {:result, result}
+
+      {:DOWN, ^monitor, :process, _pid, reason} ->
+        {:down, reason, claimed}
     after
-      max(deadline - System.monotonic_time(:millisecond), 0) -> :timeout
+      max(deadline - System.monotonic_time(:millisecond), 0) -> {timeout, claimed}
+    end
+  end
+
+  defp await_termination(monitor, deadline) do
+    receive do
+      {:DOWN, ^monitor, :process, _pid, _reason} -> :attempt_timeout
+    after
+      max(deadline - System.monotonic_time(:millisecond), 0) -> :finalization_timeout
     end
   end
 
   defp finalize_driver_failure(row, reason, config, tenant, deadline) do
-    owner = self()
-    result_ref = make_ref()
-
     context =
       Ash.ProcessHelpers.get_context_for_transfer(tracer: Application.get_env(:ash, :tracer))
 
@@ -656,6 +662,8 @@ defmodule AshHooks.Delivery do
         config[:repo_binding]
       )
 
+    reply = Process.alias([:reply])
+
     {pid, monitor} =
       spawn_monitor(fn ->
         result =
@@ -664,21 +672,16 @@ defmodule AshHooks.Delivery do
             retry(row, reason, config, tenant, nil)
           end
 
-        send(owner, {:delivery_finalization, result_ref, self(), result})
+        send(reply, {reply, :result, result})
       end)
 
-    receive do
-      {:delivery_finalization, ^result_ref, ^pid, result} ->
-        Process.demonitor(monitor, [:flush])
-        result
+    case await_worker(reply, pid, monitor, deadline, deadline) do
+      {:result, result} -> result
 
-      {:DOWN, ^monitor, :process, ^pid, crash_reason} ->
+      {:down, crash_reason, _claimed} ->
         {:error, {:finalization_crash, AshHooks.Telemetry.classify_token(crash_reason)}}
-    after
-      max(deadline - System.monotonic_time(:millisecond), 0) ->
-        Process.exit(pid, :kill)
-        Process.demonitor(monitor, [:flush])
-        {:error, :finalization_timeout}
+
+      {_timeout, _claimed} -> {:error, :finalization_timeout}
     end
   end
 
@@ -1490,8 +1493,8 @@ defmodule AshHooks.Delivery do
   defp claim_then_attempt(row, config, tenant) do
     case mark_sending(row, config, tenant) do
       {:ok, sending} ->
-        if owner = config[:claim_owner],
-          do: send(owner, {:delivery_claimed, self(), sending, tenant})
+        if reply = config[:claim_reply],
+          do: send(reply, {reply, :claimed, sending, tenant})
 
         attempt_claimed(sending, config, tenant)
 

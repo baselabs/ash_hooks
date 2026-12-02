@@ -20,6 +20,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   exits. A `Httpc` call now returns at most one second after its `:timeout`
   even when the `:httpc` manager has not taken the request; that request
   may still be sent afterwards, so a timeout reports an unknown outcome.
+- A delivery attempt or outbox fanout that finishes just as it times out is
+  now recorded with its real result instead of a timeout, and a delivery
+  claimed in that window is finalized instead of being left in `sending`.
 
 ## [4.0.0] - 2026-12-02
 

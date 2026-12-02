@@ -366,42 +366,49 @@ defmodule AshHooks.Outbox do
 
   defp run(row, tenant, host_binding) do
     owner = self()
-    ref = make_ref()
     binding = RepoBinding.capture_child(dispatch_resources(row.__struct__), host_binding)
 
-    {pid, monitor} = spawn_monitor(fn -> run_child(owner, ref, binding, row, tenant) end)
+    reply = Process.alias([:reply])
+    {pid, monitor} = spawn_monitor(fn -> run_child(owner, reply, binding, row, tenant) end)
 
     timeout = option(row.__struct__, :fanout_timeout)
-    # The child installs its guardian before doing storage work, so owner death
-    # cannot fall between starting the runner and establishing its ownership.
+
     result =
-      receive do
-        {^ref, result} ->
-          Process.demonitor(monitor, [:flush])
-          result
+      await_runner(reply, monitor, timeout, fn ->
+        Process.exit(pid, :kill)
 
-        {:DOWN, ^monitor, :process, ^pid, _reason} ->
-          {:error, :fanout_crashed}
-      after
-        timeout ->
-          Process.exit(pid, :kill)
+        # Keep the publication claim until the runner has stopped.
+        receive do
+          {:DOWN, ^monitor, :process, ^pid, _reason} -> :ok
+        end
 
-          receive do
-            {:DOWN, ^monitor, :process, ^pid, _reason} -> :ok
-          end
+        # A runner's reply arrives before its DOWN.
+        await_runner(reply, monitor, 0, fn -> {:error, :fanout_timeout} end)
+      end)
 
-          {:error, :fanout_timeout}
-      end
+    Process.unalias(reply)
+    Process.demonitor(monitor, [:flush])
 
     complete(row, tenant, result)
   end
 
-  defp run_child(owner, ref, binding, row, tenant) do
+  defp await_runner(reply, monitor, timeout, on_timeout) do
+    receive do
+      {^reply, result} -> result
+      {:DOWN, ^monitor, :process, _pid, _reason} -> {:error, :fanout_crashed}
+    after
+      timeout -> on_timeout.()
+    end
+  end
+
+  defp run_child(owner, reply, binding, row, tenant) do
+    # The child installs its guardian before doing storage work, so owner death
+    # cannot fall between starting the runner and establishing its ownership.
     runner = self()
-    spawn(fn -> guard(owner, runner, ref) end)
+    spawn(fn -> guard(owner, runner, reply) end)
 
     receive do
-      {^ref, :guarded} -> :ok
+      {^reply, :guarded} -> :ok
     end
 
     result =
@@ -409,13 +416,13 @@ defmodule AshHooks.Outbox do
         safely(fn -> dispatch(row, tenant) end)
       end
 
-    send(owner, {ref, result})
+    send(reply, {reply, result})
   end
 
-  defp guard(owner, runner, ref) do
+  defp guard(owner, runner, reply) do
     owner_ref = Process.monitor(owner)
     runner_ref = Process.monitor(runner)
-    send(runner, {ref, :guarded})
+    send(runner, {reply, :guarded})
 
     receive do
       {:DOWN, ^owner_ref, :process, ^owner, _reason} -> Process.exit(runner, :kill)
