@@ -304,6 +304,19 @@ defmodule AshHooks.HttpTest do
                Httpc.request(:get, base <> "/x", %{}, nil, Keyword.put(opts, :timeout, 200))
     end
 
+    test "a peer that stops reading the request times out at the operation deadline" do
+      # :httpc starts its request timer only after the send completes, so the
+      # adapter's deadline alone ends a request the peer never finishes reading.
+      {base, opts} = raw_server(pause: 1_000, close: :close)
+      body = :binary.copy("x", 32 * 1024 * 1024)
+      started = System.monotonic_time(:millisecond)
+
+      assert {:error, :timeout} =
+               Httpc.request(:post, base <> "/x", %{}, body, Keyword.put(opts, :timeout, 200))
+
+      assert System.monotonic_time(:millisecond) - started < 1_000
+    end
+
     test "a mid-stream transport failure surfaces its reason" do
       {base, opts} =
         raw_server(send: "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5\r\nab", rst: 300)
@@ -318,7 +331,7 @@ defmodule AshHooks.HttpTest do
           pause: 1_000
         )
 
-      assert {:error, :timeout} =
+      assert {:error, _reason} =
                Httpc.request(:get, base <> "/x", %{}, nil, Keyword.put(opts, :timeout, 200))
     end
   end

@@ -40,9 +40,6 @@ defmodule AshHooks.Http.Httpc do
   @default_timeout 15_000
   @default_connect_timeout 5_000
   @default_max_body_bytes 65_536
-  # The receive deadline decides a stalled request. :httpc's own request
-  # timeout trails it by this margin, so the receive fires first.
-  @httpc_timeout_margin 1_000
 
   @methods %{
     "delete" => :delete,
@@ -135,7 +132,7 @@ defmodule AshHooks.Http.Httpc do
     http_options =
       [
         autoredirect: false,
-        timeout: remaining_timeout(deadline) + @httpc_timeout_margin,
+        timeout: remaining_timeout(deadline),
         connect_timeout:
           min(remaining_timeout(deadline), opts[:connect_timeout] || @default_connect_timeout)
       ]
@@ -165,24 +162,41 @@ defmodule AshHooks.Http.Httpc do
   # status is always recoverable: streamed ⇒ 2xx. A streamed 206 is
   # indistinguishable from a 200 in this client's streaming API and is
   # recorded as 200 (classification is unaffected; both are 2xx).
-  defp collect(req_id, max_body, deadline) do
+  #
+  # One receive loop serves the buffered and the streamed response, so a
+  # single deadline clause bounds both. :httpc starts its own request timer
+  # only after the request is sent; a peer that stops reading the request
+  # leaves this clause as the only bound.
+  defp collect(req_id, max_body, deadline, stream \\ nil) do
     receive do
       {:http, {^req_id, :stream_start, headers}} ->
-        stream_body(req_id, headers, 200, "", max_body, deadline)
+        collect(req_id, max_body, deadline, {headers, ""})
+
+      {:http, {^req_id, :stream, chunk}} ->
+        {headers, acc} = stream
+        acc = acc <> chunk
+
+        if byte_size(acc) >= max_body do
+          # bounded: keep the first max_body bytes, abandon the rest
+          :httpc.cancel_request(req_id)
+          {:ok, response(200, headers, binary_part(acc, 0, max_body))}
+        else
+          collect(req_id, max_body, deadline, {headers, acc})
+        end
+
+      {:http, {^req_id, :stream_end, _headers}} ->
+        {headers, acc} = stream
+        {:ok, response(200, headers, acc)}
 
       {:http, {^req_id, {{_version, status, _phrase}, headers, body}}} ->
         # the transparent path assembles inside :httpc before delivery
         # (no earlier cut exists in the client API); truncate OUR
         # retention at the bound; the transient allocation is the
         # documented residual.
-        {:ok,
-         %{
-           status: status,
-           headers: normalize_headers(headers),
-           body: truncate(body, max_body)
-         }}
+        {:ok, response(status, headers, truncate(body, max_body))}
 
       {:http, {^req_id, {:error, reason}}} ->
+        :httpc.cancel_request(req_id)
         {:error, reason}
     after
       remaining_timeout(deadline) ->
@@ -191,40 +205,8 @@ defmodule AshHooks.Http.Httpc do
     end
   end
 
-  defp stream_body(req_id, headers, status, acc, max_body, deadline) do
-    receive do
-      # a mid-stream transport failure is delivered this way; without
-      # this clause the caller stalls to the backstop and loses the
-      # reason
-      {:http, {^req_id, {:error, reason}}} ->
-        :httpc.cancel_request(req_id)
-        {:error, reason}
-
-      {:http, {^req_id, :stream, chunk}} ->
-        acc = acc <> chunk
-
-        if byte_size(acc) >= max_body do
-          # bounded: keep the first max_body bytes, abandon the rest
-          :httpc.cancel_request(req_id)
-
-          {:ok,
-           %{
-             status: status,
-             headers: normalize_headers(headers),
-             body: binary_part(acc, 0, max_body)
-           }}
-        else
-          stream_body(req_id, headers, status, acc, max_body, deadline)
-        end
-
-      {:http, {^req_id, :stream_end, _headers}} ->
-        {:ok, %{status: status, headers: normalize_headers(headers), body: acc}}
-    after
-      remaining_timeout(deadline) ->
-        :httpc.cancel_request(req_id)
-        {:error, :timeout}
-    end
-  end
+  defp response(status, headers, body),
+    do: %{status: status, headers: normalize_headers(headers), body: body}
 
   defp remaining_timeout(deadline),
     do: max(deadline - System.monotonic_time(:millisecond), 0)

@@ -1757,44 +1757,53 @@ for {module, namespace} <- [
         winner =
           Task.async(fn ->
             Cases.transaction(f, fn ->
+              %{rows: [[backend]]} = f.repo.query!("SELECT pg_backend_pid()")
               assert {:ok, :accepted} = Cases.publish(f, event)
-              send(parent, :inserted)
+              send(parent, {:inserted, backend})
 
               receive do
-                :commit -> :ok
+                :commit -> :committed
+                :rollback -> f.repo.rollback(:abandoned)
               end
             end)
           end)
 
-        assert_receive :inserted, 5_000
+        assert_receive {:inserted, winner_backend}, 5_000
 
-        try do
-          # The uncommitted row is invisible to the second publish's read, so
-          # its insert waits on the first transaction and then meets its row.
-          loser = Task.async(fn -> Cases.publish(f, event) end)
-
-          blocked? =
-            Enum.any?(1..200, fn _ ->
-              Process.sleep(5)
-
-              %{rows: [[waiting?]]} =
-                f.owner.query!("""
-                SELECT EXISTS (
-                  SELECT 1 FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted
-                )
-                """)
-
-              waiting?
+        # The uncommitted row is invisible to the second publish's read, so its
+        # insert waits on the first transaction and then meets the committed row.
+        loser =
+          Task.async(fn ->
+            f.repo.checkout(fn ->
+              %{rows: [[backend]]} = f.repo.query!("SELECT pg_backend_pid()")
+              send(parent, {:publishing, backend})
+              Cases.publish(f, event)
             end)
+          end)
 
-          assert blocked?, "the second publish did not wait on the first insert"
-          send(winner.pid, :commit)
-          assert {:ok, :duplicate} = Task.await(loser, 5_000)
-        after
-          send(winner.pid, :commit)
-        end
+        assert_receive {:publishing, loser_backend}, 5_000
 
-        assert {:ok, :ok} = Task.await(winner, 5_000)
+        blocked? =
+          Enum.any?(1..400, fn _ ->
+            Process.sleep(5)
+
+            %{rows: [[blocked?]]} =
+              f.owner.query!("SELECT $2::int = ANY(pg_blocking_pids($1::int))", [
+                loser_backend,
+                winner_backend
+              ])
+
+            blocked?
+          end)
+
+        # Settle both tasks before asserting, so no write outlives the test.
+        send(winner.pid, if(blocked?, do: :commit, else: :rollback))
+        [winner_result, loser_result] = Task.yield_many([winner, loser], 5_000)
+
+        assert blocked?, "the second publish did not wait on the first insert"
+        assert {_task, {:ok, {:ok, :committed}}} = winner_result
+        assert {_task, {:ok, {:ok, :duplicate}}} = loser_result
+
         assert [%{event_uuid: id}] = Cases.rows(f, :outbox)
         assert id == event.id
       end
