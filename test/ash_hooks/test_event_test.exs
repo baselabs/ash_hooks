@@ -423,6 +423,12 @@ defmodule AshHooks.TestEventTest do
     assert {:error, :unknown_declaration} =
              AshHooks.Delivery.test_send(endpoint, declaration: {__MODULE__, :undeclared})
 
+    assert {:error, :invalid_payload_data} =
+             AshHooks.Delivery.test_send(endpoint,
+               declaration: AshHooks.TestPayload.probe(endpoint, Delivery, :atom_type),
+               payload: "{}"
+             )
+
     # a refused loopback port: the run's retryable outcome reports from the row
     {:ok, listen} = :gen_tcp.listen(0, [:binary, {:active, false}, {:ip, {127, 0, 0, 1}}])
     {:ok, port} = :inet.port(listen)

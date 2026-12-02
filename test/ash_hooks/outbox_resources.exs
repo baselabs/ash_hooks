@@ -76,7 +76,7 @@ defmodule AshHooks.OutboxFixtures.HintWorker do
   def enqueue_test_job(row, :committed) do
     send(self(), {:test_hint, row.event_uuid})
 
-    case row.payload do
+    case AshHooks.TestPayload.body(row.payload) do
       "raise" -> raise "host enqueue error"
       "throw" -> throw(:host_enqueue_error)
     end

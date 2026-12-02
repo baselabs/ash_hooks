@@ -312,6 +312,7 @@ defmodule AshHooks.OutboundEvent do
       opts =
         Keyword.merge(opts,
           declaration: declaration,
+          payload_contracts: Payload.contracts(emitter, name),
           dispatch_source: OutboundBinding.source(emitter, name, endpoints),
           dispatch_route: route
         )
@@ -379,10 +380,9 @@ defmodule AshHooks.OutboundEvent do
   defp replay_missing(logged, endpoint, deliveries, requested_by, opts, tenant) do
     entity = opts[:declaration]
     endpoint_id = PrimaryKey.scalar!(endpoint)
+    contracts = opts[:payload_contracts]
 
-    with {:ok, emitter, name} <- OutboundBinding.declaration(logged.dispatch_source),
-         contracts = Payload.contracts(emitter, name),
-         {:match, endpoint} <-
+    with {:match, endpoint} <-
            Dispatcher.resolve_endpoint(endpoint.__struct__, endpoint_id, tenant),
          {:ok, event, context} <- replay_event(logged),
          {:ok, subscription, version, mode} <-
@@ -397,7 +397,6 @@ defmodule AshHooks.OutboundEvent do
       end
     else
       :skip -> :skipped
-      :error -> {:error, :invalid_payload_data}
       {:error, _reason} = error -> error
     end
   end

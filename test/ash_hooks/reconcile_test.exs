@@ -932,22 +932,27 @@ defmodule AshHooks.ReconcileTest do
   end
 
   test "a stranded row whose event fields no longer build a valid event reports :enqueue_failed — the seam never sees a broken event" do
-    # a blank event_uuid passes the storage layer but fails Event.new —
-    # reconciliation surfaces it per-row instead of handing the seam junk
-    Repo.query!(
-      "INSERT INTO #{@deliveries} (id, event_uuid, event_type, payload, endpoint_id, signing_mode, dispatch_source, status, attempts, org_id, inserted_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, 'org_a', ?, ?)",
-      [
-        Ash.UUID.generate(),
-        "",
-        "order_paid",
-        @payload,
-        endpoint_id("org_a"),
-        "standard",
-        AshHooks.OutboundBinding.source(Emitter, :order_paid, Endpoint),
-        DateTime.to_iso8601(stale()),
-        DateTime.to_iso8601(stale())
-      ]
-    )
+    for {event_id, payload} <- [{"", @payload}, {"no-body", ""}] do
+      Repo.query!(
+        """
+        INSERT INTO #{@deliveries}
+          (id, event_uuid, event_type, payload, endpoint_id, signing_mode, dispatch_source,
+           status, attempts, org_id, inserted_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, 'org_a', ?, ?)
+        """,
+        [
+          Ash.UUID.generate(),
+          event_id,
+          "order_paid",
+          payload,
+          endpoint_id("org_a"),
+          "standard",
+          AshHooks.OutboundBinding.source(Emitter, :order_paid, Endpoint),
+          DateTime.to_iso8601(stale()),
+          DateTime.to_iso8601(stale())
+        ]
+      )
+    end
 
     assert {:ok, results} =
              Dispatcher.reconcile_pending(Emitter, :order_paid,
@@ -957,7 +962,13 @@ defmodule AshHooks.ReconcileTest do
                enqueue: counting_enqueuer(self())
              )
 
-    assert [%{status: :enqueue_failed, error: "event id must not be empty"}] = results
+    errors = Enum.frequencies_by(results, &{&1.status, &1.error})
+
+    assert errors == %{
+             {:enqueue_failed, "event id must not be empty"} => 1,
+             {:enqueue_failed, :invalid_event} => 1
+           }
+
     refute_received {:enqueued, _}
   end
 

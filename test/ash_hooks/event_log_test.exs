@@ -591,9 +591,14 @@ defmodule AshHooks.EventLogTest do
         )
 
       assert is_nil(old.replay_context)
+      oversized = %{"store" => String.duplicate("x", 1_048_576)}
 
-      assert {:error, :invalid_publication_metadata} =
-               dispatch!("over-limit", %{"store" => String.duplicate("x", 1_048_576)})
+      assert {:error, :invalid_publication_metadata} = dispatch!("over-limit", oversized)
+
+      context =
+        AshHooks.OutboundEvent.capture_context(Subscription, %{metadata: oversized, version: 3})
+
+      assert context == %{complete: false, event_version: 3}
 
       Ash.create!(
         EventLog,
@@ -603,7 +608,7 @@ defmodule AshHooks.EventLogTest do
           dispatch_source: AshHooks.OutboundBinding.source(Emitter, :order_paid, Endpoint),
           version: 3,
           payload: @wire,
-          replay_context: %{complete: false, event_version: 3}
+          replay_context: context
         },
         action: :record,
         authorize?: false

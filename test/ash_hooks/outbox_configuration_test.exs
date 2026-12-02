@@ -119,6 +119,22 @@ defmodule AshHooks.OutboxConfigurationTest do
     assert message =~ "native :json"
   end
 
+  test "the outbox verifier refuses public routing metadata" do
+    state = @resource.spark_dsl_config()
+    metadata = Enum.find(Transformer.get_entities(state, [:attributes]), &(&1.name == :metadata))
+
+    invalid =
+      Transformer.replace_entity(
+        state,
+        [:attributes],
+        %{metadata | public?: true},
+        &(&1.name == :metadata)
+      )
+
+    assert {:error, %Spark.Error.DslError{message: "outbox metadata must be private"}} =
+             Verifier.verify(invalid)
+  end
+
   test "A5 deadlines and retry budgets reject unsafe configurations" do
     state = @resource.spark_dsl_config()
 

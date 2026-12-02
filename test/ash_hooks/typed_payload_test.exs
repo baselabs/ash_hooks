@@ -29,6 +29,14 @@ defmodule AshHooks.TypedPayloadTest do
     end
   end
 
+  defmodule EscapedField do
+    use Ash.TypedStruct
+
+    typed_struct do
+      field :"label\u000B", :boolean
+    end
+  end
+
   defmodule Data do
     use Ash.TypedStruct
 
@@ -96,6 +104,10 @@ defmodule AshHooks.TypedPayloadTest do
             note: nil,
             method: %{kind: "card", verified: true}
           }
+      end
+
+      outbound :"order.flagged" do
+        payload_version 1, data: EscapedField, example: %{:"label\u000B" => true}
       end
     end
   end
@@ -204,8 +216,23 @@ defmodule AshHooks.TypedPayloadTest do
     assert {:error, {:conflicting_component, ^name}} =
              OpenApi.merge(%{"components" => %{"schemas" => %{name => %{}}}}, [Domain])
 
+    assert_raise ArgumentError, ~r/conflicting_component/, fn ->
+      OpenApi.merge!(%{"components" => %{"schemas" => %{name => %{}}}}, [Domain])
+    end
+
     assert {:ok, catalog} = OpenApi.webhooks([Domain])
     assert {:ok, ^catalog} = OpenApi.merge(catalog, [Domain])
+  end
+
+  test "OTP application discovery preserves canonical control escapes in schema property names" do
+    otp_app = :ash_hooks_typed_payload_test
+    Application.put_env(otp_app, :ash_domains, [Domain])
+    on_exit(fn -> Application.delete_env(otp_app, :ash_domains) end)
+
+    assert OpenApi.webhooks(otp_app) == OpenApi.webhooks([Domain])
+    assert {:ok, bytes} = OpenApi.json_schema(Emitter, :"order.flagged", 1)
+    assert bytes =~ ~S(label\u000b)
+    refute bytes =~ ~S(label\u000B)
   end
 
   test "standalone components match a complete canonical JSON vector" do
@@ -340,16 +367,60 @@ defmodule AshHooks.TypedPayloadTest do
     contract = contract()
     {:ok, example} = Payload.example(contract)
     {:ok, bytes} = Payload.encode(contract, example, @occurred_at)
+    invalid_timestamp = ~s("2026-02-31T12:00:00.123456Z")
 
     for unadmitted <- [
           " " <> bytes,
           String.replace(bytes, "é", "\\u00e9"),
           String.replace(bytes, ~s("version":1), ~s("version":1,"version":1)),
+          String.trim_trailing(bytes, "}"),
+          String.replace(bytes, ~s("count":-1), ~s("unexpected":-1)),
+          String.replace(bytes, ~s("kind":"card"), ~s("kind":"unknown")),
+          String.replace(bytes, ~s("1.20"), ~s("NaN")),
+          String.replace(bytes, ~s("1.20"), ~s("0.001")),
+          String.replace(bytes, ~s("2026-11-14T12:00:00.123456Z"), invalid_timestamp),
+          String.replace(bytes, ~s("2026-11-14"), "1"),
           String.duplicate("[", 33) <> bytes <> String.duplicate("]", 33),
           bytes <> String.duplicate(" ", 1_048_576)
         ] do
       assert {:error, :invalid_payload_data} = Payload.decode(contract, unadmitted)
     end
+  end
+
+  test "examples require the exact fields, one discriminator and compatible typed data" do
+    contract = contract()
+    example = contract.example
+    assert {:ok, data} = Payload.example(contract)
+    assert {:ok, ^data} = Payload.example(%{contract | example: data})
+    assert {:error, :invalid_payload_data} = Payload.encode(contract, data, nil)
+
+    string_keys = Map.new(example, fn {key, value} -> {Atom.to_string(key), value} end)
+    assert {:ok, ^data} = Payload.example(%{contract | example: string_keys})
+
+    transfer = %{"kind" => "transfer", "account" => example.id}
+    assert {:ok, _} = Payload.example(%{contract | example: %{example | method: transfer}})
+
+    for invalid <- [
+          nil,
+          %{data | count: nil},
+          Map.delete(example, :count),
+          example |> Map.delete(:count) |> Map.put(:unexpected, true),
+          %{example | method: %{"account" => example.id}},
+          %{example | method: Map.put(transfer, :kind, "transfer")}
+        ] do
+      assert {:error, :invalid_payload_data} = Payload.example(%{contract | example: invalid})
+    end
+
+    version = field_version({:array, TestPayload}, [max_length: 1], [%{unexpected: true}])
+    nested = Payload.compile("order.paid", version)
+    assert {:error, :invalid_payload_data} = Payload.example(nested)
+  end
+
+  test "a decimal too large to encode is refused without expanding its wire form" do
+    version = field_version(:decimal, [precision: 2, scale: 1_048_576], "1")
+    contract = Payload.compile("order.paid", version)
+    data = struct(version.data, value: Decimal.new(1))
+    assert {:error, :invalid_payload_data} = Payload.encode(contract, data, @occurred_at)
   end
 
   for {type, constraints, wire} <- [
@@ -391,6 +462,7 @@ defmodule AshHooks.TypedPayloadTest do
     for {type, constraints} <- [
           {:map, []},
           {:atom, [one_of: [:known], unsafe_to_atom?: true]},
+          {:atom, []},
           {:term, []},
           {:float, []},
           {:ci_string, []},
@@ -400,7 +472,11 @@ defmodule AshHooks.TypedPayloadTest do
           {:string,
            [length_count: :codepoints, trim?: false, allow_empty?: false, max_length: 1]},
           {:decimal, [precision: 3, scale: 2, max: 10]},
+          {:decimal, [precision: 3, scale: 2, min: 1]},
+          {:integer, [min: 2, max: 1]},
           {:utc_datetime_usec, [cast_dates_as: :error]},
+          {{:array, :boolean}, []},
+          {{:array, :boolean}, [min_length: 2, max_length: 1]},
           {{:array, :boolean}, [max_length: 1, nil_items?: true]},
           {{:array, :boolean}, [max_length: 1, remove_nil_items?: true]},
           {{:array, :boolean}, [max_length: 1, empty_values: ["custom"]]},
@@ -411,6 +487,54 @@ defmodule AshHooks.TypedPayloadTest do
       assert_raise ArgumentError, fn ->
         Payload.compile("order.paid", version)
       end
+    end
+  end
+
+  test "payload roots must be typed structs rather than primitive or unknown types" do
+    for {type, diagnostic} <- [
+          {:boolean, ~r/data must be an Ash.TypedStruct/},
+          {__MODULE__, ~r/unsupported Ash payload type/}
+        ] do
+      version = %Version{version: 1, data: type, example: %{}}
+      assert_raise ArgumentError, diagnostic, fn -> Payload.compile("order.paid", version) end
+    end
+  end
+
+  test "union discriminators keep their declared wire values" do
+    string_bounds = [max_length: 12, length_count: :codepoints, trim?: false, allow_empty?: true]
+
+    for {type, constraints, tag} <- [
+          {:string, string_bounds, "string"},
+          {:integer, [min: 0, max: 9], 4},
+          {:boolean, [], true},
+          {:boolean, [], nil}
+        ] do
+      variant = field_version(type, constraints, nil).data
+      options = [type: variant, tag: :value, tag_value: tag]
+      assert {:union, [{:variant, "value", ^tag, _node}]} = compile_union(variant: options)
+    end
+
+    for tag <- [false, nil, "transfer"] do
+      options = [type: Transfer, tag: :kind, tag_value: tag, cast_tag?: false]
+      assert {:union, [{:variant, "kind", ^tag, _node}]} = compile_union(variant: options)
+    end
+  end
+
+  test "union discriminators must be distinct scalar values admitted by their variants" do
+    card = [type: Card, tag: :kind, tag_value: :card]
+    date_variant = field_version(:date, [], nil).data
+
+    for {types, diagnostic} <- [
+          {[card: card, duplicate: card], ~r/tag selectors must be distinct/},
+          {[transfer: [type: Transfer, tag: :kind, tag_value: :transfer]],
+           ~r/tag must be declared on the variant/},
+          {[card: Keyword.put(card, :tag_value, :transfer)], ~r/tag violates its declared field/},
+          {[transfer: [type: Transfer, tag: :kind, tag_value: %{}, cast_tag?: false]],
+           ~r/tags must be scalar literals/},
+          {[dated: [type: date_variant, tag: :value, tag_value: "2026-11-14"]],
+           ~r/tags must be scalar literals/}
+        ] do
+      assert_raise ArgumentError, diagnostic, fn -> compile_union(types) end
     end
   end
 
@@ -492,7 +616,91 @@ defmodule AshHooks.TypedPayloadTest do
     end
   end
 
+  test "Spark accepts the payload version and transform option blocks" do
+    emitter = Module.concat(__MODULE__, BlockOptionsEmitter)
+
+    block =
+      quote do
+        payload_version 1 do
+          data TestPayload
+          example %{body: "old"}
+        end
+
+        payload_version 2, data: TestPayload, example: %{body: "new"}
+
+        transform do
+          from 1
+          to 2
+          via {TestPayload, :transform}
+        end
+
+        transform from: 2, to: 1, via: {TestPayload, :transform}
+      end
+
+    compile_payload_declarations(emitter, block)
+    assert %{1 => %Payload{}, 2 => %Payload{}} = Payload.contracts(emitter, :"order.paid")
+  end
+
+  test "Spark refuses outbound declarations without a default or with an invalid wire type" do
+    for {block, diagnostic} <- [
+          {quote(do: outbound(:empty)), ~r/default payload version must be declared/},
+          {quote do
+             outbound :"invalid-type" do
+               payload_version 1, data: TestPayload, example: %{body: "sample"}
+             end
+           end, ~r/invalid outbound event type/}
+        ] do
+      emitter = Module.concat(__MODULE__, "InvalidOutbound#{System.unique_integer([:positive])}")
+      assert [{^emitter, [error]}] = Dsl.errors(fn -> compile_webhooks(emitter, block) end)
+      assert Exception.message(error) =~ diagnostic
+    end
+  end
+
+  test "Spark identifies the path to a payload version outside the JSON safe integer range" do
+    emitter = Module.concat(__MODULE__, UnsafeVersionEmitter)
+    version = 9_007_199_254_740_992
+
+    block =
+      quote do
+        payload_version unquote(version), data: TestPayload, example: %{body: "sample"}
+      end
+
+    error =
+      assert_raise Spark.Error.DslError, ~r/JSON safe integer range/, fn ->
+        compile_payload_declarations(emitter, block)
+      end
+
+    assert error.path == [:webhooks, :outbound, :"order.paid", :payload_version, version]
+  end
+
+  test "Spark requires the payload version and transform options" do
+    for {block, option} <- [
+          {quote(do: payload_version(1)), :data},
+          {quote(do: transform()), :from}
+        ] do
+      emitter = Module.concat(__MODULE__, "MissingOptions#{System.unique_integer([:positive])}")
+
+      error =
+        assert_raise Spark.Error.DslError, fn ->
+          compile_payload_declarations(emitter, block)
+        end
+
+      assert Exception.message(error) =~ inspect(option)
+    end
+  end
+
   defp compile_payload_declarations(emitter, block) do
+    compile_webhooks(
+      emitter,
+      quote do
+        outbound :"order.paid" do
+          unquote(block)
+        end
+      end
+    )
+  end
+
+  defp compile_webhooks(emitter, block) do
     Module.create(
       emitter,
       quote do
@@ -506,9 +714,7 @@ defmodule AshHooks.TypedPayloadTest do
         end
 
         webhooks do
-          outbound :"order.paid" do
-            unquote(block)
-          end
+          unquote(block)
         end
       end,
       Macro.Env.location(__ENV__)
@@ -518,6 +724,15 @@ defmodule AshHooks.TypedPayloadTest do
   defp contract do
     {:ok, contract} = Payload.fetch(Payload.contracts(Emitter, :"order.paid"), 1)
     contract
+  end
+
+  defp compile_union(types) do
+    version = field_version(:union, [types: types], nil)
+
+    %Payload{data: {:object, _, [{:value, "value", union, true}]}} =
+      Payload.compile("order.paid", version)
+
+    union
   end
 
   defp field_version(type, constraints, value) do

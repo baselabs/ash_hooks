@@ -32,8 +32,7 @@ defmodule AshHooks.Payload.Type do
     limit = bound!(constraints, :max_length)
     min = min_length!(constraints)
 
-    if constraints[:nil_items?] || constraints[:remove_nil_items?] || min > limit,
-      do: invalid!("array requires non-null items and valid length bounds")
+    if min > limit, do: invalid!("array requires valid length bounds")
 
     item = compile_type(item_type, constraints[:items] || [], depth + 1, ancestors)
     {:array, item, min, limit}
@@ -66,7 +65,7 @@ defmodule AshHooks.Payload.Type do
     if module in ancestors, do: invalid!("cycle in payload types")
 
     with {:module, ^module} <- Code.ensure_compiled(module),
-         true <- TypedStruct.Dsl in TypedStruct.Info.extensions(module) do
+         true <- Spark.Dsl.is?(module, TypedStruct) do
       check_container_depth!(depth)
       # preserve_nil_values? applies to Ash storage loads. The wire always includes null fields.
       require_constraints!(module, constraints, [:preserve_nil_values?])
@@ -196,14 +195,10 @@ defmodule AshHooks.Payload.Type do
     {:decimal, precision, scale, nonnegative?}
   end
 
-  defp zero?(%Decimal{} = value), do: Decimal.equal?(value, Decimal.new(0))
-  defp zero?(value), do: value in [0, "0"]
+  defp zero?(value), do: is_struct(value, Decimal) and Decimal.equal?(value, Decimal.new(0))
 
   defp atom(constraints) do
     require_constraints!(Ash.Type.Atom, constraints, [:one_of])
-
-    if Keyword.get(constraints, :unsafe_to_atom?, false) != false,
-      do: invalid!("atom cannot enable unsafe_to_atom?")
 
     values = constraints[:one_of]
 

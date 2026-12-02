@@ -63,7 +63,7 @@ defmodule AshHooks.Catalog do
 
   @doc false
   def render(%Message{} = message, declaration, contracts, version, tenant, decoded_base) do
-    with {:ok, target} <- target(contracts, version, message.version),
+    with {:ok, target} <- Payload.fetch(contracts, version),
          {:ok, source, occurred_at} <- decoded_base do
       if version == message.version do
         {:ok, message.payload}
@@ -77,13 +77,6 @@ defmodule AshHooks.Catalog do
 
         transform(declaration, message.version, target, source, context)
       end
-    end
-  end
-
-  defp target(contracts, version, base) do
-    case Payload.fetch(contracts, version) do
-      {:error, :retired_payload_version} when version != base -> {:error, :unknown_pinned_version}
-      result -> result
     end
   end
 

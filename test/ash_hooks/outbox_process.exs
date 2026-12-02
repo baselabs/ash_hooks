@@ -118,6 +118,11 @@ defmodule AshHooks.OutboxProcess do
 
   def build_entry(record, context) do
     with {:ok, event} <- build_revision(record, context) do
+      event =
+        if record.value == "refuse publication",
+          do: %{event | metadata: %{"host_refused" => true}},
+          else: event
+
       {:ok, {{record.__struct__, :changed}, event}}
     end
   end

@@ -1807,19 +1807,20 @@ for {module, namespace} <- [
       pid = loser.pid
       assert_receive {:outbox_variant_ready, ^pid}, 5_000
 
-      assert {:ok, [%{status: :created}]} =
-               AshHooks.dispatch(f.emitter, :changed, %{event | payload: "winning bytes"}, opts)
+      winner = %{event | data: %TestPayload{body: "winning bytes"}}
+      bytes = TestPayload.wire(event.type, "v2:winning bytes", 1)
 
-      assert [%{id: id, payload: "v2:winning bytes", payload_version: 1}] =
-               Cases.rows(f, :delivery)
+      assert {:ok, [%{status: :created}]} =
+               AshHooks.dispatch(f.emitter, :changed, winner, opts)
+
+      assert [%{id: id, payload: ^bytes, payload_version: 1}] = Cases.rows(f, :delivery)
 
       send(pid, :insert_delivery)
       assert {:ok, [%{status: :duplicate}]} = Task.await(loser, 5_000)
-      assert_received {:enqueued_delivery, ^id, "v2:winning bytes", 1}
+      assert_received {:enqueued_delivery, ^id, ^bytes, 1}
       refute_received {:enqueued_delivery, _, _, _}
 
-      assert [%{id: ^id, payload: "v2:winning bytes", payload_version: 1}] =
-               Cases.rows(f, :delivery)
+      assert [%{id: ^id, payload: ^bytes, payload_version: 1}] = Cases.rows(f, :delivery)
     end
 
     test "replay refuses a surviving delivery bound to a different declaration", f do
@@ -1829,6 +1830,7 @@ for {module, namespace} <- [
       endpoint = Cases.endpoint(f)
       source = OutboundBinding.source(f.emitter, :changed_v2, f.endpoint)
       tenant = "tenant-a"
+      bytes = TestPayload.wire(:changed_v2, "surviving bytes", 2)
 
       assert {:ok, row} =
                Cases.transaction(f, fn ->
@@ -1837,8 +1839,9 @@ for {module, namespace} <- [
                    %{
                      endpoint_id: endpoint.id,
                      event_uuid: event.id,
-                     event_type: event.type,
-                     payload: "surviving bytes",
+                     event_type: "changed_v2",
+                     payload: bytes,
+                     payload_version: 2,
                      dispatch_source: source
                    },
                    action: :dispatch,
@@ -1857,7 +1860,9 @@ for {module, namespace} <- [
                  tenant: tenant
                )
 
-      assert [%{id: id, dispatch_source: ^source, status: :pending}] = Cases.rows(f, :delivery)
+      assert [%{id: id, dispatch_source: ^source, status: :pending, payload: ^bytes}] =
+               Cases.rows(f, :delivery)
+
       assert id == row.id
     end
 
@@ -2025,7 +2030,7 @@ for {module, namespace} <- [
       assert TestPayload.body(bytes) == "body"
     end
 
-    test "generated storage creates refuse noncanonical body bytes", f do
+    test "storage creates refuse noncanonical bodies, unbound sources and retired versions", f do
       endpoint = Cases.endpoint(f)
       {:ok, :accepted} = Cases.publish(f, Cases.event())
       [accepted] = Cases.rows(f, :outbox)
@@ -2033,30 +2038,40 @@ for {module, namespace} <- [
 
       canonical = TestPayload.wire(:changed, "body", 2)
       too_deep = String.duplicate("[", 33) <> "null" <> String.duplicate("]", 33)
+      unknown_module = "Elixir.PayloadOwner#{Ash.UUID.generate()}"
+      unknown_binding = ["source", 1, unknown_module, "changed", Atom.to_string(f.endpoint)]
+      encoded_binding = Base.url_encode64(Jason.encode!(unknown_binding), padding: false)
+      unknown_source = "ash_hooks:" <> encoded_binding
+      key = ~s("body":"body")
+      duplicate_key = String.replace(canonical, key, key <> "," <> key)
+      deep = String.replace(canonical, ~s({"body":"body"}), too_deep)
 
-      for invalid <- [
-            " " <> canonical,
-            String.replace(canonical, ~s("body":"body"), ~s("body":"body","body":"body")),
-            String.replace(canonical, ~s({"body":"body"}), too_deep),
-            canonical <> String.duplicate(" ", 1_048_576)
+      for {invalid, version, binding, reason} <- [
+            {" " <> canonical, 2, source, :invalid_payload_data},
+            {duplicate_key, 2, source, :invalid_payload_data},
+            {deep, 2, source, :invalid_payload_data},
+            {canonical <> String.duplicate(" ", 1_048_576), 2, source, :invalid_payload_data},
+            {canonical, 2, unknown_source, :invalid_payload_data},
+            {canonical, 2, String.duplicate("x", 4097), :invalid_payload_data},
+            {TestPayload.wire(:changed, "body", 99), 99, source, :retired_payload_version}
           ] do
-        base = %{event_uuid: Ash.UUID.generate(), event_type: "changed", dispatch_source: source}
+        base = %{event_uuid: Ash.UUID.generate(), event_type: "changed", dispatch_source: binding}
 
         outbox =
           Map.merge(base, %{
             payload: invalid,
-            version: 2,
+            version: version,
             format_version: 2,
             acceptance_token: Ash.UUID.generate(),
             dispatch_route: accepted.dispatch_route
           })
 
-        event_log = Map.merge(base, %{payload: invalid, version: 2})
+        event_log = Map.merge(base, %{payload: invalid, version: version})
 
         delivery =
           Map.merge(base, %{
             payload: invalid,
-            payload_version: 2,
+            payload_version: version,
             endpoint_id: endpoint.id
           })
 
@@ -2076,7 +2091,7 @@ for {module, namespace} <- [
           assert Enum.any?(
                    errors,
                    &match?(
-                     %AshHooks.Errors.Invalid.Publication{reason: :invalid_payload_data},
+                     %AshHooks.Errors.Invalid.Publication{reason: ^reason},
                      &1
                    )
                  )
@@ -2107,16 +2122,19 @@ for {module, namespace} <- [
 
     test "format-one publications conform or park without rewriting their bytes", f do
       Cases.endpoint(f)
+      raw = ~s({"id":"legacy","type":"changed"})
 
-      for {replacement, outcome, error} <- [
-            {nil, :done, nil},
-            {~s({"id":"legacy","type":"changed"}), :failed, "invalid_publication_content"}
+      for {changes, outcome, error} <- [
+            {[], :done, nil},
+            {[payload: raw], :failed, "invalid_publication_content"},
+            {[event_type: "different"], :failed, "invalid_publication_content"},
+            {[version: 99], :failed, "retired_payload_version"}
           ] do
         event = Cases.event()
         assert {:ok, :accepted} = Cases.publish(f, event)
         accepted = Cases.publication(f, event.id)
-        bytes = replacement || accepted.payload
-        Cases.set(f, event.id, format_version: 1, payload: bytes)
+        bytes = Keyword.get(changes, :payload, accepted.payload)
+        Cases.set(f, event.id, [{:format_version, 1} | changes])
 
         assert ^outcome = Cases.fanout(f, event.id)
 
@@ -2213,6 +2231,19 @@ for {module, namespace} <- [
                end)
 
       assert Exception.message(error) =~ "host refused metadata"
+      assert Cases.rows(f, :outbox) == []
+    end
+
+    test "a producer action preserves a host outbox validation error", f do
+      assert {:error, %Ash.Error.Invalid{} = error} =
+               Ash.create(f.emitter, %{value: "refuse publication"},
+                 action: :publish_entry,
+                 authorize?: false,
+                 tenant: "tenant-a"
+               )
+
+      assert Exception.message(error) =~ "host refused metadata"
+      assert Cases.rows(f, :emitter) == []
       assert Cases.rows(f, :outbox) == []
     end
 
