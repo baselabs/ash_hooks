@@ -37,7 +37,9 @@ end
 root = Path.expand("..", __DIR__)
 qualification = Path.join(root, "_build/ash-floor")
 
-fingerprint = fn ->
+# The baseline must see a known file in each category; a later snapshot
+# reports a missing one as a removal instead.
+fingerprint = fn baseline? ->
   for category <- ["mix.lock", "deps", "_build"], into: %{} do
     paths =
       case category do
@@ -55,7 +57,7 @@ fingerprint = fn ->
         "_build" -> "_build/test/lib/ash/ebin/ash.app"
       end
 
-    unless Path.join(root, known_positive) in paths,
+    if baseline? and Path.join(root, known_positive) not in paths,
       do: raise("identity instrument cannot see known-positive #{known_positive}")
 
     hashes =
@@ -140,7 +142,7 @@ if update_lock? do
   System.halt(0)
 end
 
-before = fingerprint.()
+before = fingerprint.(true)
 IO.puts("ROOT IDENTITY BEFORE: #{inspect(summary.(before))}")
 
 source_paths =
@@ -204,7 +206,10 @@ try do
     unless spark == "2.7.6", do: raise("expected loaded Spark 2.7.6, found #{spark}")
     IO.puts("LOADED SPARK: #{spark}; #{:code.which(Spark.Dsl.Extension)}")
 
-    Mix.Task.run("test", ["--seed", "0", "--raise" | test_args])
+    # The Livebook test builds the candidate archive through a child `mix` in
+    # the root, with the root's graph, so it qualifies the root package, not
+    # the floor; the PostgreSQL lanes and the livebook job run it.
+    Mix.Task.run("test", ["--seed", "0", "--raise", "--exclude", "livebook" | test_args])
 
     IO.puts(
       "FLOOR SUITE QUALIFICATION: exact Ash 3.38.1 and Spark 2.7.6 tests returned without failure"
@@ -212,7 +217,7 @@ try do
   end)
 after
   File.rm_rf!(qualification)
-  after_identity = fingerprint.()
+  after_identity = fingerprint.(false)
   IO.puts("ROOT IDENTITY AFTER: #{inspect(summary.(after_identity))}")
 
   case identity_changes.(before, after_identity) do
