@@ -676,12 +676,14 @@ defmodule AshHooks.Delivery do
       end)
 
     case await_worker(reply, pid, monitor, deadline, deadline) do
-      {:result, result} -> result
+      {:result, result} ->
+        result
 
       {:down, crash_reason, _claimed} ->
         {:error, {:finalization_crash, AshHooks.Telemetry.classify_token(crash_reason)}}
 
-      {_timeout, _claimed} -> {:error, :finalization_timeout}
+      {_timeout, _claimed} ->
+        {:error, :finalization_timeout}
     end
   end
 
