@@ -147,7 +147,7 @@ defmodule AshHooks.KeyLifecycle do
         |> Storage.query()
         |> Ash.Query.do_filter(PrimaryKey.filter(endpoint))
         |> Ash.Query.filter(^generation and (is_nil(^previous_ref) or ^deadline <= ^rolled_at))
-        |> atomic_write(fields.roll, params, opts)
+        |> Transaction.atomic_write(fields.roll, params, opts)
 
       case result do
         %Ash.BulkResult{status: :success, records: [rolled]} ->
@@ -236,7 +236,7 @@ defmodule AshHooks.KeyLifecycle do
     Storage.query(endpoint.__struct__)
     |> Ash.Query.do_filter(PrimaryKey.filter(endpoint))
     |> Ash.Query.do_filter([{fields.previous_ref, Map.fetch!(endpoint, fields.previous_ref)}])
-    |> atomic_write(fields.schedule, %{retired_at: at}, opts)
+    |> Transaction.atomic_write(fields.schedule, %{retired_at: at}, opts)
     |> case do
       %Ash.BulkResult{status: :success, records: [scheduled]} -> {:ok, scheduled, []}
       %Ash.BulkResult{status: :success, records: []} -> {:error, :previous_secret_changed}
@@ -321,7 +321,7 @@ defmodule AshHooks.KeyLifecycle do
       Storage.query(endpoint.__struct__)
       |> Ash.Query.do_filter(PrimaryKey.filter(endpoint))
       |> Ash.Query.do_filter([{fields.previous_ref, ref}])
-      |> atomic_write(fields.retire, %{retired_at: Transitions.now(opts)}, opts)
+      |> Transaction.atomic_write(fields.retire, %{retired_at: Transitions.now(opts)}, opts)
 
     case result do
       %Ash.BulkResult{status: :success, records: [retired]} ->
@@ -447,21 +447,6 @@ defmodule AshHooks.KeyLifecycle do
     if at && DateTime.compare(at, opts[:now]) != :gt,
       do: expire_previous_secret_gated(current, opts, fields),
       else: {:ok, current, []}
-  end
-
-  defp atomic_write(query, action, params, opts) do
-    resource = query.resource
-
-    access =
-      Transaction.access(resource, opts) ++
-        [strategy: [:atomic], return_records?: true, return_errors?: true]
-
-    access =
-      if Storage.custodian(resource),
-        do: access ++ [read_action: :read_custody_owner, authorize_query?: false],
-        else: access
-
-    Ash.bulk_update(query, action, params, access)
   end
 
   defp bulk_error(result), do: {:error, List.first(result.errors || []) || result}

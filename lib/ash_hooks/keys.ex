@@ -265,22 +265,12 @@ defmodule AshHooks.Keys do
   defp replace(owner, fence, values, opts, action \\ :set_custody_keys) do
     resource = owner.__struct__
 
-    access =
-      Transaction.access(resource, opts, %{ash_hooks_issued_attributes: values}) ++
-        [
-          read_action: :read_custody_owner,
-          authorize_query?: false,
-          strategy: [:atomic],
-          return_records?: true,
-          return_errors?: true
-        ]
-
     result =
       resource
       |> Storage.query()
       |> Ash.Query.do_filter(PrimaryKey.filter(owner))
       |> Ash.Query.do_filter(fence)
-      |> Ash.bulk_update(action, values, access)
+      |> Transaction.atomic_write(action, values, opts, %{ash_hooks_issued_attributes: values})
 
     case result do
       %Ash.BulkResult{status: :success, records: [row]} -> {:ok, row}

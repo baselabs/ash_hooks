@@ -43,6 +43,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
   def cases do
     [
       :key_lifecycle_hooks,
+      :invalid_key_lifecycle_hooks,
       :outer_transaction,
       :create_generated_and_imported,
       :create_failure,
@@ -108,6 +109,30 @@ defmodule AshHooks.Test.KeyIssuingCases do
     )
 
     AshHooks.Test.KeyLifecycleHookCases.exercise(configured, resource, Endpoint)
+  end
+
+  def invalid_key_lifecycle_hooks(ctx) do
+    wrong_action =
+      quote do
+        action :wrong_arguments do
+          argument :operation, :string
+          run {AshHooks.Test.KeyLifecycleHook, stage: :before}
+        end
+      end
+
+    for name <- [:missing_hook, :read, :wrong_arguments] do
+      resource = Module.concat(ctx.endpoint, "Hook#{System.unique_integer([:positive])}")
+      configured = Map.put(ctx, :owner_actions, wrong_action)
+
+      errors =
+        AshHooks.Test.Dsl.errors(fn ->
+          compile_owner(configured, resource, before_key_attach: name)
+        end)
+
+      assert [{^resource, [%Spark.Error.DslError{} = error]}] = errors
+      assert error.path == [:endpoint, :before_key_attach]
+      assert Exception.message(error) =~ "requires a generic action"
+    end
   end
 
   defp optional_endpoint_table(ctx) do

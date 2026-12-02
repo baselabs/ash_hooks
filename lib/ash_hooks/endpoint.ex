@@ -646,7 +646,7 @@ defmodule AshHooks.Endpoint do
         mapped attribute (e.g. `false`).
         """
       ]
-    ]
+    ] ++ AshHooks.KeyLifecycle.Hooks.schema()
   }
 
   @doc false
@@ -677,7 +677,7 @@ defmodule AshHooks.Endpoint do
   end
 
   use Spark.Dsl.Extension,
-    sections: [@status_section, AshHooks.KeyLifecycle.Hooks.section()],
+    sections: [@status_section],
     transformers: [
       AshHooks.Endpoint.Transformers.AddEndpointFields,
       AshHooks.Endpoint.Transformers.AddEndpointActions

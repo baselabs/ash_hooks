@@ -286,11 +286,11 @@ defmodule AshHooks.InboundSource do
         type: :non_neg_integer,
         doc: "Default overlap in seconds. Defaults to 86,400; zero is a hard cut."
       ]
-    ]
+    ] ++ AshHooks.KeyLifecycle.Hooks.schema()
   }
 
   use Spark.Dsl.Extension,
-    sections: [@source, AshHooks.KeyLifecycle.Hooks.section()],
+    sections: [@source],
     transformers: [
       AshHooks.InboundSource.Transformers.AddSourceFields,
       AshHooks.InboundSource.Transformers.AddSourceActions

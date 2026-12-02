@@ -10,7 +10,7 @@ defmodule AshHooks.KeyLifecycle.Hooks do
   alias AshHooks.{Custody, KeyLifecycle, PrimaryKey}
   alias AshHooks.Endpoint.SecretRef
   alias AshHooks.KeyRegistry.Storage
-  alias Spark.Dsl.{Extension, Verifier}
+  alias Spark.Dsl.Verifier
   alias Spark.Error.DslError
 
   @operations [
@@ -26,28 +26,24 @@ defmodule AshHooks.KeyLifecycle.Hooks do
     :expire_previous_secret
   ]
 
-  def section do
-    %Spark.Dsl.Section{
-      name: :key_lifecycle,
-      describe: "Host actions that run inside caller-initiated key lifecycle transactions.",
-      schema: [
-        before_attach: [
-          type: :atom,
-          doc: "Generic action on this resource. Runs before the owner is locked or written."
-        ],
-        after_attach: [
-          type: :atom,
-          doc: "Generic action on this resource. Runs after the owner and registry writes."
-        ]
+  def schema do
+    [
+      before_key_attach: [
+        type: :atom,
+        doc: "Generic action on this resource. Runs before the owner is locked or written."
+      ],
+      after_key_attach: [
+        type: :atom,
+        doc: "Generic action on this resource. Runs after the owner and registry writes."
       ]
-    }
+    ]
   end
 
   @impl true
   def verify(state) do
     resource = Verifier.get_persisted(state, :module)
 
-    Enum.reduce_while([:before_attach, :after_attach], :ok, fn hook, :ok ->
+    Enum.reduce_while([:before_key_attach, :after_key_attach], :ok, fn hook, :ok ->
       case action(state, hook) do
         nil -> {:cont, :ok}
         name -> verify_hook(state, resource, hook, name)
@@ -63,7 +59,7 @@ defmodule AshHooks.KeyLifecycle.Hooks do
        {:error,
         DslError.exception(
           module: resource,
-          path: [:key_lifecycle, hook],
+          path: [Storage.section(state), hook],
           message:
             "requires a generic action on this resource with the key lifecycle arguments " <>
               "and transactional PostgreSQL or SQLite storage"
@@ -80,7 +76,7 @@ defmodule AshHooks.KeyLifecycle.Hooks do
     }
 
     required =
-      if hook == :after_attach do
+      if hook == :after_key_attach do
         Map.merge(required, %{record: {Ash.Type.Struct, false}, facts: {Ash.Type.Map, false}})
       else
         required
@@ -104,15 +100,16 @@ defmodule AshHooks.KeyLifecycle.Hooks do
 
   defp valid_constraints?(_argument, _resource), do: true
 
-  def action(resource, name), do: Extension.get_opt(resource, [:key_lifecycle], name)
+  defp action(resource, name), do: Storage.option(resource, name)
+
   def configured?(resource),
-    do: action(resource, :before_attach) || action(resource, :after_attach)
+    do: action(resource, :before_key_attach) || action(resource, :after_key_attach)
 
   def before(resource, owner, operation, opts),
-    do: run(resource, :before_attach, owner, operation, opts, %{})
+    do: run(resource, :before_key_attach, owner, operation, opts, %{})
 
   def after_write(resource, owner, operation, record, retired, opts) do
-    case action(resource, :after_attach) do
+    case action(resource, :after_key_attach) do
       nil ->
         :ok
 

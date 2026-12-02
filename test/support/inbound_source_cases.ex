@@ -1780,7 +1780,6 @@ defmodule AshHooks.Test.InboundSourceCases do
           authorizers: unquote(ctx[:owner_authorizers] || [])
 
         unquote(storage)
-        unquote(ctx[:owner_lifecycle])
         unquote(ctx[:owner_policies])
 
         attributes do
@@ -1810,6 +1809,7 @@ defmodule AshHooks.Test.InboundSourceCases do
           key_registry(unquote(ctx.registry))
 
           unquote_splicing(overlap_options)
+          unquote(ctx[:owner_lifecycle])
         end
 
         actions do

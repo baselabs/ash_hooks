@@ -48,13 +48,72 @@ defmodule AshHooks.KeyLifecycle.Transaction do
 
     query = Ash.Query.do_filter(query, PrimaryKey.filter(owner))
 
-    query =
-      if lock? and Ash.DataLayer.data_layer(resource) == AshPostgres.DataLayer,
-        do: Ash.Query.lock(query, :for_update),
-        else: query
+    query = if lock?, do: lock(query), else: query
 
     # Internal consistency read. The owner write runs under caller policy.
     Phase.run(query, tenant, &Ash.read_one(&1, authorize?: false, tenant: tenant))
+  end
+
+  def atomic_write(query, action, params, opts, context \\ %{}) do
+    resource = query.resource
+
+    access =
+      access(resource, opts, context) ++
+        [strategy: [:atomic], return_records?: true, return_errors?: true]
+
+    access =
+      if Storage.custodian(resource),
+        do: access ++ [read_action: :read_custody_owner, authorize_query?: false],
+        else: access
+
+    if Ash.Resource.Info.authorizers(resource) != [] and opts[:authorize?] != false do
+      authorized_atomic_write(query, action, params, access)
+    else
+      Ash.bulk_update(query, action, params, access)
+    end
+  end
+
+  # Ash's SQL error expression uses PostgreSQL's ash_raise_error function.
+  # Keep policy filtering in Ash and establish the candidate under the owner
+  # lock so a policy denial cannot be mistaken for an empty generation fence.
+  defp authorized_atomic_write(query, action, params, access) do
+    case locked_target(query, access) do
+      {:ok, nil} ->
+        %Ash.BulkResult{status: :success, records: []}
+
+      {:ok, _record} ->
+        case Ash.bulk_update(query, action, params, access) do
+          %Ash.BulkResult{status: :success, records: []} ->
+            %Ash.BulkResult{
+              status: :error,
+              errors: [Ash.Error.Forbidden.exception([])]
+            }
+
+          result ->
+            result
+        end
+
+      {:error, error} ->
+        %Ash.BulkResult{status: :error, errors: [error]}
+    end
+  end
+
+  defp locked_target(query, access) do
+    query = Ash.Query.set_context(query, Storage.system_context(query.resource))
+    opts = [authorize?: false, tenant: access[:tenant]]
+
+    opts =
+      if action = access[:read_action],
+        do: Keyword.put(opts, :action, action),
+        else: opts
+
+    query |> lock() |> Ash.read_one(opts)
+  end
+
+  defp lock(query) do
+    if Ash.DataLayer.data_layer(query.resource) == AshPostgres.DataLayer,
+      do: Ash.Query.lock(query, :for_update),
+      else: query
   end
 
   def authorize_noop(%resource{} = record, action, params, opts) do
@@ -122,7 +181,12 @@ defmodule AshHooks.KeyLifecycle.Transaction do
         throw(rollback)
 
       kind, _reason when kind in [:exit, :throw] ->
-        {:error, Ash.Error.to_error_class(UnknownError.exception(error: "key lifecycle aborted"))}
+        if Process.get(completed) do
+          {:error, CommitUnknown.exception(operation: operation, issued_ref: issued_ref)}
+        else
+          error = UnknownError.exception(error: "key lifecycle aborted")
+          {:error, Ash.Error.to_error_class(error)}
+        end
     after
       Process.delete(completed)
     end

@@ -58,13 +58,17 @@ defmodule AshHooks.KeyLifecycle.Recovery do
 
   defp usable?(owner, ref, kind, opts) do
     case SecretRef.cast_input(ref, []) do
-      {:ok, ref} when is_nil(kind) -> {:ok, resolves?(owner, ref, opts)}
+      {:ok, ref} when is_nil(kind) ->
+        {:ok, resolves?(owner, ref, opts)}
+
       {:ok, "ahk_" <> uuid} ->
         case Ash.Type.UUIDv7.cast_input(uuid, []) do
           {:ok, _} -> managed_usable?(owner, ref, kind, opts)
           _ -> {:ok, false}
         end
-      _ -> {:ok, false}
+
+      _ ->
+        {:ok, false}
     end
   end
 

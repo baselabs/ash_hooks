@@ -115,6 +115,8 @@ defmodule AshHooks.KeyRegistry.Transitions do
     end
   end
 
+  def retire_replaced(_owner, "", _opts), do: {:ok, []}
+
   def retire_replaced(%resource{} = owner, ref, opts) do
     with {:ok, row} <- owner_registry_row(owner, ref, opts) do
       retire_replaced_row(row, resource, opts)

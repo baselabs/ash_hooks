@@ -7,8 +7,9 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
   import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1]
 
-  alias AshHooks.Errors.Invalid.RolledUnderneath
+  alias AshHooks.Errors.Invalid.{KeyKindMismatch, RolledUnderneath}
   alias AshHooks.Errors.Unknown.CommitUnknown
+  alias AshHooks.KeyRegistry.Transitions
   alias AshHooks.Test.KeyLifecycleHook
 
   @kind {:standard_webhooks, :v1}
@@ -38,10 +39,8 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
 
   defp lifecycle do
     quote do
-      key_lifecycle do
-        before_attach(:host_before)
-        after_attach(:host_after)
-      end
+      before_key_attach :host_before
+      after_key_attach :host_after
     end
   end
 
@@ -52,7 +51,7 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
         run({KeyLifecycleHook, stage: :before})
       end
 
-      action :host_after do
+      action :host_after, :boolean do
         unquote(arguments())
         argument(:record, :struct, constraints: [instance_of: __MODULE__], allow_nil?: false)
         argument(:facts, :map, allow_nil?: false)
@@ -83,11 +82,23 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
       :set_custody_keys
     ]
 
+    actions =
+      if table_key == :endpoint_table do
+        actions ++
+          [
+            :roll_legacy_secret,
+            :schedule_legacy_previous_retirement,
+            :retire_legacy_previous_secret
+          ]
+      else
+        actions
+      end
+
     quote do
       policies do
         policy action(unquote(actions)) do
           forbid_unless(AshHooks.Test.KeyLifecyclePolicy)
-          authorize_if(always())
+          authorize_if expr(tenant_id == ^actor(:write_tenant))
         end
 
         policy always() do
@@ -113,8 +124,14 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
     aborts(ctx, api, owner, host)
     owner = commit_unknown(ctx, api, owner, host)
     owner = recovery(ctx, api, owner, opts)
+    owner = recover_inconsistent_data(ctx, api, owner, opts)
+    assert_write_target_failure(ctx, api, owner, opts)
     authorization(ctx, api, owner, owner_resource, host)
     assert {:ok, expired} = api.expire_previous_secret(owner, opts)
+
+    assert {:error, :previous_secret_changed} =
+             api.schedule_previous_retirement(owner, DateTime.add(@clock, 60), opts)
+
     assert {:ok, unchanged} = api.expire_previous_secret(expired, opts)
     assert unchanged.id == expired.id
     assert unchanged.previous_secret_ref == nil
@@ -180,7 +197,12 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
   defp host_count(host), do: Ash.get!(host, 17, tenant: 17).count
 
   defp access(host, tenant) do
-    [tenant: tenant, actor: %{key_admin?: true}, context: %{host: host}, now: @clock]
+    [
+      tenant: tenant,
+      actor: %{key_admin?: true, write_tenant: tenant},
+      context: %{host: host},
+      now: @clock
+    ]
   end
 
   defp create_owner(api, resource, host, opts \\ []) do
@@ -193,7 +215,8 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
     do: AshHooks.Endpoint.create_with_key(resource, %{url: "https://hooks.example.test"}, opts)
 
   defp create(AshHooks.InboundSource, resource, opts) do
-    attrs = %{source: :checked, account_id: "account", provider: :first}
+    account_id = Keyword.get(opts, :fixture_account, "account")
+    attrs = %{source: :checked, account_id: account_id, provider: :first}
     AshHooks.InboundSource.create_source(resource, attrs, opts)
   end
 
@@ -233,7 +256,7 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
 
     opts =
       access(host, 17)
-      |> Keyword.merge(generate: @kind, context: %{host: host, commit_unknown: true})
+      |> Keyword.merge(generate: @kind, context: %{host: host, commit_outcome: :raise})
 
     assert {:error, %CommitUnknown{operation: :roll_secret, issued_ref: ref}} =
              api.roll_secret(owner, opts)
@@ -251,7 +274,19 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
     updated = reload(owner)
     assert updated.secret_ref == ref
     assert updated.previous_secret_ref == owner.secret_ref
-    updated
+
+    Enum.reduce([:exit, :throw], updated, fn outcome, current ->
+      opts = Keyword.put(opts, :context, %{host: host, commit_outcome: outcome})
+
+      assert {:error, %CommitUnknown{operation: :reissue_secret, issued_ref: replacement}} =
+               api.reissue_secret(current, opts)
+
+      assert registry(ctx, current.secret_ref).state == :retired
+      assert registry(ctx, replacement).state == :attached
+      updated = reload(current)
+      assert updated.secret_ref == replacement
+      updated
+    end)
   end
 
   defp observe_lock_order(ctx) do
@@ -303,23 +338,115 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
     reissued
   end
 
+  defp recover_inconsistent_data(ctx, api, owner, opts) do
+    recover_opts = Keyword.put(opts, :kind, @kind)
+    host = opts[:context].host
+
+    foreign = create_owner(api, owner.__struct__, host, fixture_account: "foreign-registry-owner")
+    assert {:ok, issued} = Transitions.issue(owner.__struct__, @kind, opts)
+
+    refs = [
+      "",
+      "ahk_invalid-uuid",
+      "ahk_" <> Ash.UUIDv7.generate(),
+      issued.ref,
+      foreign.secret_ref
+    ]
+
+    recovered =
+      Enum.reduce(refs, owner, fn unusable, current ->
+        corrupt_owner!(ctx, current, :secret_ref, unusable)
+        bad_owner = reload(current)
+        assert bad_owner.secret_ref == unusable
+        assert {:ok, repaired, _} = api.recover_secret(bad_owner, recover_opts)
+        assert repaired.secret_ref != unusable
+        assert registry(ctx, repaired.secret_ref).state == :attached
+        repaired
+      end)
+
+    assert registry(ctx, issued.ref).state == :retired
+    assert registry(ctx, foreign.secret_ref).state == :attached
+    assert reload(foreign).secret_ref == foreign.secret_ref
+
+    # Keep the reference attached while making its declared kind disagree
+    # with the real custodian's stored kind.
+    wrong_kind = {:standard_webhooks, :v1a}
+    {:ok, kind_storage} = Ash.Type.dump_to_native(:term, wrong_kind, [])
+    corrupt_owner!(ctx, recovered, :secret_kind, kind_storage)
+    inconsistent = reload(recovered)
+    before = host_count(host)
+
+    assert {:error, %KeyKindMismatch{}} = api.recover_secret(inconsistent, recover_opts)
+    assert reload(inconsistent).secret_ref == inconsistent.secret_ref
+    assert host_count(host) == before
+
+    {:ok, kind_storage} = Ash.Type.dump_to_native(:term, @kind, [])
+    corrupt_owner!(ctx, recovered, :secret_kind, kind_storage)
+    assert_registry_read_failure(ctx, api, recovered, recover_opts)
+    reload(recovered)
+  end
+
+  defp corrupt_owner!(ctx, owner, field, value) do
+    {value_param, id_param, id} =
+      if ctx.storage == :postgres,
+        do: {"$1", "$2", Ecto.UUID.dump!(owner.id)},
+        else: {"?", "?", owner.id}
+
+    ctx.repo.query!(
+      "UPDATE #{ctx.lifecycle_table} SET #{field} = #{value_param} WHERE id = #{id_param}",
+      [value, id]
+    )
+  end
+
+  defp assert_registry_read_failure(ctx, api, owner, opts) do
+    context = Map.put(opts[:context], :unavailable_table, {ctx.repo, ctx.registry_table})
+    before = host_count(context.host)
+
+    assert {:error, %{__exception__: true}} =
+             api.recover_secret(owner, Keyword.put(opts, :context, context))
+
+    assert reload(owner).secret_ref == owner.secret_ref
+    assert registry(ctx, owner.secret_ref).state == :attached
+    assert host_count(context.host) == before
+  end
+
+  defp assert_write_target_failure(ctx, api, owner, opts) do
+    context = Map.put(opts[:context], :unavailable_table, {ctx.repo, ctx.lifecycle_table})
+    before = host_count(context.host)
+
+    assert {:error, %{__exception__: true}} =
+             api.schedule_previous_retirement(
+               owner,
+               DateTime.add(@clock, 60),
+               Keyword.put(opts, :context, context)
+             )
+
+    assert reload(owner).previous_secret_ref == owner.previous_secret_ref
+    assert host_count(context.host) == before
+  end
+
   defp authorization(ctx, api, owner, resource, host) do
     other = create_owner(api, resource, host, tenant: 18, authorize?: false)
     other_options = access(host, 18) ++ [authorize?: false, generate: @kind]
     assert {:ok, other, _} = api.roll_secret(other, other_options)
 
     for {row, opts} <- [
-          {owner, Keyword.put(access(host, 17), :actor, %{key_admin?: false})},
+          {owner, expression_denied(access(host, 17))},
+          {owner, Keyword.put(access(host, 17), :actor, %{key_admin?: false, write_tenant: 17})},
           {other, access(host, 18)}
         ] do
       tenant = row.tenant_id
       before = Ash.get!(host, tenant, tenant: tenant).count
 
-      assert {:error, %Ash.Error.Forbidden{}} = create(api, resource, opts ++ [generate: @kind])
+      assert {:error, %Ash.Error.Forbidden{}} =
+               create(api, resource, opts ++ [generate: @kind, fixture_account: "denied"])
       assert {:error, %Ash.Error.Forbidden{}} = api.reissue_secret(row, opts)
 
       assert {:error, %Ash.Error.Forbidden{}} =
-               api.roll_secret(row, opts ++ [generate: @kind, now: DateTime.add(@clock, 86_401)])
+               api.roll_secret(
+                 row,
+                 Keyword.merge(opts, generate: @kind, now: DateTime.add(@clock, 86_401))
+               )
 
       assert {:error, %Ash.Error.Forbidden{}} =
                api.schedule_previous_retirement(row, DateTime.add(@clock, 45), opts)
@@ -327,7 +454,10 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
       assert {:error, %Ash.Error.Forbidden{}} = api.expire_previous_secret(row, opts)
       assert :ok = ctx.custodian.destroy(row.secret_ref, Integer.to_string(tenant))
       assert {:error, %Ash.Error.Forbidden{}} = api.recover_secret(row, opts ++ [kind: @kind])
-      assert reload(row).secret_ref == row.secret_ref
+      unchanged = reload(row)
+      assert unchanged.secret_ref == row.secret_ref
+      assert unchanged.previous_secret_ref == row.previous_secret_ref
+      assert unchanged.previous_secret_retired_at == row.previous_secret_retired_at
       assert Ash.get!(host, tenant, tenant: tenant).count == before
     end
   end
@@ -335,7 +465,7 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
   defp endpoint_modes(ctx, owner, opts) do
     alias AshHooks.Endpoint
 
-    denied = Keyword.put(opts, :actor, %{key_admin?: false})
+    denied = expression_denied(opts)
     assert {:error, %Ash.Error.Forbidden{}} = Endpoint.disable_native_signing(owner, denied)
     assert {:ok, disabled} = Endpoint.disable_native_signing(owner, opts)
     assert disabled.secret_ref == nil
@@ -347,6 +477,9 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
     assert {:ok, enabled, _} = Endpoint.enable_native_signing(disabled, opts ++ [generate: @kind])
     assert {:ok, _} = Endpoint.adopt_keys(enabled, opts)
     assert {:error, %Ash.Error.Forbidden{}} = Endpoint.adopt_keys(enabled, denied)
+
+    assert {:error, %Ash.Error.Forbidden{}} =
+             Endpoint.roll_secret(enabled, denied ++ [new_secret_ref: "denied-byte-ref"])
 
     assert {:ok, byte_owner} =
              Endpoint.roll_secret(enabled,
@@ -369,14 +502,37 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
     before = host_count(opts[:context].host)
     assert {:ok, 1} = Endpoint.expire_previous_secrets(owner.__struct__, tenant: 17, now: @clock)
     assert host_count(opts[:context].host) == before
+    legacy_policy(reload(recovered), opts)
   end
 
-  def commit_reply({:ok, _} = result) do
-    if Process.delete({__MODULE__, :commit_unknown}) do
-      raise DBConnection.ConnectionError, message: "lost commit reply"
-    end
+  defp legacy_policy(owner, opts) do
+    alias AshHooks.Endpoint
 
-    result
+    legacy = {:legacy_hmac, :sha256}
+    opts = opts ++ [slot: :legacy, generate: legacy]
+    denied = expression_denied(opts)
+
+    assert {:ok, owner, _} = Endpoint.enable_native_signing(owner, opts)
+    assert {:error, %Ash.Error.Forbidden{}} = Endpoint.roll_secret(owner, denied)
+    assert {:ok, rolled, _} = Endpoint.roll_secret(owner, opts)
+
+    assert {:error, %Ash.Error.Forbidden{}} =
+             Endpoint.schedule_previous_retirement(rolled, DateTime.add(@clock, 60), denied)
+
+    assert {:error, %Ash.Error.Forbidden{}} = Endpoint.expire_previous_secret(rolled, denied)
+    assert reload(rolled).legacy_previous_secret_ref == owner.legacy_secret_ref
+  end
+
+  defp expression_denied(opts),
+    do: Keyword.put(opts, :actor, %{key_admin?: true, write_tenant: 18})
+
+  def commit_reply({:ok, _} = result) do
+    case Process.delete({__MODULE__, :commit_outcome}) do
+      :raise -> raise DBConnection.ConnectionError, message: "lost commit reply"
+      :exit -> exit(:lost_commit_reply)
+      :throw -> throw(:lost_commit_reply)
+      nil -> result
+    end
   end
 
   def commit_reply(result), do: result
@@ -415,8 +571,13 @@ defmodule AshHooks.Test.KeyLifecycleHook do
       observe_registry(stage, registry, args[:facts], tenant)
     end
 
-    if stage == :after and config[:commit_unknown] do
-      Process.put({KeyLifecycleHookCases, :commit_unknown}, true)
+    if stage == :before and config[:unavailable_table] do
+      {repo, table} = config.unavailable_table
+      repo.query!("ALTER TABLE #{table} RENAME TO #{table}_unavailable")
+    end
+
+    if stage == :after and config[:commit_outcome] do
+      Process.put({KeyLifecycleHookCases, :commit_outcome}, config.commit_outcome)
     end
 
     finish(stage, config[:failure])
@@ -439,7 +600,8 @@ defmodule AshHooks.Test.KeyLifecycleHook do
   defp finish(stage, {stage, :raised}), do: raise("host hook aborted")
   defp finish(stage, {stage, :thrown}), do: throw(:hook_abort)
   defp finish(stage, {stage, :exited}), do: exit(:hook_abort)
-  defp finish(_stage, _failure), do: :ok
+  defp finish(:before, _failure), do: :ok
+  defp finish(:after, _failure), do: {:ok, true}
 end
 
 defmodule AshHooks.Test.KeyLifecyclePolicy do

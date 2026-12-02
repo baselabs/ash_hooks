@@ -8,11 +8,13 @@
 # when it drifts.
 spark_locals_without_parens = [
   admission_timeout_ms: 1,
+  after_key_attach: 1,
   algorithms: 1,
   allow_loopback?: 1,
   anchors: 1,
   audience: 1,
   authority: 1,
+  before_key_attach: 1,
   body_format: 1,
   confirmation_policy: 1,
   confirmation_policy: 2,

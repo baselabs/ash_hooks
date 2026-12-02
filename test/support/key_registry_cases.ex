@@ -1386,10 +1386,13 @@ defmodule AshHooks.Test.KeyRegistryCases do
       query = ctx.registry |> Storage.query() |> Ash.Query.filter(ref == ^key.ref)
       assert {:ok, [_]} = Transitions.cas(query, %{state: state}, 17)
 
-      assert {:error, _} =
+      assert {:error, :key_not_attached} =
                transaction(ctx, fn ->
                  AshHooks.Endpoint.expire_previous_secret(owner, tenant: 17, now: @clock)
+                 send(self(), :host_transaction_continued)
                end)
+
+      refute_received :host_transaction_continued
 
       assert Ash.get!(ctx.endpoint, owner.id, tenant: 17, authorize?: false).previous_secret_ref ==
                key.ref
@@ -1599,10 +1602,10 @@ defmodule AshHooks.Test.KeyRegistryCases do
 
         unquote(storage)
         unquote(ctx[:owner_policies])
-        unquote(ctx[:owner_lifecycle])
 
         endpoint do
           (unquote_splicing(options))
+          unquote(ctx[:owner_lifecycle])
         end
 
         attributes do
