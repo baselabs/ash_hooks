@@ -27,7 +27,11 @@ defmodule AshHooks.OutboundOutbox.Transformers.AddOutbox do
     state = metadata_storage(state)
 
     with {:ok, state} <- fields(state),
-         {:ok, state} <- identity(state) do
+         {:ok, state} <- identity(state),
+         {:ok, state} <-
+           Builder.add_change(state, {AshHooks.Changes.ValidatePayload, storage: :outbox},
+             on: [:create]
+           ) do
       state = indexes(state)
 
       Enum.reduce(actions(state), {:ok, state}, fn {type, name, opts}, result ->
@@ -55,7 +59,12 @@ defmodule AshHooks.OutboundOutbox.Transformers.AddOutbox do
 
   defp fields(state) do
     Enum.reduce(attributes_spec(state), {:ok, state}, fn {name, type, opts}, result ->
-      Builder.add_new_attribute(result, name, type, Keyword.put(opts, :public?, true))
+      Builder.add_new_attribute(
+        result,
+        name,
+        type,
+        Keyword.put(opts, :public?, name != :metadata)
+      )
     end)
   end
 
@@ -68,7 +77,7 @@ defmodule AshHooks.OutboundOutbox.Transformers.AddOutbox do
       {:version, :integer, [allow_nil?: false, constraints: [min: 1]]},
       {:payload, :binary, [allow_nil?: false]},
       {:metadata, :map, [allow_nil?: false, default: %{}]},
-      {:format_version, :integer, [allow_nil?: false, default: 1]},
+      {:format_version, :integer, [allow_nil?: false, default: 2]},
       {:dispatch_source, :string, [allow_nil?: false]},
       {:dispatch_route, :string, [allow_nil?: false]},
       {:acceptance_token, :uuid, [allow_nil?: false]},

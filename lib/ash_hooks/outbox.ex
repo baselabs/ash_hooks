@@ -10,6 +10,8 @@ defmodule AshHooks.Outbox do
   alias Ash.Actions.Helpers
   alias AshHooks.Changes.Publish
   alias AshHooks.{Event, Info, OutboundBinding, Phase, PrimaryKey, RepoBinding, Tenancy}
+  alias AshHooks.Outbound.Message
+  alias AshHooks.Payload
   alias AshHooks.OutboundOutbox.{Metadata, Notifier}
   alias Spark.Dsl.Extension
 
@@ -20,10 +22,8 @@ defmodule AshHooks.Outbox do
     tenant = opts[:tenant]
 
     with {:ok, catalog} <- catalog(resource),
-         {:ok, input, tenant, explicit_version} <-
-           publication(resource, catalog, declaration, event, opts),
-         {:ok, disposition, notifications} <-
-           persist(resource, input, tenant, opts, explicit_version) do
+         {:ok, entry} <- publication(resource, catalog, declaration, event, opts),
+         {:ok, disposition, notifications} <- persist(resource, entry, opts) do
       notify(resource, disposition, notifications, opts)
     else
       {:error, reason} = error ->
@@ -39,6 +39,11 @@ defmodule AshHooks.Outbox do
          :ok <- validate_wire_ids(publications),
          {:ok, {dispositions, notifications}} <- persist_batch(resource, publications, opts) do
       notify(resource, dispositions, notifications, opts)
+    else
+      {:error, reason} = error ->
+        if Ash.DataLayer.in_transaction?(resource),
+          do: Ash.DataLayer.rollback(resource, Publish.rollback_error(reason, opts)),
+          else: error
     end
   end
 
@@ -64,8 +69,8 @@ defmodule AshHooks.Outbox do
   defp prepare_batch(resource, catalog, entries, opts) do
     Enum.reduce_while(entries, {:ok, []}, fn {declaration, event}, {:ok, acc} ->
       case publication(resource, catalog, declaration, event, opts) do
-        {:ok, input, tenant, explicit_version} ->
-          {:cont, {:ok, [{input, tenant, explicit_version} | acc]}}
+        {:ok, entry} ->
+          {:cont, {:ok, [entry | acc]}}
 
         {:error, _reason} = error ->
           {:halt, error}
@@ -78,22 +83,20 @@ defmodule AshHooks.Outbox do
   end
 
   defp validate_wire_ids(publications) do
-    ids = Enum.map(publications, fn {input, _tenant, _explicit} -> input.event_uuid end)
+    ids = Enum.map(publications, & &1.input.event_uuid)
     if Enum.uniq(ids) == ids, do: :ok, else: {:error, :publication_id_collision}
   end
 
-  defp persist_batch(resource, [{_input, tenant, _explicit} | _] = publications, opts) do
-    joined? = Ash.DataLayer.in_transaction?(resource)
-
+  defp persist_batch(resource, [%{tenant: tenant} | _] = publications, opts) do
     Phase.run(resource, tenant, fn ->
-      persist_entries(resource, publications, opts, joined?)
+      persist_entries(resource, publications, opts)
     end)
   end
 
-  defp persist_entries(resource, publications, opts, joined?) do
+  defp persist_entries(resource, publications, opts) do
     publications
     |> Enum.reduce_while({:ok, [], []}, fn entry, acc ->
-      persist_entry(resource, entry, opts, joined?, acc)
+      persist_entry(resource, entry, opts, acc)
     end)
     |> case do
       {:ok, outcomes, notifications} ->
@@ -104,19 +107,10 @@ defmodule AshHooks.Outbox do
     end
   end
 
-  defp persist_entry(
-         resource,
-         {input, tenant, explicit},
-         opts,
-         joined?,
-         {:ok, outcomes, notifications}
-       ) do
-    case persist(resource, input, tenant, opts, explicit) do
+  defp persist_entry(resource, entry, opts, {:ok, outcomes, notifications}) do
+    case persist(resource, entry, opts) do
       {:ok, outcome, emitted} ->
         {:cont, {:ok, [outcome | outcomes], Enum.reverse(emitted, notifications)}}
-
-      {:error, reason} when joined? ->
-        Ash.DataLayer.rollback(resource, Publish.rollback_error(reason, opts))
 
       {:error, _reason} = error ->
         {:halt, error}
@@ -132,23 +126,47 @@ defmodule AshHooks.Outbox do
          {:ok, tenant} <- tenant(resource, entity, endpoint, opts),
          :ok <- atomicity(resource, opts[:caller_resource], opts),
          {:ok, route} <- publication_route(resource, Keyword.get(opts, :route, :default)),
-         {:ok, representation} <-
-           Event.representation(event, entity, entity.deliveries, tenant) do
+         {:ok, id} <- Event.wire_id(event, entity, entity.deliveries, tenant),
+         {:ok, existing} <- fetch(resource, id, tenant) do
       input = %{
-        event_uuid: representation.id,
-        fact_id: representation.fact_id,
-        event_type: representation.type,
-        payload: representation.payload,
-        version: representation.version,
-        metadata: representation.metadata,
-        format_version: 1,
+        event_uuid: id,
+        fact_id: event.id,
+        event_type: event.type,
+        metadata: event.metadata,
+        format_version: 2,
         acceptance_token: Ash.UUID.generate(),
         next_attempt_at: now(),
         dispatch_source: OutboundBinding.source(emitter, name, endpoint),
         dispatch_route: route
       }
 
-      {:ok, input, tenant, event.version}
+      entry = %{
+        input: input,
+        tenant: tenant,
+        event: event,
+        contracts: Payload.contracts(emitter, name)
+      }
+
+      prepare_version(entry, existing, event.version || entity.version)
+    end
+  end
+
+  defp prepare_version(entry, nil, version) do
+    with {:ok, input} <- encode_input(entry, version) do
+      {:ok, Map.merge(entry, %{input: input, duplicate?: false})}
+    end
+  end
+
+  defp prepare_version(entry, existing, _default) do
+    with :ok <- compare_publication(entry, existing) do
+      {:ok, Map.put(entry, :duplicate?, true)}
+    end
+  end
+
+  defp encode_input(entry, version) do
+    with {:ok, message} <-
+           Message.encode(entry.event, entry.contracts, version, entry.input.event_uuid) do
+      {:ok, Map.merge(entry.input, %{payload: message.payload, version: version})}
     end
   end
 
@@ -180,27 +198,28 @@ defmodule AshHooks.Outbox do
   defp catalog_entry(catalog, declaration),
     do: Map.get(catalog, declaration, {:error, :unknown_declaration})
 
-  defp persist(resource, input, tenant, opts, explicit_version) do
+  defp persist(_resource, %{duplicate?: true}, _opts), do: {:ok, :duplicate, []}
+
+  defp persist(resource, entry, opts) do
     context = Map.merge(opts[:context] || %{}, Phase.context(resource))
 
     result =
-      Ash.create(resource, input,
+      Ash.create(resource, entry.input,
         action: :publish,
         authorize?: false,
-        tenant: tenant,
+        tenant: entry.tenant,
         context: context,
         return_notifications?: true,
         rollback_on_error?: false
       )
 
     case result do
-      {:ok, row, notifications} ->
-        with {:ok, disposition} <- disposition(row, input, explicit_version) do
-          notifications =
-            Enum.flat_map(notifications, &route_notification(&1, resource, Notifier))
+      {:ok, row, notifications} when row.acceptance_token == entry.input.acceptance_token ->
+        notifications = Enum.flat_map(notifications, &route_notification(&1, resource, Notifier))
+        {:ok, :accepted, notifications}
 
-          {:ok, disposition, notifications}
-        end
+      {:ok, row, _notifications} ->
+        with :ok <- compare_publication(entry, row), do: {:ok, :duplicate, []}
 
       {:error, _reason} = error ->
         error
@@ -243,21 +262,16 @@ defmodule AshHooks.Outbox do
     end
   end
 
-  defp disposition(row, input, explicit_version) do
-    keys = [
-      :dispatch_source,
-      :dispatch_route,
-      :event_type,
-      :payload,
-      :metadata,
-      :format_version
-    ]
+  defp compare_publication(entry, existing) do
+    keys = [:dispatch_source, :dispatch_route, :event_type, :metadata]
 
-    if Map.take(row, keys) === Map.take(input, keys) and
-         (is_nil(explicit_version) or row.version == explicit_version) do
-      {:ok, if(row.acceptance_token == input.acceptance_token, do: :accepted, else: :duplicate)}
+    with true <- Map.take(existing, keys) === Map.take(entry.input, keys),
+         true <- is_nil(entry.event.version) or existing.version == entry.event.version,
+         {:ok, input} <- encode_input(entry, existing.version),
+         true <- input.payload == existing.payload do
+      :ok
     else
-      {:error, :publication_conflict}
+      _mismatch -> {:error, :publication_conflict}
     end
   end
 
@@ -413,44 +427,48 @@ defmodule AshHooks.Outbox do
   end
 
   defp dispatch(row, tenant) do
-    with :ok <- decode(row),
-         {:ok, emitter, name, _entity, _endpoint} <- stored_declaration(row),
-         {:ok, callback} <- stored_route(row),
-         {:ok, event} <-
-           Event.new(
-             id: row.event_uuid,
-             type: row.event_type,
-             payload: row.payload,
-             metadata: row.metadata,
-             version: row.version
-           ) do
-      AshHooks.Dispatcher.dispatch_publication(emitter, name, %{event | fact_id: row.fact_id},
+    with {:ok, emitter, name, _entity, _endpoint} <- stored_declaration(row),
+         message = Message.publication(row, row.metadata),
+         :ok <- check_publication_format(row, message, Payload.contracts(emitter, name)),
+         {:ok, callback} <- stored_route(row) do
+      AshHooks.Dispatcher.dispatch_publication(emitter, name, message,
         tenant: tenant,
         enqueue: callback
       )
     end
   end
 
-  defp decode(%{format_version: 1} = row) do
-    with :ok <- Metadata.validate(row.metadata),
-         true <- is_integer(row.version) and row.version > 0,
-         {:ok, _event} <-
-           Event.new(
-             id: row.event_uuid,
-             type: row.event_type,
-             payload: row.payload,
-             metadata: row.metadata
-           ) do
+  defp check_publication_format(%{format_version: 2}, _message, _contracts), do: :ok
+
+  defp check_publication_format(%{format_version: 1}, message, contracts) do
+    with :ok <- Metadata.validate(message.metadata),
+         true <-
+           Event.valid_id?(message.id) and is_integer(message.version) and message.version > 0,
+         {:ok, _data, _occurred_at} <- Message.decode(message, contracts) do
       :ok
     else
+      {:error, :retired_payload_version} = error -> error
       _invalid -> {:error, :invalid_publication_content}
     end
   end
 
-  defp decode(_row), do: {:error, :unsupported_publication_format}
+  defp check_publication_format(_row, _message, _contracts),
+    do: {:error, :unsupported_publication_format}
+
+  @permanent_failures [
+    :unsupported_publication_format,
+    :invalid_publication_content,
+    :invalid_payload_data,
+    :invalid_variant,
+    :retired_payload_version
+  ]
 
   defp complete(row, tenant, {:ok, results}) do
-    case Enum.find(results, &(&1.status not in [:created, :duplicate, :reconciled, :deferred])) do
+    failed =
+      Enum.find(results, &(&1.error in @permanent_failures)) ||
+        Enum.find(results, &(&1.status not in [:created, :duplicate, :reconciled, :deferred]))
+
+    case failed do
       nil -> transition(row, tenant, :finish, %{completed_at: now()}, :done)
       result -> retry(row, tenant, result.error || :fanout_incomplete)
     end
@@ -461,7 +479,7 @@ defmodule AshHooks.Outbox do
   defp retry(row, tenant, reason) do
     error = AshHooks.Telemetry.classify_token(reason)
 
-    if reason in [:unsupported_publication_format, :invalid_publication_content] or
+    if reason in @permanent_failures or
          row.attempts >= option(row.__struct__, :fanout_max_attempts) do
       transition(row, tenant, :park, %{failed_at: now(), last_error: error}, :failed)
     else
@@ -714,10 +732,12 @@ defmodule AshHooks.Outbox do
       )
 
   defp event(%Event{} = event, name) do
-    with {:ok, checked} <- Event.new(Map.from_struct(event)),
+    with true <- Event.valid_id?(event.id),
+         {:ok, checked} <- Event.new(Map.from_struct(event)),
          true <- checked.type == Atom.to_string(name) do
       {:ok, checked}
     else
+      {:error, :invalid_payload_data} = error -> error
       _invalid -> {:error, :invalid_event}
     end
   end

@@ -18,6 +18,7 @@ defmodule AshHooks.OutboundEvent do
 
       # and on the emitting resource's declaration:
       outbound :order_paid do
+        payload_version 1, data: MyApp.OrderPaid, example: %{order_id: "order-1"}
         events MyApp.OutboundEvent
       end
 
@@ -51,7 +52,9 @@ defmodule AshHooks.OutboundEvent do
 
   require Ash.Query
 
-  alias AshHooks.{Catalog, Delivery, Dispatcher, Event, Keyset, PrimaryKey, Tenancy}
+  alias AshHooks.Outbound.Message
+  alias AshHooks.Payload
+  alias AshHooks.{Catalog, Delivery, Dispatcher, Keyset, PrimaryKey, Tenancy}
   alias AshHooks.Errors.Unknown.UnknownError
   alias AshHooks.OutboundOutbox.Metadata
   alias Spark.Dsl.Extension
@@ -258,12 +261,9 @@ defmodule AshHooks.OutboundEvent do
   the capture limits, or an incomplete capture omits a newly declared
   filter key. Unfiltered subscriptions can use those rows.
 
-  A pin to the recorded payload version uses the logged bytes.
-  A pin to another version uses
-  the declaration's variant builder when the original event can be
-  reconstructed. A pinned delivery without sufficient context returns
-  `:replay_payload_unavailable`. Variant builders should compute bytes
-  deterministically from the event.
+  Replay of a missing delivery validates the logged body at its base version.
+  A pin to another version then applies the declared source-to-target
+  transform. Transforms use the source data and fact context.
 
   New deliveries store the declaration and enqueue route. The enqueue
   callback receives `(delivery, event)` with the selected payload.
@@ -380,12 +380,14 @@ defmodule AshHooks.OutboundEvent do
     entity = opts[:declaration]
     endpoint_id = PrimaryKey.scalar!(endpoint)
 
-    with {:match, endpoint} <-
+    with {:ok, emitter, name} <- OutboundBinding.declaration(logged.dispatch_source),
+         contracts = Payload.contracts(emitter, name),
+         {:match, endpoint} <-
            Dispatcher.resolve_endpoint(endpoint.__struct__, endpoint_id, tenant),
          {:ok, event, context} <- replay_event(logged),
          {:ok, subscription, version, mode} <-
            Dispatcher.replay_subscription(entity, endpoint, event, context, tenant),
-         {:ok, payload} <- replay_payload(event, entity, version, context) do
+         {:ok, payload} <- Catalog.render(event, entity, contracts, version, tenant) do
       if opts[:dry_run] do
         :created
       else
@@ -395,6 +397,7 @@ defmodule AshHooks.OutboundEvent do
       end
     else
       :skip -> :skipped
+      :error -> {:error, :invalid_payload_data}
       {:error, _reason} = error -> error
     end
   end
@@ -440,21 +443,7 @@ defmodule AshHooks.OutboundEvent do
         _ -> nil
       end
 
-    with {:ok, event} <-
-           Event.new(
-             id: logged.event_uuid,
-             type: logged.event_type,
-             payload: logged.payload,
-             version: logged.version
-           ) do
-      event = %{
-        event
-        | fact_id: logged.fact_id,
-          metadata: decode_metadata(context)
-      }
-
-      {:ok, event, context}
-    end
+    {:ok, Message.publication(logged, decode_metadata(context)), context}
   end
 
   defp decode_metadata(%{metadata_json: encoded}) when is_binary(encoded) do
@@ -465,15 +454,6 @@ defmodule AshHooks.OutboundEvent do
   end
 
   defp decode_metadata(_context), do: nil
-
-  defp replay_payload(event, entity, version, context) do
-    if version == (event.version || entity.version) or
-         (context && context.complete && is_map(event.metadata)) do
-      Catalog.render(event, entity, version)
-    else
-      {:error, :replay_payload_unavailable}
-    end
-  end
 
   defp resend_terminal(row, requested_by, endpoints, opts, tenant) do
     case Delivery.resend(row,

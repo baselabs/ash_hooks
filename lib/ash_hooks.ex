@@ -227,11 +227,41 @@ defmodule AshHooks do
     ]
   }
 
+  @payload_version %Spark.Dsl.Entity{
+    name: :payload_version,
+    target: AshHooks.Payload.Version,
+    args: [:version],
+    identifier: :version,
+    modules: [:data],
+    describe: "Declares the typed data and catalog example for one payload version.",
+    schema: [
+      version: [type: :pos_integer, required: true, doc: "The positive payload version."],
+      data: [type: :atom, required: true, doc: "The Ash.TypedStruct module for data."],
+      example: [type: :any, required: true, doc: "A typed example or its exact JSON object."]
+    ]
+  }
+
+  @payload_transform %Spark.Dsl.Entity{
+    name: :transform,
+    target: AshHooks.Payload.Transform,
+    describe: "Transforms data from one declared payload version to another.",
+    schema: [
+      from: [type: :pos_integer, required: true, doc: "The source payload version."],
+      to: [type: :pos_integer, required: true, doc: "The target payload version."],
+      with: [
+        type: {:tuple, [:atom, :atom]},
+        required: true,
+        doc: "The {module, function} accepting the source struct and event context."
+      ]
+    ]
+  }
+
   @outbound %Spark.Dsl.Entity{
     name: :outbound,
     identifier: :name,
     args: [:name],
     target: AshHooks.Outbound,
+    entities: [payload_versions: [@payload_version], transforms: [@payload_transform]],
     transform: {AshHooks.Outbound, :default_wildcard, []},
     describe: """
     Declares an outbound webhook event this resource emits to subscribed
@@ -277,23 +307,6 @@ defmodule AshHooks do
         and generated docs.
         """
       ],
-      example: [
-        type: :string,
-        doc: """
-        A catalog example payload for this event type: the exact bytes
-        (or a representative JSON document) shown in event pickers and
-        generated docs. `AshHooks.Delivery.enqueue_test/3` uses these
-        bytes when the caller supplies no payload.
-        """
-      ],
-      payload_schema: [
-        type: :any,
-        doc: """
-        The catalog's payload contract for this event type: a JSON-Schema
-        map, a types module, or any term your docs renderer understands.
-        Data for tooling only; the dispatcher never validates against it.
-        """
-      ],
       version: [
         type: :pos_integer,
         default: 1,
@@ -324,19 +337,6 @@ defmodule AshHooks do
         bytes), whether or not any endpoint was enabled. The log has its
         own retention (`AshHooks.OutboundEvent.prune/2`) and answers
         replays (`AshHooks.OutboundEvent.replay/3`).
-        """
-      ],
-      payload_versions: [
-        type: :any,
-        doc: """
-        The declared variant builders map `version => {module, function}`.
-        Each builder implements `f(event) :: {:ok, payload_bytes} | {:error, reason}`.
-        No pin, or a pin equal to the event's payload version,
-        receives the original bytes. Other declared pins run their builder;
-        undeclared pins fail that endpoint closed (`:unknown_pinned_version`)
-        before any row is written. Outbox recovery uses the stored payload
-        version. Declare builders for every other version endpoints may pin
-        while publications are pending.
         """
       ]
     ]
@@ -472,6 +472,7 @@ defmodule AshHooks do
 
   use Spark.Dsl.Extension,
     sections: [@webhooks],
+    transformers: [AshHooks.Transformers.CompilePayloads],
     verifiers: [
       AshHooks.Verifiers.ProviderRequired,
       AshHooks.Verifiers.SourceLedger,
@@ -480,7 +481,8 @@ defmodule AshHooks do
       AshHooks.Verifiers.DurableReplay,
       AshHooks.Verifiers.RemoteKeys,
       AshHooks.Verifiers.VerifiedSource,
-      AshHooks.Verifiers.OutboundReferences
+      AshHooks.Verifiers.OutboundReferences,
+      AshHooks.Verifiers.OutboundPayloads
     ]
 
   alias Ash.Resource.Info, as: ResourceInfo
@@ -506,7 +508,6 @@ defmodule AshHooks do
   Metadata must be a JSON map with string keys, at most 32 levels deep and
   1 MiB encoded. Values may be nil, booleans, signed 64-bit integers, finite
   floats except negative zero, UTF-8 strings without NUL, lists, or maps.
-  Immediate dispatch retains its wider metadata domain.
 
   With `return_notifications?: true`, returns
   `{:ok, :accepted | :duplicate, notifications}`. Send those notifications

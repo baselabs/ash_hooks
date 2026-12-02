@@ -532,8 +532,7 @@ defmodule AshHooks.Endpoint do
         extension injects `pinned_payload_version` (integer, nullable).
         Endpoints without a pin, or pinned to the declaration's current
         `version`, receive the dispatch payload. Other pins select the
-        matching `payload_versions` builder; a pin on a version with no
-        builder fails that endpoint closed at dispatch, before any row is
+        declared source-to-target transform; a pin on an undeclared version fails that endpoint closed at dispatch, before any row is
         written. Declaring `:on` requires a migration
         for the column.
         """

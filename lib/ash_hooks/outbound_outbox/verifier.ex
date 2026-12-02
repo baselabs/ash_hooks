@@ -23,6 +23,12 @@ defmodule AshHooks.OutboundOutbox.Verifier do
           "unique_publication must contain exactly the tenant attribute and event_uuid, without all_tenants? or where"
         )
 
+      Enum.any?(
+        Verifier.get_entities(state, [:attributes]),
+        &(&1.name == :metadata and &1.public?)
+      ) ->
+        error(state, "outbox metadata must be private")
+
       custom_metadata_codec?(state) ->
         error(state, "outbox metadata storage_types cannot replace the map codec")
 

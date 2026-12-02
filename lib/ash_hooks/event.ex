@@ -4,56 +4,40 @@
 
 defmodule AshHooks.Event do
   @moduledoc """
-  An outbound event: its identity, type, exact payload bytes, and optional context.
+  A typed outbound fact submitted to publish or immediate dispatch.
 
+  Use a stable fact ID and the occurrence time recorded with that fact. The
+  declaration selects the data type, payload version and wire ID. AshHooks
+  encodes the body from the declared contract.
 
-  <!-- not-run: This dispatch fragment requires a host order and configured producer resource. -->
+  <!-- not-run: Requires a host order and the declared OrderPaid data type. -->
 
       {:ok, event} =
         AshHooks.Event.new(
           id: "msg_order-" <> to_string(order.id),
-          type: :order_paid,
-          payload: Jason.encode!(%{order_id: order.id})
+          type: :"order.paid",
+          occurred_at: order.paid_at,
+          data: MyApp.OrderPaid.new!(order_id: order.id)
         )
 
-      AshHooks.dispatch(OrderResource, :order_paid, event)
+      AshHooks.dispatch(MyApp.Order, :"order.paid", event)
 
-  Choose a deterministic `id` for each logical event when a producer can run
-  again. Reusing that ID lets dispatch recognize an existing delivery and lets
-  receivers deduplicate `webhook-id`. A generated ID makes each invocation a
-  new event, which can produce a duplicate POST for the same business change.
-  If a record can emit several changes, include the change's stable identity
-  or revision rather than using the record ID alone.
-
-    * `id` is generated with a `msg_` prefix when omitted or `nil`. Supplied
-      IDs do not require that prefix. They must be nonempty UTF-8 binaries,
-      at most 255 bytes, without dots, spaces, or control characters. Dots
-      delimit the Standard Webhooks signing string. Dispatch also validates
-      IDs supplied through direct struct construction before persistence.
-    * `type` is an atom or nonempty UTF-8 binary, at most 255 bytes.
-      Leading and trailing whitespace are refused. Construction converts
-      atoms to strings, the representation used by subscriptions and ledgers.
-    * `payload` is a nonempty binary containing the exact bytes to sign and
-      send. Serialize once; maps and structs are rejected.
-    * `metadata` is a map of unsigned application context, defaulting to `%{}`.
-    * `version` identifies the exact payload bytes. Pass a positive integer
-      to specify the base version. Otherwise publish records the declaration's version.
-    * `fact_id` correlates stored representations. At publish or dispatch,
-      pass the fact ID in `id`. Enqueue callbacks receive the wire ID in `id`
-      and the correlation ID in `fact_id` when the delivery recorded one.
+  Omit the ID to generate a new one. A supplied ID must be nonempty UTF-8 of
+  at most 255 bytes without dots, spaces or control characters. Specify a
+  positive version to select a declared base version. Metadata is unsigned
+  routing context and defaults to an empty map.
   """
 
   alias AshHooks.Custody
   alias AshHooks.Type.EventType
 
-  defstruct [:id, :fact_id, :type, :payload, :version, metadata: %{}]
+  defstruct [:id, :type, :data, :occurred_at, :version, metadata: %{}]
 
-  @typedoc "Exact payload bytes, their optional version, and unsigned metadata."
   @type t :: %__MODULE__{
           id: String.t(),
-          fact_id: String.t() | nil,
           type: String.t(),
-          payload: binary(),
+          data: struct(),
+          occurred_at: DateTime.t(),
           version: pos_integer() | nil,
           metadata: map()
         }
@@ -62,7 +46,7 @@ defmodule AshHooks.Event do
   Builds a validated event. Returns `{:ok, %AshHooks.Event{}}` or
   `{:error, reason}`. Never raises on caller input.
   """
-  @spec new(keyword() | map()) :: {:ok, t()} | {:error, String.t()}
+  @spec new(keyword() | map()) :: {:ok, t()} | {:error, String.t() | :invalid_payload_data}
   def new(attrs) when is_map(attrs), do: build(Map.to_list(attrs))
 
   def new(attrs) when is_list(attrs) do
@@ -80,11 +64,19 @@ defmodule AshHooks.Event do
 
     with {:ok, id} <- cast_id(attrs),
          {:ok, type} <- cast_type(attrs),
-         {:ok, payload} <- cast_payload(attrs),
+         {:ok, data} <- cast_data(attrs),
+         {:ok, occurred_at} <- cast_occurred_at(attrs),
          {:ok, metadata} <- cast_metadata(attrs),
          {:ok, version} <- cast_version(Map.get(attrs, :version)) do
-      event = %__MODULE__{id: id, type: type, payload: payload, metadata: metadata}
-      {:ok, %{event | version: version}}
+      {:ok,
+       %__MODULE__{
+         id: id,
+         type: type,
+         data: data,
+         occurred_at: occurred_at,
+         metadata: metadata,
+         version: version
+       }}
     end
   end
 
@@ -94,15 +86,12 @@ defmodule AshHooks.Event do
   defp cast_version(_invalid), do: {:error, "event version must be a positive integer"}
 
   @doc false
-  def representation(event, outbound, resource, tenant) do
-    with {:ok, id} <- wire_id(outbound.wire_id, event, resource, tenant) do
-      {:ok, %{event | id: id, fact_id: event.id, version: event.version || outbound.version}}
-    end
-  end
+  def wire_id(event, outbound, resource, tenant),
+    do: derive_wire_id(outbound.wire_id, event, resource, tenant)
 
-  defp wire_id(:fact, event, _resource, _tenant), do: {:ok, event.id}
+  defp derive_wire_id(:fact, event, _resource, _tenant), do: {:ok, event.id}
 
-  defp wire_id(:derived, event, resource, tenant) do
+  defp derive_wire_id(:derived, event, resource, tenant) do
     with {:ok, scope} <- wire_scope(resource, tenant) do
       bytes = Jason.encode!(["ash_hooks.event_id", 1, scope, event.id, event.type])
       digest = :crypto.hash(:sha256, bytes)
@@ -182,14 +171,17 @@ defmodule AshHooks.Event do
 
   defp cast_type(_other), do: {:error, "event type is required (atom or non-empty binary)"}
 
-  defp cast_payload(%{payload: payload}) when is_binary(payload) and payload != "",
-    do: {:ok, payload}
+  defp cast_data(%{data: data}) when is_struct(data), do: {:ok, data}
+  defp cast_data(_attrs), do: {:error, :invalid_payload_data}
 
-  defp cast_payload(%{payload: _other}),
-    do: {:error, "event payload must be a non-empty binary: the exact bytes to sign"}
+  defp cast_occurred_at(%{
+         occurred_at:
+           %DateTime{calendar: Calendar.ISO, time_zone: "Etc/UTC", utc_offset: 0, std_offset: 0} =
+             time
+       }),
+       do: {:ok, time}
 
-  defp cast_payload(_attrs),
-    do: {:error, "event payload must be a non-empty binary: the exact bytes to sign"}
+  defp cast_occurred_at(_attrs), do: {:error, :invalid_payload_data}
 
   defp cast_metadata(%{metadata: metadata}) when is_map(metadata), do: {:ok, metadata}
   defp cast_metadata(%{metadata: _other}), do: {:error, "event metadata must be a map"}

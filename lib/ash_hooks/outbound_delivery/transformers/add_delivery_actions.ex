@@ -35,6 +35,10 @@ defmodule AshHooks.OutboundDelivery.Transformers.AddDeliveryActions do
 
     with {:ok, dispatch} <-
            build_dispatch(dsl_state, payload_attribute, writable_id_pk?(dsl_state)),
+         {:ok, dsl_state} <-
+           Builder.add_change(dsl_state, {AshHooks.Changes.ValidatePayload, storage: :delivery},
+             on: [:create]
+           ),
          {:ok, mark_enqueue_failed} <- build_mark_enqueue_failed(),
          {:ok, requeue} <- build_requeue(),
          {:ok, bind_dispatch_source} <- build_bind_dispatch_source(),

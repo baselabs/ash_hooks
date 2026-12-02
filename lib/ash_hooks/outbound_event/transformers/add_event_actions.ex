@@ -20,6 +20,10 @@ defmodule AshHooks.OutboundEvent.Transformers.AddEventActions do
 
   def transform(dsl_state) do
     with {:ok, record} <- build_record(dsl_state),
+         {:ok, dsl_state} <-
+           Builder.add_change(dsl_state, {AshHooks.Changes.ValidatePayload, storage: :event},
+             on: [:create]
+           ),
          {:ok, prune} <- Builder.build_action(:destroy, :prune, accept: []),
          {:ok, dsl_state} <- add(dsl_state, record) do
       add(dsl_state, prune)

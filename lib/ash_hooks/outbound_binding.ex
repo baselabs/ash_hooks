@@ -35,6 +35,21 @@ defmodule AshHooks.OutboundBinding do
     ])
   end
 
+  @doc false
+  def declaration(source) when is_binary(source) and byte_size(source) <= 4096 do
+    case decode(source) do
+      ["source", 1, emitter, name, _endpoint] when is_binary(emitter) and is_binary(name) ->
+        {:ok, String.to_existing_atom(emitter), String.to_existing_atom(name)}
+
+      _invalid ->
+        :error
+    end
+  rescue
+    ArgumentError -> :error
+  end
+
+  def declaration(_source), do: :error
+
   @doc "Returns the source identifier for a direct delivery driver configuration."
   @spec direct_source(module(), module()) :: String.t()
   def direct_source(deliveries, endpoints) do

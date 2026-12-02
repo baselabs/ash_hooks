@@ -1,0 +1,439 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
+defmodule AshHooks.Payload.Type do
+  @moduledoc false
+
+  alias Ash.TypedStruct
+  alias Jason.OrderedObject
+
+  @max_depth 32
+  @safe_integer 9_007_199_254_740_991
+  @date "[0-9]{4}-[0-9]{2}-[0-9]{2}"
+  @time "T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+  @uuid "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+
+  def compile(module) do
+    case compile_type(module, [], 2, []) do
+      {:object, _, _} = node -> node
+      _other -> invalid!("data must be an Ash.TypedStruct")
+    end
+  end
+
+  defp compile_type(_type, _constraints, depth, _ancestors) when depth > @max_depth,
+    do: invalid!("payload exceeds depth #{@max_depth}")
+
+  defp compile_type({:array, item_type}, constraints, depth, ancestors) do
+    limit = bound!(constraints, :max_length)
+    min = min_length!(constraints)
+
+    require_keys!(constraints, [:max_length, :min_length, :items, :nil_items?, :remove_nil_items?])
+
+    if constraints[:nil_items?] || constraints[:remove_nil_items?] || min > limit,
+      do: invalid!("array requires non-null items and valid length bounds")
+
+    item = compile_type(item_type, constraints[:items] || [], depth + 1, ancestors)
+    {:array, item, min, limit}
+  end
+
+  defp compile_type(type, constraints, depth, ancestors) do
+    case Ash.Type.get_type(type) do
+      Ash.Type.Union -> union(constraints, depth, ancestors)
+      Ash.Type.String -> string(constraints)
+      Ash.Type.Integer -> integer(constraints)
+      Ash.Type.Decimal -> decimal(constraints)
+      Ash.Type.Atom -> atom(constraints)
+      Ash.Type.Boolean -> primitive(:boolean, constraints)
+      Ash.Type.Date -> primitive(:date, constraints)
+      Ash.Type.UtcDatetime -> primitive(:utc_datetime, constraints)
+      Ash.Type.UtcDatetimeUsec -> primitive(:utc_datetime_usec, constraints)
+      Ash.Type.UUID -> primitive(:uuid, constraints)
+      module -> object(module, constraints, depth, ancestors)
+    end
+  end
+
+  defp object(module, constraints, depth, ancestors) when is_atom(module) do
+    if module in ancestors, do: invalid!("cycle in payload types")
+
+    with {:module, ^module} <- Code.ensure_compiled(module),
+         true <- TypedStruct.Dsl in TypedStruct.Info.extensions(module) do
+      require_keys!(constraints, [])
+
+      fields =
+        Enum.map(TypedStruct.Info.fields(module), fn field ->
+          {field.name, Atom.to_string(field.name),
+           compile_type(field.type, field.constraints, depth + 1, [module | ancestors]),
+           field.allow_nil?}
+        end)
+
+      {:object, module, fields}
+    else
+      _other -> invalid!("unsupported Ash payload type #{inspect(module)}")
+    end
+  end
+
+  defp union(constraints, depth, ancestors) do
+    require_keys!(constraints, [:types, :storage, :include_source?])
+    types = Keyword.get(constraints, :types, [])
+
+    variants =
+      Enum.map(types, fn {name, opts} ->
+        with {:object, _, fields} = node <-
+               compile_type(opts[:type], opts[:constraints] || [], depth, ancestors),
+             {_, key, tag_type, _} <- List.keyfind(fields, opts[:tag], 0),
+             true <- Keyword.has_key?(opts, :tag_value) && Keyword.get(opts, :cast_tag?, true),
+             {:ok, tag} <- Ash.Type.cast_input(tag_ash_type(tag_type), opts[:tag_value]) do
+          {name, key, encode(tag_type, tag), node}
+        else
+          _other -> invalid!("union variants must be Ash.TypedStructs with a declared tag field")
+        end
+      end)
+
+    if variants == [] or
+         Enum.uniq_by(variants, fn {_name, key, tag, _node} -> {key, tag} end) != variants,
+       do: invalid!("union tag selectors must be distinct")
+
+    {:union, variants}
+  end
+
+  defp tag_ash_type({:string, _, _}), do: :string
+  defp tag_ash_type({:atom, _}), do: :atom
+  defp tag_ash_type({:integer, _, _}), do: :integer
+  defp tag_ash_type(:boolean), do: :boolean
+  defp tag_ash_type(_node), do: invalid!("union tags must be scalar literals")
+
+  defp string(constraints) do
+    require_keys!(constraints, [:max_length, :min_length, :length_count, :trim?, :allow_empty?])
+    max = bound!(constraints, :max_length)
+    min = min_length!(constraints)
+
+    unless constraints[:length_count] == :codepoints and constraints[:trim?] == false and
+             constraints[:allow_empty?] == true and min <= max do
+      invalid!("string requires codepoint bounds, trim?: false and allow_empty?: true")
+    end
+
+    {:string, min, max}
+  end
+
+  defp integer(constraints) do
+    require_keys!(constraints, [:min, :max])
+    {min, max} = {constraints[:min], constraints[:max]}
+
+    if is_integer(min) and is_integer(max) and min >= -@safe_integer and max <= @safe_integer and
+         min <= max do
+      {:integer, min, max}
+    else
+      invalid!("integer requires min and max within the JSON safe integer range")
+    end
+  end
+
+  defp decimal(constraints) do
+    require_keys!(constraints, [:precision, :scale, :min])
+    precision = bound!(constraints, :precision)
+    scale = bound!(constraints, :scale)
+    nonnegative? = Keyword.has_key?(constraints, :min)
+
+    if precision == 0 or (nonnegative? and !zero?(constraints[:min])),
+      do: invalid!("decimal requires positive precision, scale and an optional zero minimum")
+
+    {:decimal, precision, scale, nonnegative?}
+  end
+
+  defp zero?(%Decimal{} = value), do: Decimal.equal?(value, Decimal.new(0))
+  defp zero?(value), do: value in [0, "0"]
+
+  defp atom(constraints) do
+    require_keys!(constraints, [:one_of])
+    values = constraints[:one_of]
+
+    if is_list(values) and values != [] and Enum.all?(values, &(is_atom(&1) and not is_nil(&1))) do
+      {:atom, Map.new(values, &{Atom.to_string(&1), &1})}
+    else
+      invalid!("atom requires a nonempty one_of list")
+    end
+  end
+
+  defp primitive(type, constraints) do
+    require_keys!(constraints, [])
+    type
+  end
+
+  defp bound!(constraints, key) do
+    case constraints[key] do
+      value when is_integer(value) and value >= 0 and value <= @safe_integer -> value
+      _value -> invalid!("payload requires a finite #{key}")
+    end
+  end
+
+  defp min_length!(constraints),
+    do: bound!(Keyword.put_new(constraints, :min_length, 0), :min_length)
+
+  defp require_keys!(constraints, allowed) do
+    case Keyword.drop(constraints, allowed) do
+      [] -> :ok
+      extra -> invalid!("unsupported payload constraints #{inspect(Keyword.keys(extra))}")
+    end
+  end
+
+  defp invalid!(message), do: raise(ArgumentError, message)
+
+  def admit({:object, module, _} = node, input) when is_struct(input, module) do
+    with {:ok, ^input} <- Ash.Type.cast_input(module, input),
+         {:ok, ^input} <- Ash.Type.apply_constraints(module, input, []),
+         wire <- encode(node, input),
+         {:ok, _typed} <- decode(node, wire) do
+      {:ok, wire}
+    else
+      _failure -> :error
+    end
+  rescue
+    _error -> :error
+  end
+
+  def admit(_node, _input), do: :error
+
+  def encode({:object, module, fields}, data) when is_struct(data, module) do
+    fields
+    |> Enum.map(fn {name, key, node, nullable?} ->
+      {key, encode_nullable(node, Map.fetch!(data, name), nullable?)}
+    end)
+    |> OrderedObject.new()
+  end
+
+  def encode({:array, node, _, _}, values), do: Enum.map(values, &encode(node, &1))
+
+  def encode({:union, variants}, %Ash.Union{type: type, value: data}) do
+    {^type, key, tag, node} = List.keyfind(variants, type, 0)
+    %OrderedObject{values: values} = encoded = encode(node, data)
+    {^key, ^tag} = List.keyfind(values, key, 0)
+    encoded
+  end
+
+  def encode({:atom, _values}, value) when is_atom(value) and not is_nil(value),
+    do: Atom.to_string(value)
+
+  def encode({:decimal, _precision, scale, _nonnegative?}, %Decimal{} = value),
+    do: decimal_string(value, scale)
+
+  def encode(:date, %Date{calendar: Calendar.ISO} = value), do: Date.to_iso8601(value)
+  def encode(:utc_datetime, %DateTime{} = value), do: timestamp(value, 0)
+  def encode(:utc_datetime_usec, %DateTime{} = value), do: timestamp(value, 6)
+  def encode({:integer, _, _}, value) when is_integer(value), do: value
+  def encode({:string, _, _}, value) when is_binary(value), do: value
+  def encode(:uuid, value) when is_binary(value), do: value
+  def encode(:boolean, value) when is_boolean(value), do: value
+
+  defp encode_nullable(_node, nil, true), do: nil
+  defp encode_nullable(node, value, _nullable?), do: encode(node, value)
+
+  def timestamp(
+        %DateTime{calendar: Calendar.ISO, time_zone: "Etc/UTC", utc_offset: 0, std_offset: 0} =
+          value,
+        precision
+      ) do
+    {microseconds, _} = value.microsecond
+    DateTime.to_iso8601(%{value | microsecond: {microseconds, precision}})
+  end
+
+  defp decimal_string(%Decimal{coef: coefficient, exp: exponent} = value, scale) do
+    digits = byte_size(Integer.to_string(coefficient))
+
+    if max(digits + exponent, 1) + scale > 1_048_576 or exponent < -scale,
+      do: invalid!("decimal exceeds the payload bounds")
+
+    value = if coefficient == 0, do: Decimal.new(0), else: value
+    [integer | fraction] = String.split(Decimal.to_string(value, :normal), ".")
+
+    if scale == 0,
+      do: integer,
+      else: integer <> "." <> String.pad_trailing(List.first(fraction) || "", scale, "0")
+  end
+
+  def decode({:object, module, fields}, %OrderedObject{values: pairs}) do
+    with true <- length(pairs) == length(fields),
+         {:ok, values} <- decode_fields(fields, pairs) do
+      {:ok, struct(module, values)}
+    end
+  end
+
+  def decode({:array, node, min, max}, values) when is_list(values) do
+    count = length(values)
+    if count >= min and count <= max, do: collect(values, &decode(node, &1)), else: :error
+  end
+
+  def decode({:union, variants}, %OrderedObject{values: pairs} = object) do
+    variants
+    |> Enum.flat_map(fn {name, key, tag, node} ->
+      with {^key, ^tag} <- List.keyfind(pairs, key, 0),
+           {:ok, data} <- decode(node, object) do
+        [%Ash.Union{type: name, value: data}]
+      else
+        _other -> []
+      end
+    end)
+    |> case do
+      [%Ash.Union{} = union] -> {:ok, union}
+      _other -> :error
+    end
+  end
+
+  def decode({:string, min, max}, value) when is_binary(value) do
+    if String.valid?(value) do
+      count = value |> String.to_charlist() |> length()
+      if count >= min and count <= max, do: {:ok, value}, else: :error
+    else
+      :error
+    end
+  end
+
+  def decode({:integer, min, max}, value)
+      when is_integer(value) and value >= min and value <= max,
+      do: {:ok, value}
+
+  def decode({:atom, values}, value) when is_binary(value), do: Map.fetch(values, value)
+  def decode(:boolean, value) when is_boolean(value), do: {:ok, value}
+  def decode(:uuid, value), do: formatted(value, @uuid, &{:ok, &1})
+  def decode(:date, value), do: formatted(value, @date, &Date.from_iso8601/1)
+
+  def decode(:utc_datetime, value),
+    do: formatted(value, @date <> @time <> "Z", &decode_datetime/1)
+
+  def decode(:utc_datetime_usec, value),
+    do: formatted(value, @date <> @time <> "\\.[0-9]{6}Z", &decode_datetime/1)
+
+  def decode({:decimal, precision, scale, nonnegative?}, value) when is_binary(value) do
+    with {decimal, ""} <- Decimal.parse(value),
+         %Decimal{coef: coefficient, sign: sign} = decimal <- normalize_decimal(decimal),
+         true <-
+           is_integer(coefficient) and byte_size(Integer.to_string(coefficient)) <= precision,
+         true <- not nonnegative? or sign == 1,
+         ^value <- decimal_string(decimal, scale) do
+      {:ok, decimal}
+    else
+      _failure -> :error
+    end
+  end
+
+  def decode(_node, _value), do: :error
+
+  defp decode_fields(fields, pairs) do
+    collect(Enum.zip(fields, pairs), fn
+      {{name, key, _node, true}, {key, nil}} ->
+        {:ok, {name, nil}}
+
+      {{name, key, node, _nullable?}, {key, value}} ->
+        with {:ok, decoded} <- decode(node, value), do: {:ok, {name, decoded}}
+
+      _mismatch ->
+        :error
+    end)
+  end
+
+  defp collect(values, fun) do
+    Enum.reduce_while(values, {:ok, []}, fn value, {:ok, acc} ->
+      case fun.(value) do
+        {:ok, decoded} -> {:cont, {:ok, [decoded | acc]}}
+        _failure -> {:halt, :error}
+      end
+    end)
+    |> case do
+      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
+      :error -> :error
+    end
+  end
+
+  defp decode_datetime(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, datetime, 0} -> {:ok, datetime}
+      _invalid -> :error
+    end
+  end
+
+  defp formatted(value, pattern, parse) when is_binary(value) do
+    if Regex.match?(Regex.compile!("\\A" <> pattern <> "\\z"), value),
+      do: parse.(value),
+      else: :error
+  end
+
+  defp formatted(_value, _pattern, _parse), do: :error
+
+  defp normalize_decimal(%Decimal{coef: 0}), do: Decimal.new(0)
+
+  defp normalize_decimal(%Decimal{coef: coefficient, exp: exponent} = value)
+       when is_integer(coefficient) do
+    digits = Integer.to_string(coefficient)
+    significant = String.trim_trailing(digits, "0")
+
+    %{
+      value
+      | coef: String.to_integer(significant),
+        exp: exponent + byte_size(digits) - byte_size(significant)
+    }
+  end
+
+  defp normalize_decimal(_value), do: :error
+
+  def schema({:object, _module, fields}) do
+    object_schema(
+      Enum.map(fields, fn {_name, key, node, nullable?} ->
+        field = schema(node)
+        {key, if(nullable?, do: %{"anyOf" => [field, %{"type" => "null"}]}, else: field)}
+      end)
+    )
+  end
+
+  def schema({:array, node, min, max}),
+    do: %{"type" => "array", "items" => schema(node), "minItems" => min, "maxItems" => max}
+
+  def schema({:union, variants}) do
+    %{
+      "oneOf" =>
+        Enum.map(variants, fn {_name, key, tag, node} ->
+          update_in(schema(node), ["properties", key], &Map.put(&1, "const", tag))
+        end)
+    }
+  end
+
+  def schema({:integer, min, max}),
+    do: %{"type" => "integer", "minimum" => min, "maximum" => max}
+
+  def schema({:string, min, max}),
+    do: %{"type" => "string", "minLength" => min, "maxLength" => max}
+
+  def schema({:atom, values}), do: %{"type" => "string", "enum" => Enum.sort(Map.keys(values))}
+  def schema(:boolean), do: %{"type" => "boolean"}
+  def schema(:date), do: formatted_schema("date", @date)
+  def schema(:utc_datetime), do: formatted_schema("date-time", @date <> @time <> "Z")
+
+  def schema(:utc_datetime_usec),
+    do: formatted_schema("date-time", @date <> @time <> "\\.[0-9]{6}Z")
+
+  def schema(:uuid), do: formatted_schema("uuid", @uuid)
+
+  def schema({:decimal, precision, scale, nonnegative?}) do
+    # The distance between the first and last nonzero digits determines the
+    # smallest Ash coefficient. Padding to the declared scale adds no digits
+    # to this span.
+    span = "(?![^1-9]*[1-9](?:\\.?[0-9]){#{precision - 1}}[0-9.]*[1-9])"
+    sign = if nonnegative?, do: "", else: "(?:-(?=[0-9.]*[1-9]))?"
+    fraction = if scale == 0, do: "", else: "\\.[0-9]{#{scale}}"
+
+    %{
+      "type" => "string",
+      "pattern" => "^" <> span <> sign <> "(?:0|[1-9][0-9]*)" <> fraction <> "(?![\\s\\S])"
+    }
+  end
+
+  def object_schema(fields) do
+    %{
+      "type" => "object",
+      "properties" => Map.new(fields),
+      "required" => Enum.map(fields, &elem(&1, 0)),
+      "additionalProperties" => false
+    }
+  end
+
+  defp formatted_schema(format, pattern),
+    do: %{"type" => "string", "format" => format, "pattern" => "^" <> pattern <> "(?![\\s\\S])"}
+end

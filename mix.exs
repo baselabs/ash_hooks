@@ -82,6 +82,7 @@ defmodule AshHooks.MixProject do
           # plug's interoperability tests and the documentation's mounting
           # examples. Both depend on Plug, so they leave with it on the
           # no-optional leg; neither is a dependency of the package.
+          {:ash_oaskit, "~> 0.5.0", only: :test},
           {:bandit, "~> 1.14", only: :test},
           {:phoenix, "~> 1.8", only: :test}
         ]
@@ -95,12 +96,14 @@ defmodule AshHooks.MixProject do
       {:ash, ">= 3.38.1 and < 4.0.0-0"},
       {:splode, "~> 0.3"},
       {:spark, ">= 2.7.6 and < 3.0.0-0"},
-      {:jason, "~> 1.2"},
+      {:jason, "~> 1.3"},
       {:telemetry, "~> 1.3"}
       | optional_deps
     ] ++
       [
         # Dev/Test
+        {:jsv, "~> 0.28.0", only: :test},
+        {:stream_data, "~> 1.4", only: :test},
         {:igniter, "~> 0.6", only: [:dev, :test], runtime: false, optional: true},
         {:ex_doc, "~> 0.31", only: [:dev, :test], runtime: false},
         {:ex_check, "~> 0.12", only: [:dev, :test]},
@@ -261,6 +264,8 @@ defmodule AshHooks.MixProject do
           AshHooks.Delivery,
           AshHooks.Worker,
           AshHooks.Catalog,
+          AshHooks.OpenApi,
+          AshHooks.Outbound.Message,
           AshHooks.EndpointHealth,
           AshHooks.Telemetry
         ],

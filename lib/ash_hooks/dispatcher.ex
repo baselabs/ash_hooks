@@ -14,7 +14,8 @@ defmodule AshHooks.Dispatcher do
       {:ok, event} =
         AshHooks.Event.new(
           type: :order_paid,
-          payload: body,
+          occurred_at: order.paid_at,
+          data: MyApp.OrderPaid.new!(order_id: order.id),
           # Deterministic: derived from the artifact's stable id, so a
           # re-fired producer matches the existing delivery row (the
           # {endpoint_id, event_uuid} dedup) instead of fanning out a
@@ -68,6 +69,8 @@ defmodule AshHooks.Dispatcher do
 
   require Ash.Expr
   require Ash.Query
+
+  alias AshHooks.Outbound.Message
 
   alias AshHooks.{
     Catalog,
@@ -140,9 +143,9 @@ defmodule AshHooks.Dispatcher do
     do: dispatch_event(resource, name, event, Keyword.put(opts, :outbox_admission?, true), :wire)
 
   defp dispatch_event(resource, name, event, opts, identity) do
+    contracts = AshHooks.Payload.contracts(resource, name)
+
     with {:ok, entity} <- fetch_outbound(resource, name),
-         {:ok, event} <- cast_event(event),
-         :ok <- check_type_alignment(name, event),
          {:ok, subs_mod} <- resolve_module(entity, :subscriptions),
          {:ok, deliv_mod} <- resolve_module(entity, :deliveries),
          {:ok, endpoint_mod} <- resolve_endpoint_resource(subs_mod),
@@ -152,28 +155,42 @@ defmodule AshHooks.Dispatcher do
              Enum.reject([subs_mod, endpoint_mod, deliv_mod, entity.events], &is_nil/1),
              opts[:tenant]
            ),
-         {:ok, event} <- represent(identity, event, entity, deliv_mod, tenant),
+         {:ok, message} <- represent(identity, event, entity, contracts, deliv_mod, tenant),
          {:ok, matches, error_entries} <-
-           match_subscriptions(entity, endpoint_mod, event, tenant) do
-      binding = %{source: OutboundBinding.source(resource, name, endpoint_mod), route: route}
-      record_dispatched_event(entity, event, binding.source, tenant)
+           match_subscriptions(entity, endpoint_mod, message, tenant) do
+      binding = %{
+        source: OutboundBinding.source(resource, name, endpoint_mod),
+        route: route,
+        contracts: contracts
+      }
+
+      record_dispatched_event(entity, message, binding.source, tenant)
 
       results =
         matches
         |> Enum.group_by(fn {subscription, _endpoint} -> subscription.endpoint_id end)
         |> Enum.sort_by(fn {endpoint_id, _matches} -> endpoint_id end)
         |> Enum.map(fn {_endpoint_id, pairs} ->
-          dispatch_one(deliv_mod, event, pairs, opts, entity, binding, tenant)
+          dispatch_one(deliv_mod, message, pairs, opts, entity, binding, tenant)
         end)
 
       {:ok, error_entries ++ results}
     end
   end
 
-  defp represent(:wire, event, _entity, _deliv_mod, _tenant), do: {:ok, event}
+  defp represent(:wire, %Message{} = message, _entity, _contracts, _deliv_mod, _tenant),
+    do: {:ok, message}
 
-  defp represent(:fact, event, entity, deliv_mod, tenant),
-    do: Event.representation(event, entity, deliv_mod, tenant)
+  defp represent(:fact, %Event{} = event, entity, contracts, deliv_mod, tenant) do
+    with {:ok, event} <- cast_event(event),
+         :ok <- check_type_alignment(entity.name, event),
+         :ok <- AshHooks.OutboundOutbox.Metadata.validate(event.metadata),
+         {:ok, wire_id} <- Event.wire_id(event, entity, deliv_mod, tenant) do
+      Message.encode(event, contracts, event.version || entity.version, wire_id)
+    end
+  end
+
+  defp represent(:fact, event, _entity, _contracts, _deliv_mod, _tenant), do: cast_event(event)
 
   # The event log: exactly one row per dispatched event, best-effort; a
   # failed log write never stops the fanout (the delivery ledger remains
@@ -278,7 +295,7 @@ defmodule AshHooks.Dispatcher do
     {first, endpoint} = hd(matches)
 
     with {:ok, subscription, version, mode} <- select_subscription(matches, event, entity),
-         {:ok, payload} <- Catalog.render(event, entity, version),
+         {:ok, payload} <- Catalog.render(event, entity, binding.contracts, version, tenant),
          {:ok, row, disposition} <-
            insert_delivery(
              deliv_mod,
@@ -550,8 +567,8 @@ defmodule AshHooks.Dispatcher do
   def enqueue_result(nil, _row), do: :deferred
 
   def enqueue_result(enqueuer, row) when is_function(enqueuer, 2) do
-    with {:ok, event} <- row_event(row) do
-      case safe_enqueuer(enqueuer, row, event) do
+    with {:ok, message} <- Message.delivery(row) do
+      case safe_enqueuer(enqueuer, row, message) do
         :ok -> :ok
         {:error, reason} -> {:error, error_string(reason)}
         _other -> {:error, :invalid_enqueue_result}
@@ -1222,24 +1239,6 @@ defmodule AshHooks.Dispatcher do
   defp bulk_one(%Ash.BulkResult{} = result, _empty),
     do: {:error, List.first(result.errors || []) || result}
 
-  # the enqueue seam takes (delivery, event): reconstruction from the
-  # row instead of a nil, so a seam matching %Event{} or reading event
-  # fields works during reconciliation. The ledger row persists id, type, and
-  # payload ONLY: the reconstructed event carries an empty metadata map;
-  # a seam that needs the ORIGINAL dispatch-time metadata must tolerate
-  # that (the row never stored it).
-  defp row_event(row) do
-    with {:ok, event} <-
-           Event.new(
-             type: row.event_type,
-             payload: Map.get(row, Info.payload_attribute(row.__struct__)),
-             id: row.event_uuid,
-             version: row.payload_version
-           ) do
-      {:ok, %{event | fact_id: row.fact_id}}
-    end
-  end
-
   defp reconcile_result(row, status, error) do
     %{
       endpoint_id: row.endpoint_id,
@@ -1272,7 +1271,6 @@ defmodule AshHooks.Dispatcher do
   defp cast_event(%Event{} = event) do
     with :ok <- check_event_field(event.id, "id", &valid_event_id?/1),
          :ok <- check_event_field(event.type, "type", &EventType.valid?/1),
-         :ok <- check_event_field(event.payload, "payload", &(is_binary(&1) and &1 != "")),
          :ok <- check_event_field(event.metadata, "metadata", &is_map/1),
          :ok <- check_event_field(event.version, "version", &valid_event_version?/1) do
       {:ok, event}

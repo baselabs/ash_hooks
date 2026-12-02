@@ -213,7 +213,7 @@ defmodule AshHooks.Telemetry do
     publication_repository_mismatch unknown_declaration invalid_publication_content
     unsupported_publication_format fanout_crashed fanout_timeout fanout_incomplete
     publication_transition_failed publication_missing publication_not_failed
-    invalid_outbox_query trigger_failed enqueue_contended unknown_pinned_version variant_failed)
+    invalid_outbox_query trigger_failed enqueue_contended unknown_pinned_version invalid_variant invalid_payload_data retired_payload_version)
 
   def classify_token(term) when is_atom(term), do: classify_token(Atom.to_string(term))
 
