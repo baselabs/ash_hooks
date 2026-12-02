@@ -332,6 +332,63 @@ defmodule AshHooks.HttpTest do
       end
     end
 
+    test "a stream tail past the body cap never reaches the caller's mailbox" do
+      {base, opts} =
+        raw_server(
+          send:
+            "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n" <>
+              "4\r\nabcd\r\n4\r\nefgh\r\n0\r\n\r\n",
+          pause: 300,
+          close: :close
+        )
+
+      opts = Keyword.put(opts, :max_body_bytes, 2)
+
+      assert {:ok, %{status: 200, body: "ab"}} =
+               Httpc.request(:get, base <> "/x", %{}, nil, opts)
+
+      refute_receive {:http, _reply}, 500
+    end
+
+    test "a handler's reply after the deadline never reaches the caller's mailbox" do
+      {base, opts} = raw_server(pause: 2_000)
+      port = URI.parse(base).port
+      test = self()
+
+      spawn(fn ->
+        handler = httpc_handler(port)
+        :sys.suspend(handler)
+        send(test, {:suspended, handler})
+      end)
+
+      assert {:error, :timeout} =
+               Httpc.request(:get, base <> "/x", %{}, nil, Keyword.put(opts, :timeout, 1_000))
+
+      assert_received {:suspended, handler}
+      :sys.resume(handler)
+
+      refute_receive {:http, _reply}, 1_500
+    end
+
+    test "the operation deadline holds while the :httpc manager cannot take the request" do
+      {base, opts} = raw_server(pause: 0)
+      manager = Process.whereis(:httpc_manager)
+      :sys.suspend(manager)
+
+      try do
+        started = System.monotonic_time(:millisecond)
+
+        assert {:error, :timeout} =
+                 Httpc.request(:get, base <> "/x", %{}, nil, Keyword.put(opts, :timeout, 200))
+
+        assert System.monotonic_time(:millisecond) - started < 3_000
+      after
+        :sys.resume(manager)
+      end
+
+      refute_receive {:http, _reply}, 300
+    end
+
     test "a mid-stream transport failure surfaces its reason" do
       {base, opts} =
         raw_server(send: "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5\r\nab", rst: 300)

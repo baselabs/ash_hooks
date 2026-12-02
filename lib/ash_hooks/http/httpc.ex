@@ -26,6 +26,9 @@ defmodule AshHooks.Http.Httpc do
   streaming interface does not distinguish 206 from 200; both are reported
   as 200 by this adapter and classified as successful delivery.
 
+  Each request runs in a short-lived receiver process, so a reply `:httpc`
+  delivers after the result is dropped and never reaches the caller's mailbox.
+
   HTTPS URLs with literal IP hosts return
   `{:error, :ip_literal_https_needs_bounded}`. Use `AshHooks.Http.Bounded` for
   those endpoints: it can inspect the socket certificate's IP subject
@@ -40,6 +43,7 @@ defmodule AshHooks.Http.Httpc do
   @default_timeout 15_000
   @default_connect_timeout 5_000
   @default_max_body_bytes 65_536
+  @receiver_grace 1_000
 
   @methods %{
     "delete" => :delete,
@@ -151,9 +155,32 @@ defmodule AshHooks.Http.Httpc do
           {url, header_list}
       end
 
-    with {:ok, req_id} <-
-           :httpc.request(method, request, http_options, sync: false, stream: :self) do
-      collect(req_id, opts[:max_body_bytes] || @default_max_body_bytes, deadline)
+    max_body = opts[:max_body_bytes] || @default_max_body_bytes
+    exchange(method, request, http_options, max_body, deadline)
+  end
+
+  # :httpc addresses its replies to the process that made the request, and
+  # cancel_request/1 does not withdraw a reply already sent. A short-lived
+  # receiver makes the request and collects it, so a reply that arrives
+  # after the result (a stream tail past the body cap, a retried request's
+  # answer, a handler's timer after the deadline) reaches a process that
+  # has exited and is dropped, never the caller's mailbox. The caller waits
+  # past the deadline by @receiver_grace so the receiver normally ends
+  # itself and cancels; a receiver still running then (blocked in the
+  # :httpc manager's synchronous request call) is killed.
+  defp exchange(method, request, http_options, max_body, deadline) do
+    receiver =
+      Task.async(fn ->
+        with {:ok, req_id} <-
+               :httpc.request(method, request, http_options, sync: false, stream: :self) do
+          collect(req_id, max_body, deadline)
+        end
+      end)
+
+    case Task.yield(receiver, remaining_timeout(deadline) + @receiver_grace) ||
+           Task.shutdown(receiver, :brutal_kill) do
+      {:ok, result} -> result
+      nil -> {:error, :timeout}
     end
   end
 
