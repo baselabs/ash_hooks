@@ -351,7 +351,9 @@ defmodule AshHooks.HttpTest do
       assert {:ok, %{status: 200, body: "ab"}} = Httpc.request(:get, base <> "/x", %{}, nil, opts)
 
       refute_receive {:http, _reply}, 500
-      refute_received {:EXIT, _worker, _reason}
+      # raw_server's listen socket is a port linked to this process; only a
+      # process exit would come from the adapter
+      refute_received {:EXIT, worker, _reason} when is_pid(worker)
     end
 
     test "a raise inside the exchange is raised in the caller, as before" do
