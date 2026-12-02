@@ -99,6 +99,18 @@ defmodule AshHooks.OutboxFixtures.Postgres.Repo do
   use AshPostgres.Repo, otp_app: :ash_hooks, warn_on_missing_ash_functions?: false
   def min_pg_version, do: %Version{major: 16, minor: 0, patch: 0}
 
+  @impl true
+  def prepare_query(:all, %{from: %{source: {"outbox_postgres_deliveries", _}}} = query, opts) do
+    if observer = Application.get_env(:ash_hooks, :outbox_delivery_observer) do
+      %{rows: [[backend]]} = query!("SELECT pg_backend_pid()")
+      send(observer, {:outbox_delivery_read, self(), backend})
+    end
+
+    {query, opts}
+  end
+
+  def prepare_query(_operation, query, opts), do: {query, opts}
+
   def on_transaction_begin(reason) do
     tenant = reason[:tenant]
 

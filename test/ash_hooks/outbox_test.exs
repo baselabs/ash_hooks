@@ -735,6 +735,32 @@ defmodule AshHooks.OutboxAcceptance do
       0 -> Enum.reverse(acc)
     end
   end
+
+  def await_blocked_delivery(f) do
+    assert_receive {:outbox_delivery_read, runner, backend}, 5_000
+
+    blocked? =
+      Enum.any?(1..100, fn _ ->
+        Process.sleep(5)
+
+        %{rows: [[waiting?]]} =
+          f.owner.query!(
+            """
+            SELECT EXISTS (
+              SELECT 1 FROM pg_locks
+              WHERE pid = $1 AND relation = $2::text::regclass
+                AND mode = 'AccessShareLock' AND NOT granted
+            )
+            """,
+            [backend, table(f.delivery)]
+          )
+
+        waiting?
+      end)
+
+    assert blocked?, "the fanout runner did not block on its delivery read"
+    runner
+  end
 end
 
 for {module, namespace} <- [
@@ -1117,6 +1143,30 @@ for {module, namespace} <- [
         refute_receive {:http_received, _}
       end
 
+      test "Oban dynamic repo callbacks must select the delivery transaction instance", f do
+        repo = f.repo
+        {:ok, instance} = repo.start_link(name: nil)
+        Process.unlink(instance)
+        original = repo.put_dynamic_repo(instance)
+
+        try do
+          assert {:ok, :ok} =
+                   Cases.transaction(f, fn ->
+                     for dynamic <- [{repo, :get_dynamic_repo, []}, fn -> instance end] do
+                       config = Oban.Config.new(repo: repo, get_dynamic_repo: dynamic)
+                       assert AshHooks.Worker.same_queue_transaction?(config, f.delivery)
+                     end
+
+                     config = Oban.Config.new(repo: repo, get_dynamic_repo: fn -> original end)
+                     refute AshHooks.Worker.same_queue_transaction?(config, f.delivery)
+                     :ok
+                   end)
+        after
+          repo.put_dynamic_repo(original)
+          Supervisor.stop(instance)
+        end
+      end
+
       test "a failed Oban insert rolls back the test delivery", f do
         endpoint = Cases.endpoint(f)
         worker = Module.concat(f.namespace, :Worker)
@@ -1383,7 +1433,10 @@ for {module, namespace} <- [
       bad = Cases.endpoint(f, pinned_payload_version: 99)
       event = Cases.event()
       assert {:ok, :accepted} = Cases.publish(f, event)
-      assert {:pending, _} = Cases.fanout(f, event.id)
+
+      assert {:ok, %{pending: 1, errors: []}} =
+               AshHooks.fanout_pending(f.outbox, 1, tenant: "tenant-a")
+
       assert [%{endpoint_id: id}] = Cases.rows(f, :delivery)
       assert id == good.id
 
@@ -1560,7 +1613,7 @@ for {module, namespace} <- [
       end
 
       test "A5 losing the fanout owner kills its blocked SQL runner", f do
-        Cases.endpoint(f, pinned_payload_version: 1)
+        Cases.endpoint(f)
         event = Cases.event()
         assert {:ok, :accepted} = Cases.publish(f, event)
         parent = self()
@@ -1578,12 +1631,12 @@ for {module, namespace} <- [
           end)
 
         assert_receive :locked
-        Application.put_env(:ash_hooks, :outbox_observer, self())
-        on_exit(fn -> Application.delete_env(:ash_hooks, :outbox_observer) end)
+        Application.put_env(:ash_hooks, :outbox_delivery_observer, self())
+        on_exit(fn -> Application.delete_env(:ash_hooks, :outbox_delivery_observer) end)
 
         try do
           owner = spawn(fn -> Cases.fanout(f, event.id) end)
-          assert_receive {:outbox_builder, runner}, 5_000
+          runner = Cases.await_blocked_delivery(f)
           monitor = Process.monitor(runner)
           Process.exit(owner, :kill)
           assert_receive {:DOWN, ^monitor, :process, ^runner, :killed}, 5_000
@@ -1591,7 +1644,7 @@ for {module, namespace} <- [
 
           Cases.expire(f, event)
           call = Task.async(fn -> Cases.fanout(f, event.id) end)
-          assert_receive {:outbox_builder, runner}, 5_000
+          runner = Cases.await_blocked_delivery(f)
           Process.exit(runner, :kill)
           assert {:pending, :fanout_crashed} = Task.await(call, 5_000)
           assert Cases.publication(f, event.id).last_error == "fanout_crashed"
@@ -1606,7 +1659,7 @@ for {module, namespace} <- [
 
       test "A5 a blocked SQL runner dies and stale ownership emits no result", f do
         refute AshHooks.Info.writable_id?(f.delivery)
-        Cases.endpoint(f, pinned_payload_version: 1)
+        Cases.endpoint(f)
         event = Cases.event()
         assert {:ok, :accepted} = Cases.publish(f, event)
         parent = self()
@@ -1624,8 +1677,8 @@ for {module, namespace} <- [
           end)
 
         assert_receive :locked
-        Application.put_env(:ash_hooks, :outbox_observer, self())
-        on_exit(fn -> Application.delete_env(:ash_hooks, :outbox_observer) end)
+        Application.put_env(:ash_hooks, :outbox_delivery_observer, self())
+        on_exit(fn -> Application.delete_env(:ash_hooks, :outbox_delivery_observer) end)
         handler = make_ref()
 
         :ok =
@@ -1643,7 +1696,7 @@ for {module, namespace} <- [
                           %{outcome: :claimed, tenant: "tenant-a"}},
                          5_000
 
-          assert_receive {:outbox_builder, runner}, 5_000
+          runner = Cases.await_blocked_delivery(f)
           ref = Process.monitor(runner)
           Cases.expire(f, event)
           assert_receive {:DOWN, ^ref, :process, ^runner, :killed}, 5_000
@@ -1721,6 +1774,81 @@ for {module, namespace} <- [
 
         assert id == original.id
       end
+    end
+
+    test "a competing insert keeps the winning delivery bytes and only enqueues once", f do
+      Cases.endpoint(f, pinned_payload_version: 1)
+      event = Cases.event()
+      parent = self()
+
+      enqueue = fn row, delivered ->
+        send(parent, {:enqueued_delivery, row.id, delivered.payload, delivered.version})
+        :ok
+      end
+
+      opts = [tenant: "tenant-a", enqueue: enqueue, enqueue_key: :racing_insert]
+
+      loser =
+        Task.async(fn ->
+          Process.put(:outbox_variant_observer, parent)
+          AshHooks.dispatch(f.emitter, :changed, event, opts)
+        end)
+
+      pid = loser.pid
+      assert_receive {:outbox_variant_ready, ^pid}, 5_000
+
+      assert {:ok, [%{status: :created}]} =
+               AshHooks.dispatch(f.emitter, :changed, %{event | payload: "winning bytes"}, opts)
+
+      assert [%{id: id, payload: "v2:winning bytes", payload_version: 1}] =
+               Cases.rows(f, :delivery)
+
+      send(pid, :insert_delivery)
+      assert {:ok, [%{status: :duplicate}]} = Task.await(loser, 5_000)
+      assert_received {:enqueued_delivery, ^id, "v2:winning bytes", 1}
+      refute_received {:enqueued_delivery, _, _, _}
+
+      assert [%{id: ^id, payload: "v2:winning bytes", payload_version: 1}] =
+               Cases.rows(f, :delivery)
+    end
+
+    test "replay refuses a surviving delivery bound to a different declaration", f do
+      event = Cases.event()
+      assert {:ok, :accepted} = Cases.publish(f, event)
+      assert :done = Cases.fanout(f, event.id)
+      endpoint = Cases.endpoint(f)
+      source = OutboundBinding.source(f.emitter, :changed_v2, f.endpoint)
+      tenant = "tenant-a"
+
+      assert {:ok, row} =
+               Cases.transaction(f, fn ->
+                 Ash.create!(
+                   f.delivery,
+                   %{
+                     endpoint_id: endpoint.id,
+                     event_uuid: event.id,
+                     event_type: event.type,
+                     payload: "surviving bytes",
+                     dispatch_source: source
+                   },
+                   action: :dispatch,
+                   authorize?: false,
+                   tenant: tenant
+                 )
+               end)
+
+      assert {:ok, %{created: 0, re_sent: 0, skipped: 0, errors: [:declaration_mismatch]}} =
+               OutboundEvent.replay(f.event_log, endpoint,
+                 declaration: {f.emitter, :changed},
+                 deliveries: f.delivery,
+                 endpoints: f.endpoint,
+                 event_uuid: event.id,
+                 requested_by: "operator",
+                 tenant: tenant
+               )
+
+      assert [%{id: id, dispatch_source: ^source, status: :pending}] = Cases.rows(f, :delivery)
+      assert id == row.id
     end
 
     test "A6 tenant, route and content ownership remain distinct", f do
@@ -1935,6 +2063,30 @@ for {module, namespace} <- [
                %{"changed" => "business fact", "changed_v2" => "typed business fact"}
     end
 
+    test "batch publication validates every entry before accepting any rows", f do
+      old = Cases.event()
+      different = %{Cases.event() | type: "changed_v2"}
+      modern = %{different | id: old.id}
+      first = {{f.emitter, :changed}, old}
+      second = {{f.emitter, :changed_v2}, modern}
+      opts = [tenant: "tenant-a"]
+
+      assert {:error, :invalid_publication_batch} = AshHooks.publish(f.outbox, [])
+
+      assert {:error, :invalid_publication_batch} =
+               AshHooks.publish(f.outbox, [first, {{f.emitter, :changed_v2}, different}], opts)
+
+      assert {:error, :unknown_declaration} =
+               AshHooks.publish(f.outbox, [first, {{f.emitter, :unknown}, modern}], opts)
+
+      assert Cases.rows(f, :outbox) == []
+
+      assert {:ok, [:accepted, :accepted]} =
+               AshHooks.publish(f.outbox, [first, second], nil, opts)
+
+      assert length(Cases.rows(f, :outbox)) == 2
+    end
+
     test "catalog test admission checks the subscription and variant before any write", f do
       endpoint = Cases.endpoint(f, pinned_payload_version: 1)
       wrong_endpoint = Cases.endpoint(f)
@@ -1996,6 +2148,13 @@ for {module, namespace} <- [
 
       assert {:error, :subscription_mismatch} =
                Delivery.enqueue_test(endpoint, declaration, Keyword.put(opts, :subscription, 1))
+
+      assert {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Query.NotFound{}]}} =
+               Delivery.enqueue_test(
+                 endpoint,
+                 declaration,
+                 Keyword.put(opts, :subscription, Ash.UUID.generate())
+               )
 
       assert Cases.rows(f, :delivery) == []
 
@@ -2069,8 +2228,17 @@ for {module, namespace} <- [
       end
 
       subscribe.(endpoint, 99, [])
-      winner = subscribe.(endpoint, 99, [%{"event_type" => "changed", "version" => 1}])
-      assert winner.payload_pins == [%{event_type: "changed", version: 1}]
+
+      winner =
+        subscribe.(endpoint, 99, [
+          %{"event_type" => "changed_v2", "version" => 2},
+          %{"event_type" => "changed", "version" => 1}
+        ])
+
+      assert winner.payload_pins == [
+               %{event_type: "changed_v2", version: 2},
+               %{event_type: "changed", version: 1}
+             ]
 
       [stored] = Enum.filter(Cases.rows(f, :subscription), &(&1.id == winner.id))
       assert stored.payload_pins == winner.payload_pins
