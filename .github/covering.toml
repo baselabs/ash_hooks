@@ -3,10 +3,13 @@
 # SPDX-License-Identifier: MIT
 
 # Covering parity (estate delivery spec Part 3). `gate` lists the CI gate
-# job's commands in order; `mix covering_tests` runs them first. Every other
-# step of the gate job is runner setup and is listed under ci_only.
+# job's commands in order; `mix covering_tests` runs them first through
+# `python3 scripts/covering_parity.py gate`, and the gate job's own first
+# command checks this file against the workflow. Every other step of the gate
+# job is runner setup or needs a CI secret, and is listed under ci_only.
 
 gate = [
+  "python3 scripts/covering_parity.py check",
   "bash scripts/check-edit.sh",
 ]
 
@@ -44,3 +47,21 @@ reason = "Checks the runner's BEAM against .tool-versions; locally the version m
 job = "gate"
 step = "Read the PostgreSQL lanes"
 reason = "Writes the PostgreSQL matrix output; check-edit.sh runs the same lane read and its self-test."
+
+[[ci_only]]
+job = "gate"
+step = "Install the workflow parser on hosted runners when needed"
+reason = "Installs an Ubuntu system package on a hosted runner if its system Python lacks PyYAML."
+
+[[ci_only]]
+job = "gate"
+step = "Scan tracked files with the private confidentiality policy"
+reason = "Reads the private confidentiality policy from a CI secret; Quick runs the same scan before covering."
+
+[[ignore_env]]
+name = "MIX_ENV"
+reason = "The job runs in the test environment; mix covering_tests refuses any other."
+
+[[ignore_env]]
+name = "MIX_OS_CONCURRENCY_LOCK"
+reason = "Runner workaround for the Mix build-lock port; it changes no check result."

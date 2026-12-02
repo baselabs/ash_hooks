@@ -332,8 +332,9 @@ defmodule AshHooks.MixProject do
 
     if Mix.env() != :test, do: Mix.raise("run covering_tests with MIX_ENV=test")
 
-    status = Mix.shell().cmd("bash scripts/check-edit.sh")
-    System.delete_env("PUBLIC_DOCS_DENYLIST")
+    # .github/covering.toml declares the CI gate job's commands; the helper
+    # checks that declaration against the workflow and runs them in order.
+    status = Mix.shell().cmd("python3 scripts/covering_parity.py gate")
     if status != 0, do: Mix.raise("edit checks failed with exit status #{status}")
 
     Mix.Task.run("compile", ["--warnings-as-errors"])

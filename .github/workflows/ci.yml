@@ -58,10 +58,20 @@ jobs:
         with:
           elixir: ${{ steps.toolchain.outputs.elixir }}
           otp: ${{ steps.toolchain.outputs.otp }}
+      - name: Install the workflow parser on hosted runners when needed
+        run: |
+          if ! python3 -c 'import yaml' 2>/dev/null; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q --no-install-recommends python3-yaml
+          fi
+      - name: Check covering parity
+        run: python3 scripts/covering_parity.py check
       - name: Check the candidate before building it
+        run: bash scripts/check-edit.sh
+      - name: Scan tracked files with the private confidentiality policy
         env:
           PUBLIC_DOCS_DENYLIST: ${{ secrets.PUBLIC_DOCS_DENYLIST }}
-        run: bash scripts/check-edit.sh
+        run: ./scripts/check-confidentiality.sh --tracked
       - name: Read the PostgreSQL lanes
         id: postgres
         run: python3 -I scripts/postgres-lanes.py matrix >> "$GITHUB_OUTPUT"

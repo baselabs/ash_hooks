@@ -16,6 +16,7 @@ defmodule Mix.Tasks.CoveringTests do
   @suite_inputs ~w(mix.exs mix.lock .tool-versions .formatter.exs test/test_helper.exs
     test/floor/mix.lock test/consumer/mix.exs test/consumer/mix.lock
     .github/workflows/quick.yml .github/workflows/ci.yml .github/postgres.ref .github/postgres-lanes
+    .github/covering.toml scripts/covering_parity.py
     scripts/toolchain.sh scripts/postgres-lanes.py)
   @suite_directories ~w(config/ ci/ test/support/ test/fixtures/
     .github/actions/beam/ .github/actions/toolchain/ .github/actions/postgres/)

@@ -5,8 +5,6 @@
 
 # Shared by qualification and covering on GitHub-hosted Ubuntu runners.
 set -euo pipefail
-denylist="${PUBLIC_DOCS_DENYLIST:-}"
-unset PUBLIC_DOCS_DENYLIST
 
 scripts/toolchain.sh --self-test
 python3 -I scripts/postgres-lanes.py --self-test
@@ -23,8 +21,6 @@ mix format --check-formatted
 mix deps.compile --include-children credo mix_audit sobelow
 mix do loadpaths --no-deps-check + credo --strict + sobelow --exit
 pipx run --spec 'reuse[charset-normalizer]==6.3.0' reuse lint -q
-PUBLIC_DOCS_DENYLIST="$denylist" ./scripts/check-confidentiality.sh --tracked
-unset denylist
 
 work="$(mktemp -d)"
 owned_db=
