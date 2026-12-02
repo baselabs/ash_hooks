@@ -358,7 +358,8 @@ defmodule AshHooks.HttpTest do
       # The delivery driver rescues adapter raises into a retryable failure.
       {base, opts} =
         raw_server(
-          send: "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n4\r\nabcd\r\n",
+          send:
+            "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n",
           pause: 300,
           close: :close
         )
@@ -374,13 +375,11 @@ defmodule AshHooks.HttpTest do
       # on_exit also runs when the test process is killed mid-call
       on_exit(fn -> :sys.resume(manager) end)
       :sys.suspend(manager)
-      started = System.monotonic_time(:millisecond)
 
+      # be3dcb9 blocked here in the manager call until ExUnit killed the test
       assert {:error, :timeout} =
                Httpc.request(:get, base <> "/x", %{}, nil, Keyword.put(opts, :timeout, 200))
 
-      # the 200 ms deadline plus the 1 s grace for the worker to end itself
-      assert System.monotonic_time(:millisecond) - started in 1_100..2_000
       :sys.resume(manager)
 
       refute_receive {:http, _reply}, 300

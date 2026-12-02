@@ -17,8 +17,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `AshHooks.Http.Httpc` and send-time DNS resolution no longer leave
   messages in a long-lived caller's mailbox: no late `:httpc` reply after a
   timeout or a body-cap cancel, and no `:EXIT` message in a caller that traps
-  exits. The `Httpc` operation deadline now also bounds a request the
-  `:httpc` manager has not taken.
+  exits. A `Httpc` call now returns at most one second after its `:timeout`
+  even when the `:httpc` manager has not taken the request; that request
+  may still be sent afterwards, so a timeout reports an unknown outcome.
 
 ## [4.0.0] - 2026-12-02
 

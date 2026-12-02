@@ -29,14 +29,38 @@ defmodule AshHooks.Http.IsolatedTest do
 
     work = fn ->
       send(test, {:worker, self()})
-      Process.sleep(200)
-      :late
+      Process.sleep(:infinity)
     end
 
-    assert :timeout = Isolated.run(work, 50)
+    assert :timeout = Isolated.run(work, 500)
     assert_received {:worker, worker}
     refute Process.alive?(worker)
 
-    refute_receive _any, 400
+    refute_receive _any, 200
+  end
+
+  test "a wait past the longest receive timeout is clamped, not rejected" do
+    assert {:ok, :value} = Isolated.run(fn -> :value end, 4_294_967_295 + 1_000)
+  end
+
+  test "a worker blocked without a timeout dies with its caller" do
+    test = self()
+
+    caller =
+      spawn(fn ->
+        Isolated.run(
+          fn ->
+            send(test, {:worker, self()})
+            Process.sleep(:infinity)
+          end,
+          :timer.hours(1)
+        )
+      end)
+
+    assert_receive {:worker, worker}, 1_000
+    worker_monitor = Process.monitor(worker)
+    Process.exit(caller, :kill)
+
+    assert_receive {:DOWN, ^worker_monitor, :process, ^worker, :killed}, 1_000
   end
 end

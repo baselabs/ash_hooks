@@ -15,14 +15,26 @@ defmodule AshHooks.Http.Isolated do
   # through a one-shot alias. On timeout the alias is deactivated, the
   # worker is killed and its :DOWN awaited, and a reply that arrived before
   # that is still taken; nothing the worker or anything it addressed sends
-  # afterwards can reach the caller.
+  # afterwards can reach the caller. A guardian started by the worker kills
+  # it when the caller dies first, so a worker blocked in a call with no
+  # timeout of its own never outlives the process that was waiting for it.
+  # The wait is clamped to the longest timeout `receive` accepts.
+
+  @max_wait 4_294_967_295
 
   @spec run((-> result), non_neg_integer()) :: {:ok, result} | :timeout when result: term()
   def run(work, wait) do
+    caller = self()
     reply = Process.alias([:reply])
-    {worker, monitor} = spawn_monitor(fn -> send(reply, {reply, outcome(work)}) end)
 
-    await(reply, monitor, wait, fn ->
+    {worker, monitor} =
+      spawn_monitor(fn ->
+        worker = self()
+        spawn(fn -> guard(caller, worker) end)
+        send(reply, {reply, outcome(work)})
+      end)
+
+    await(reply, monitor, min(wait, @max_wait), fn ->
       Process.unalias(reply)
       Process.exit(worker, :kill)
 
@@ -32,6 +44,16 @@ defmodule AshHooks.Http.Isolated do
 
       await(reply, monitor, 0, fn -> :timeout end)
     end)
+  end
+
+  defp guard(caller, worker) do
+    caller_monitor = Process.monitor(caller)
+    worker_monitor = Process.monitor(worker)
+
+    receive do
+      {:DOWN, ^caller_monitor, :process, ^caller, _reason} -> Process.exit(worker, :kill)
+      {:DOWN, ^worker_monitor, :process, ^worker, _reason} -> :ok
+    end
   end
 
   defp outcome(work) do

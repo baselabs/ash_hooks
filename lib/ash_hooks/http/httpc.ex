@@ -61,7 +61,10 @@ defmodule AshHooks.Http.Httpc do
   Sends one request with an atom or case-insensitive method string, URL,
   binary header map, and binary body (`nil` means empty).
 
-  Options are `:timeout` (15,000 ms for the whole operation),
+  Options are `:timeout` (15,000 ms for the whole operation; the call
+  returns `{:error, :timeout}` at most one second after it, and a request
+  `:httpc` accepted but had not yet sent may still be sent afterwards, so a
+  timeout reports an unknown outcome),
   `:connect_timeout` (5,000 ms), `:max_body_bytes` (65,536 retained bytes),
   and `:cacerts` (DER certificates; defaults to the OTP CA store).
   `validate_destination: false` bypasses public-address validation and is
