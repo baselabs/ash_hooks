@@ -80,9 +80,10 @@ ExDoc, and packaging. The REUSE check uses `pipx` and pins reuse 6.3.0.
 
 Push your work branch outside `main` and `kci/**` for quick checks on
 GitHub-hosted runners. Read the result once after it finishes, without
-polling, and fix failures in a new commit. The workflow runs `mix check
---except ex_unit` and the SQLite tests chosen by `MIX_ENV=test mix
-covering_tests origin/main`. The selector covers changed tests and tests for
+polling, and fix failures in a new commit. The covering command
+`MIX_ENV=test mix covering_tests origin/main` runs the edit checks shared with
+qualification before compiling and selecting tests. Quick CI also runs the
+build and documentation checks. The selector covers changed tests and tests for
 changed, deleted, or renamed library modules and their direct dependents.
 
 Shared build and test inputs select the whole suite. For storage, tenancy,
@@ -112,8 +113,10 @@ elixir scripts/check-ash-floor.exs --update-lock db_connection
 
 The CI precheck runs on a push to `kci/<topic>`. To land a change, a maintainer runs the
 full workflow on `kci/<full SHA>` and moves `main` only after `qualified` passes for that
-exact commit. The PostgreSQL job runs `mix check --except ex_unit --except documentation_examples`,
-the required documentation examples, and the full test suite with coverage.
+exact commit. The `gate` job runs the shared edit checks before build jobs start.
+PostgreSQL jobs run build and required documentation checks on every lane, and
+run the full suite in three partitions per lane. The coverage job imports each
+lane's three exports and checks the threshold for that lane.
 
 CI only restores build caches. The one writer is
 `.github/workflows/cache-warmer.yml`, which runs hourly on `main` and builds each
@@ -121,9 +124,10 @@ key CI restores from the committed lock: every test lane (the default lane with
 its Dialyzer PLTs), the floor and dev. A commit that changes `mix.lock` qualifies
 on a cold build until the warmer next runs.
 
-CI's PostgreSQL job qualifies the full suite at the
-[Ash and Spark floors](documentation/topics/support/compatibility.md) with its
-PostgreSQL service and real receiver. The job runs:
+CI also qualifies the full suite at the
+[Ash and Spark floors](documentation/topics/support/compatibility.md) in three
+partitions per PostgreSQL lane. To run the floor suite with the PostgreSQL
+service and real receiver already available:
 
 <!-- not-run: This requires configured PostgreSQL and local receiver services. -->
 ```sh

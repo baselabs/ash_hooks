@@ -304,6 +304,7 @@ defmodule AshHooks.MixProject do
 
   defp aliases do
     [
+      covering_tests: &covering_tests/1,
       credo: "credo --strict",
       sobelow: "sobelow --skip",
       # Regenerates the exported `locals_without_parens` in .formatter.exs and
@@ -318,5 +319,52 @@ defmodule AshHooks.MixProject do
         "run --no-start scripts/generate-dsl-docs.exs #{@spark_extensions} --check"
       ]
     ]
+  end
+
+  defp covering_tests(args) do
+    {base, selection_file} =
+      case args do
+        [base] -> {base, nil}
+        [base, "--selection-file", file] -> {base, file}
+        _ -> Mix.raise("usage: mix covering_tests BASE_REF [--selection-file PATH]")
+      end
+
+    if Mix.env() != :test, do: Mix.raise("run covering_tests with MIX_ENV=test")
+
+    status = Mix.shell().cmd("bash scripts/check-edit.sh")
+    System.delete_env("PUBLIC_DOCS_DENYLIST")
+    if status != 0, do: Mix.raise("edit checks failed with exit status #{status}")
+
+    Mix.Task.run("compile", ["--warnings-as-errors"])
+    task = Mix.Task.get!("covering_tests")
+    {tests, postgres?} = task.select(base, File.cwd!())
+
+    case selection_file do
+      nil -> run_covering_slice(tests, postgres?)
+      path -> File.write!(path, [to_string(postgres?), "\n", task.selection_lines(tests)])
+    end
+  end
+
+  defp run_covering_slice([], _postgres?), do: Mix.shell().info("No covering tests selected")
+
+  defp run_covering_slice(tests, postgres?) do
+    paths = if tests == :all, do: [], else: tests
+
+    if postgres? and System.get_env("ASH_HOOKS_REAL_RECEIVER_PORT") in [nil, ""] do
+      Mix.raise("PostgreSQL covering needs the platform engine and ASH_HOOKS_REAL_RECEIVER_PORT")
+    end
+
+    covering_test!(paths, [{"ASH_HOOKS_POSTGRES", nil}, {"ASH_HOOKS_REAL_RECEIVER_PORT", nil}])
+    if postgres?, do: covering_test!(paths, [{"ASH_HOOKS_POSTGRES", "1"}])
+  end
+
+  defp covering_test!(paths, env) do
+    {_, status} =
+      System.cmd("mix", ["test", "--exclude", "livebook" | paths],
+        env: env,
+        into: IO.stream(:stdio, :line)
+      )
+
+    if status != 0, do: Mix.raise("mix test exited with status #{status}")
   end
 end

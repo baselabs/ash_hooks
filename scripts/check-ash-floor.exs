@@ -13,11 +13,12 @@
 Mix.start()
 Mix.env(:test)
 
-{update_lock?, lock_updates} =
+{update_lock?, lock_updates, test_args} =
   case System.argv() do
-    [] -> {false, []}
-    ["--update-lock" | packages] -> {true, packages}
-    _ -> raise("usage: check-ash-floor.exs [--update-lock [PACKAGE ...]]")
+    [] -> {false, [], []}
+    ["--partitions", count] -> {false, [], ["--partitions", count]}
+    ["--update-lock" | packages] -> {true, packages, []}
+    _ -> raise("usage: check-ash-floor.exs [--partitions N | --update-lock [PACKAGE ...]]")
   end
 
 if not update_lock? do
@@ -176,10 +177,10 @@ try do
     unless spark == "2.7.6", do: raise("expected loaded Spark 2.7.6, found #{spark}")
     IO.puts("LOADED SPARK: #{spark}; #{:code.which(Spark.Dsl.Extension)}")
 
-    Mix.Task.run("test", ["--seed", "0", "--raise"])
+    Mix.Task.run("test", ["--seed", "0", "--raise" | test_args])
 
     IO.puts(
-      "FLOOR SUITE QUALIFICATION: exact Ash 3.38.1 and Spark 2.7.6 full suite returned without failure"
+      "FLOOR SUITE QUALIFICATION: exact Ash 3.38.1 and Spark 2.7.6 tests returned without failure"
     )
   end)
 after

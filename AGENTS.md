@@ -13,18 +13,31 @@ SQLite, PostgreSQL connection variables, and real receiver setup.
 
 Push a work branch outside `main` and `kci/**` to start `.github/workflows/quick.yml` on
 GitHub-hosted runners. Read its result once after it finishes, without polling. Fix failures in
-a new commit.
-The workflow runs `mix check --except ex_unit` and the SQLite tests chosen by
-`MIX_ENV=test mix covering_tests origin/main`. Changes to
-storage, tenancy, the worker, or other PostgreSQL-dependent paths also run those tests with
-`ASH_HOOKS_POSTGRES=1` against the platform engine and a real webhook receiver.
+a new commit. The covering command is `MIX_ENV=test mix covering_tests origin/main`.
+It runs the edit checks shared with qualification's `gate` job before compiling and
+running the changed-path test slice. The quick workflow uses the command's
+`--selection-file` option to start the platform PostgreSQL engine and real webhook
+receiver when the slice needs them, then runs the selected tests. The edit checks use
+the runner's Linux scanners and the private confidentiality policy supplied by CI.
 
 Run the CI precheck on `kci/<topic>`. Landing uses the `qualified` job on `kci/<full SHA>` for
 the exact commit. Keep builds and tests on GitHub-hosted runners.
 
-CI runs the full suite through `scripts/check-ash-floor.exs` for changes to the minimum
-supported Ash graph. For Livebook changes, CI runs `scripts/run-livebook.sh` against the
-candidate archive.
+### CI-only gates
+
+- `test` and `floor` exercise complete suites on the declared BEAM versions, the
+  no-optional lane checks loaded modules, and the production consumer checks the minimum graph.
+- `postgres` and `postgres-floor` run complete suites on the platform engine and
+  compatibility majors with a real receiver. `coverage` imports all three shards
+  per lane to assert the 100% threshold.
+- `postgres-docs` runs the required examples and contributor build checks on each
+  PostgreSQL lane, including compilation, DSL freshness, generated docs and package checks.
+- `dialyzer` type-checks the complete API and test worker.
+- `package` verifies the candidate Hex archives against their committed declaration
+  and checks regenerated DSL references. `livebook` uses those archives to verify
+  the package and rendered docs and execute the published notebook.
+- `confidentiality` scans the built package and rendered docs with the private policy.
+- `qualified` checks the candidate's job results in GitHub Actions.
 
 The development default and every CI lane are pinned only in `.tool-versions` files, read by `scripts/toolchain.sh`.
 

@@ -82,16 +82,20 @@ jobs:
             deps
             _build
           key: test-${{ needs.toolchain.outputs.elixir }}-${{ needs.toolchain.outputs.otp }}-noopt--${{ hashFiles('mix.lock') }}
-      - run: mix deps.get --check-locked
-      - run: mix check --except ex_unit
-      - name: Select covering tests
+      - name: Run edit checks and select covering tests
         id: select
+        env:
+          PUBLIC_DOCS_DENYLIST: ${{ secrets.PUBLIC_DOCS_DENYLIST }}
         run: |
           selection="$RUNNER_TEMP/ash-hooks-covering-tests"
-          MIX_ENV="test" mix covering_tests origin/main --with-postgres > "$selection"
+          mix covering_tests origin/main --selection-file "$selection"
           read -r postgres < "$selection"
           [[ "$postgres" == true || "$postgres" == false ]]
           printf 'postgres=%s\n' "$postgres" >> "$GITHUB_OUTPUT"
+      - name: Run build and documentation checks
+        run: >-
+          mix check --except ex_unit --except formatter --except credo --except unused_deps
+          --except hex_audit --except mix_audit --except sobelow --except reuse
       - name: Start PostgreSQL
         if: steps.select.outputs.postgres == 'true'
         uses: ./.github/actions/postgres
@@ -104,7 +108,6 @@ jobs:
       - name: Run covering tests
         run: |
           selection="$RUNNER_TEMP/ash-hooks-covering-tests"
-          trap 'rm -f -- "$selection"' EXIT
           mapfile -t result < "$selection"
           case "${result[1]}" in
             none) echo 'No covering tests selected'; exit 0 ;;
@@ -124,3 +127,6 @@ jobs:
         with:
           lane: engine
           mode: stop
+      - name: Remove covering selection
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/ash-hooks-covering-tests"

@@ -55,8 +55,32 @@ end
 
 {:ok, documentation_runs} = AshHooks.Test.DocumentationRuns.start_link([])
 
+defmodule AshHooks.Test.ProgressFormatter do
+  @moduledoc false
+  use GenServer
+
+  @impl true
+  def init(_options), do: {:ok, nil}
+
+  @impl true
+  def handle_cast({:test_finished, %ExUnit.Test{state: state} = test}, acc)
+      when state == nil or elem(state, 0) in [:failed, :invalid] do
+    IO.puts("\n#{inspect(test.module)}: #{test.name} (#{div(test.time, 1_000)} ms)")
+    {:noreply, acc}
+  end
+
+  def handle_cast(_event, acc), do: {:noreply, acc}
+end
+
+formatters = [ExUnit.CLIFormatter, AshHooks.Test.DocumentationFormatter]
+
+formatters =
+  if System.get_env("GITHUB_ACTIONS") == "true",
+    do: formatters ++ [AshHooks.Test.ProgressFormatter],
+    else: formatters
+
 ExUnit.start(
-  formatters: [ExUnit.CLIFormatter, AshHooks.Test.DocumentationFormatter],
+  formatters: formatters,
   exclude:
     if(postgres?, do: [], else: [:postgres]) ++
       if(confidentiality?, do: [], else: [:confidentiality]) ++

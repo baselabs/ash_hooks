@@ -5,12 +5,12 @@
 defmodule Mix.Tasks.CoveringTests do
   use Mix.Task
 
-  @shortdoc "Selects tests that cover changes since the merge base"
+  @shortdoc "Runs the edit checks and tests for changes since the merge base"
   @moduledoc """
-  After compiling the test build, run `MIX_ENV=test mix covering_tests BASE_REF`.
-  Prints `all`, `none`, or one test path per line in sorted order. Pass
-  `--with-postgres` after the base ref to emit a PostgreSQL lane flag (`true`
-  or `false`) on the first line as well.
+  On a GitHub-hosted runner, run `MIX_ENV=test mix covering_tests BASE_REF`.
+  The project alias runs the edit checks before compiling and selecting tests.
+  Quick CI uses `--selection-file PATH` to provision PostgreSQL only when the
+  selected tests need it.
   """
 
   @suite_inputs ~w(mix.exs mix.lock .tool-versions .formatter.exs test/test_helper.exs
@@ -39,11 +39,15 @@ defmodule Mix.Tasks.CoveringTests do
 
   def run(_args, _root), do: Mix.raise("usage: mix covering_tests BASE_REF [--with-postgres]")
 
-  defp print_tests(:all), do: IO.puts("all")
-  defp print_tests([]), do: IO.puts("none")
-  defp print_tests(paths), do: IO.puts(Enum.join(paths, "\n"))
+  defp print_tests(tests), do: IO.write(selection_lines(tests))
 
-  defp select(base, root) do
+  @doc false
+  def selection_lines(:all), do: "all\n"
+  def selection_lines([]), do: "none\n"
+  def selection_lines(paths), do: Enum.map(paths, &[&1, "\n"])
+
+  @doc false
+  def select(base, root) do
     merge_base = root |> git!(["merge-base", "--", base, "HEAD"]) |> String.trim()
 
     changes =
