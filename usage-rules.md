@@ -103,7 +103,7 @@ AshHooks.Ingress.ingest(MyApp.WebhookLedger, :orders, Jason.encode!(conn.body_pa
   with a trigger. Keep event-log replay separate. Inspect `:created`,
   `:re_sent`, `:skipped`, and `:errors` in the replay summary.
 
-## Write literal filters and use Ash read policies
+## Version outbound declarations and publish their contracts
 
 - Supply the same fact ID in each event when publishing a batch of declaration
   and event pairs. Keep the existing declaration on `wire_id :fact`. Choose an
@@ -114,6 +114,13 @@ AshHooks.Ingress.ingest(MyApp.WebhookLedger, :orders, Jason.encode!(conn.body_pa
 - Use `AshHooks.Delivery.enqueue_test/3` for a catalog example or typed
   data override in an action transaction. Give it a recoverable enqueue route and
   schedule declaration and tenant reconciliation.
+- Add the outbound catalog to the host's generated OpenAPI document with
+  `AshHooks.OpenApi.merge/2` from its `modify_spec/1` callback, passing the
+  OTP app or its domains. Use `AshHooks.OpenApi.json_schema/3` for one
+  payload version's canonical JSON Schema. Never hand-write webhook schemas.
+
+## Write literal filters and use Ash read policies
+
 - Write literal subscription filter maps and event types. Compute values in
   a non-atomic action when they depend on the current row. Avoid the
   `{:atomic, value}` form of a bulk query update, which bypasses Ash type checks.
@@ -126,7 +133,7 @@ AshHooks.Ingress.ingest(MyApp.WebhookLedger, :orders, Jason.encode!(conn.body_pa
   history actions. Choose an unpaginated action for health statistics.
 - Pass a positive `:limit` for history pages. Ash caps it at the action's
   `max_page_size`. Pass the opaque `:next_cursor` as `:after` with the same
-  query. Restart stored 3.x cursors from the first page.
+  query.
 - Handle `{:error, %Spark.Options.ValidationError{}}` for invalid read
   option types. Handle `{:error, :invalid_cursor}` for an undecodable binary
   and Ash errors for action resolution or authorization.

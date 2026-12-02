@@ -12,65 +12,77 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Breaking
+### Added
 
-- Caller-initiated key lifecycle writes use the Ash domain's authorization
-  default. Match `AshHooks.Errors.Invalid.RolledUnderneath` on a stale reference
-  and `AshHooks.Errors.Unknown.CommitUnknown` when the commit outcome is unknown.
 - Declare `before_key_attach` and `after_key_attach` in the endpoint or inbound
-  source section to run host actions in the attachment transaction. Use
-  `recover_secret/2` to replace an unusable current key.
-- Migrate outbound storage for fact correlation, persisted delivery versions,
-  and event-log declaration provenance. Enqueue callbacks now receive the
-  stored delivery event. Subscription conflicts fail the affected endpoint.
+  source section to run host actions in the transaction that attaches a key.
+  Use `recover_secret/2` to replace an unusable current key.
 - Publish multiple representations of one fact atomically with distinct wire
-  IDs. Add opt-in subscription pins stored as typed maps, declaration wildcard
-  policies, and transaction-safe catalog test delivery.
-- Declare each outbound payload version with a bounded Ash typed struct
-  and name each version transform's callback with `via:`.
-  Publishing, dispatch, replay and test admission enforce the typed contract
-  and AshHooks emits the closed Standard Webhooks body. Follow the
-  [typed outbound cutover](UPGRADING.md#typed-outbound-cutover).
+  IDs. Subscriptions opt in to payload version pins stored as typed maps,
+  declarations set a wildcard policy, and catalog test delivery enqueues in the
+  caller's transaction.
 - Export outbound webhook components with `AshHooks.OpenApi`, including
   canonical standalone JSON Schema.
-- Operational history reads and endpoint health statistics follow their Ash
-  domain's authorization default and accept Ash scope, context, and tracer options.
-- `AshHooks.Ingress.counts/2`, `AshHooks.OutboundOutbox.list/2`, and
-  `AshHooks.KeyRegistry.pending/2` honor the Ash domain's authorization default
-  and validate caller read options with the shared Spark schema.
-- Spark reports duplicate names within each webhook declaration kind.
-- Subscription filter writes refuse computed expressions on update changesets
-  and stream bulk updates, including expressions marked as pre-cast. The
-  filter and event types return attribute errors for atomic expressions.
-- Operational reads return Spark errors for invalid read options and Ash errors
-  for action resolution. A nil action selects the primary read.
-- History page cursors now use Ash's keysets, including composite primary
-  keys. History actions must enable keyset pagination. Their
-  `max_page_size` caps the request (default 250).
-- The Publish change validates its options with Spark and returns an Ash
-  invalid error for known outbox refusals.
-- Outbound event types share one Ash type in construction, dispatch, and
-  storage. It refuses surrounding whitespace and uses a 255-byte limit.
-- `AshHooks.Info.webhooks/1` returns only inbound and outbound declarations.
-  Raw DSL accessors and defaults come from Spark's schemas.
-- Retention and compaction require typed cutoff options. Both replay APIs
-  validate the rate before querying, and egress requires a boolean capture flag.
-- Worker, provider, signing, Plug, and verification key cache configuration
-  use Spark validation. A nil Plug source does not select a declaration.
 
 ### Changed
 
+- **Breaking:** Caller-initiated key lifecycle writes use the Ash domain's
+  authorization default. Match `AshHooks.Errors.Invalid.RolledUnderneath` on a
+  stale reference and `AshHooks.Errors.Unknown.CommitUnknown` when the commit
+  outcome is unknown.
+- **Breaking:** Migrate outbound storage for fact correlation, persisted
+  delivery versions, and event-log declaration provenance. Enqueue callbacks
+  receive the stored delivery event. Subscription conflicts fail the affected
+  endpoint.
+- **Breaking:** Declare each outbound payload version with a bounded Ash typed
+  struct and name each version transform's callback with `via:`. Publishing,
+  dispatch, replay and test admission enforce the typed contract and AshHooks
+  emits the closed Standard Webhooks body. Follow the
+  [typed outbound cutover](UPGRADING.md#typed-outbound-cutover).
+- **Breaking:** Operational history reads and endpoint health statistics
+  follow their Ash domain's authorization default and accept Ash scope,
+  context, and tracer options.
+- **Breaking:** `AshHooks.Ingress.counts/2`, `AshHooks.OutboundOutbox.list/2`,
+  and `AshHooks.KeyRegistry.pending/2` honor the Ash domain's authorization
+  default and validate caller read options with the shared Spark schema.
+- **Breaking:** Spark reports duplicate names within each webhook declaration
+  kind.
+- **Breaking:** Subscription filter writes refuse computed expressions on
+  update changesets and stream bulk updates, including expressions marked as
+  pre-cast. The filter and event types return attribute errors for atomic
+  expressions.
+- **Breaking:** Operational reads return Spark errors for invalid read options
+  and Ash errors for action resolution. A nil action selects the primary read.
+- **Breaking:** History page cursors use Ash's keysets, including composite
+  primary keys. History actions must enable keyset pagination. Their
+  `max_page_size` caps the request (default 250).
+- **Breaking:** The Publish change validates its options with Spark and returns
+  an Ash invalid error for known outbox refusals.
+- **Breaking:** Outbound event types share one Ash type in construction,
+  dispatch, and storage. It refuses surrounding whitespace and uses a 255-byte
+  limit.
+- **Breaking:** `AshHooks.Info.webhooks/1` returns only inbound and outbound
+  declarations. Raw DSL accessors and defaults come from Spark's schemas.
+- **Breaking:** Retention and compaction require typed cutoff options. Both
+  replay APIs validate the rate before querying, and egress requires a boolean
+  capture flag.
+- **Breaking:** Worker, provider, signing, Plug, and verification key cache
+  configuration use Spark validation. A nil Plug source does not select a
+  declaration.
 - Endpoint health applies inclusive time bounds in the Ash attempt query.
 - Subscription event-name matching uses Ash's array intersection on PostgreSQL,
   ETS, and Simple. SQLite uses Ash's array membership predicate.
-
-### Documentation
-
-- Organize the 4.0 documentation by tutorial, integration task, topic, and reference.
-- Shorten the README, group the documentation topics, add searchable DSL reference
-  entries, and collect dependency requirements and release support on the
-  [Compatibility page](documentation/topics/support/compatibility.md).
+- Organize the 4.0 documentation by tutorial, integration task, topic, and
+  reference.
+- Shorten the README, group the documentation topics, add searchable DSL
+  reference entries, and collect dependency requirements and release support on
+  the [Compatibility page](documentation/topics/support/compatibility.md).
 - Consolidate the release workflow in [Contributing](CONTRIBUTING.md#releases).
+
+### Removed
+
+- **Breaking:** `payload_schema`, `payload_versions` and string payload
+  examples. Declare `payload_version` and `transform` instead.
 
 ## [3.18.0] - 2026-12-01
 
@@ -567,6 +579,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   attributes before verification, including declarations without `source_record`.
   Missing, nil, or invalid scope returns `MalformedPayload`; provider callbacks
   receive cast values.
+- Add the key custody and lifecycle guide, covering host custodians, registry
+  recovery, endpoint and inbound source keys, migration, and subscription pause.
+- Extend the Livebook with real custody conformance, key issuance, signed delivery,
+  rotation and disposal, inbound source resolution and pause, and JSON policy.
+- Add README sections for key custody and lifecycle, inbound sources, pausable
+  subscriptions, and PostgreSQL row security, with links through the tutorials.
 
 ### Fixed
 
@@ -683,15 +701,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   signing, are skipped by the sweep, and refuse rolling until explicitly
   scheduled or expired.
 
-### Documentation
-
-- Add the key custody and lifecycle guide, covering host custodians, registry
-  recovery, endpoint and inbound source keys, migration, and subscription pause.
-- Extend the Livebook with real custody conformance, key issuance, signed delivery,
-  rotation and disposal, inbound source resolution and pause, and JSON policy.
-- Add README sections for key custody and lifecycle, inbound sources, pausable
-  subscriptions, and PostgreSQL row security, with links through the tutorials.
-
 ## [3.1.0] - 2026-11-14
 
 Inbound webhooks get an HTTP entry point: `AshHooks.Plug` takes a request from
@@ -725,15 +734,17 @@ change; see [UPGRADING.md](UPGRADING.md).
   EEF-CVE-2026-101028 (MEDIUM, 3.34.6) all affect releases the 3.0.0 floor
   (3.34.3) admitted. Increasing the minimum supported dependency version is a minor change; see
   [UPGRADING.md](UPGRADING.md).
-
-### Security
-
-- CI gains a `security` job that fails closed. OSV's scanner (pinned 2.7.1,
-  checksum-verified) runs offline, with no network, against OSV's Hex database
-  downloaded first, over the development lock and over the lock a consumer
-  resolves at the declared Ash floor; each lock must be exactly what Mix writes,
-  and the scanner must read every `:hex` and `:git` entry Mix counts
-  (`scripts/check-advisories.sh`, with a fixture lock holding both kinds). `mix hex.audit` fails on a retired package.
+- Previous signing keys remain active until their stored references are removed.
+- Inbound pruning excludes tracked `:failed_verification` rows.
+- Replay dry runs count a limited batch; skipped rows can appear in repeated calls.
+- Test sends use `:signing_mode`, defaulting to `:standard`, without reading subscriptions.
+- Paginated queries require an `:id` attribute; a full last page still has a cursor.
+- Signature recipes use application-defined headers and signing contracts.
+- Guide examples are compiled and executed from their marked blocks against real databases.
+- Updated the development toolchain and locked dependencies to: Elixir 1.20.5
+  on Erlang/OTP 29.1.2 (OTP 28 stays in the supported window and the CI
+  matrix), Ash 3.37.4, Spark 2.7.10, AshSqlite 0.3.1 (test substrate),
+  Dialyxir 1.4.9, Makeup 1.2.3. The PostgreSQL leg runs PostgreSQL 18.
 
 ### Fixed
 
@@ -759,22 +770,14 @@ change; see [UPGRADING.md](UPGRADING.md).
 - Event-log replay dry runs count the selected batch without creating deliveries.
 - Event-log replay enforces its configured batch rate.
 
-### Documentation
+### Security
 
-- Previous signing keys remain active until their stored references are removed.
-- Inbound pruning excludes tracked `:failed_verification` rows.
-- Replay dry runs count a limited batch; skipped rows can appear in repeated calls.
-- Test sends use `:signing_mode`, defaulting to `:standard`, without reading subscriptions.
-- Paginated queries require an `:id` attribute; a full last page still has a cursor.
-- Signature recipes use application-defined headers and signing contracts.
-- Guide examples are compiled and executed from their marked blocks against real databases.
-
-### Dependencies
-
-- Updated the development toolchain and locked dependencies to: Elixir 1.20.5
-  on Erlang/OTP 29.1.2 (OTP 28 stays in the supported window and the CI
-  matrix), Ash 3.37.4, Spark 2.7.10, AshSqlite 0.3.1 (test substrate),
-  Dialyxir 1.4.9, Makeup 1.2.3. The PostgreSQL leg runs PostgreSQL 18.
+- CI gains a `security` job that fails closed. OSV's scanner (pinned 2.7.1,
+  checksum-verified) runs offline, with no network, against OSV's Hex database
+  downloaded first, over the development lock and over the lock a consumer
+  resolves at the declared Ash floor; each lock must be exactly what Mix writes,
+  and the scanner must read every `:hex` and `:git` entry Mix counts
+  (`scripts/check-advisories.sh`, with a fixture lock holding both kinds). `mix hex.audit` fails on a retired package.
 
 ## [3.0.0] - 2026-11-11
 
@@ -783,24 +786,6 @@ configuration, or write one callback with public primitives. The package no
 longer ships vendor-specific verifiers. Two breaking changes are listed below with
 their replacements; [UPGRADING.md](UPGRADING.md) gives the configuration for
 each removed module. No schema or dependency changes.
-
-### Breaking
-
-- **Removed the vendor verifier modules** `AshHooks.Provider.ComplyCube` (and
-  `ComplyCube.Event`), `AshHooks.Provider.HubSpotV3` (and `HubSpotV3.Event` and
-  `decode_request_uri/1`), `AshHooks.Provider.Twilio`, `AshHooks.Provider.Stripe`,
-  `AshHooks.Provider.Shopify`, `AshHooks.Provider.WooCommerce`,
-  `AshHooks.Provider.Shippo`, `AshHooks.Provider.EasyPost`,
-  `AshHooks.Provider.Magento2`, `AshHooks.Provider.BigCommerce`,
-  `AshHooks.Provider.Ecwid`, `AshHooks.Provider.Squarespace`, and
-  `AshHooks.Provider.Wix`. Replacement: a provider module in your application,
-  usually `use AshHooks.Provider, verify: [...]` with application-defined verification options.
-  UPGRADING explains the generic replacement and how to preserve existing identities.
-- **Removed the name-to-module convention.** An inbound declaration without
-  `provider` no longer resolves `AshHooks.Provider.<CamelizedName>`; it fails to
-  compile with a message naming the fix. Replacement: set `provider` on every
-  inbound declaration, keeping the inbound name unchanged so existing
-  deduplication identities still match.
 
 ### Added
 
@@ -847,6 +832,24 @@ each removed module. No schema or dependency changes.
 - `AshHooks.Ingress.ingest/4` fails verification when `headers` is neither a map
   nor a list of binary `{name, value}` pairs. A list reaches providers as a map in
   `ctx.headers` and in full in `ctx.header_list`.
+
+### Removed
+
+- **Breaking:** **The vendor verifier modules** `AshHooks.Provider.ComplyCube` (and
+  `ComplyCube.Event`), `AshHooks.Provider.HubSpotV3` (and `HubSpotV3.Event` and
+  `decode_request_uri/1`), `AshHooks.Provider.Twilio`, `AshHooks.Provider.Stripe`,
+  `AshHooks.Provider.Shopify`, `AshHooks.Provider.WooCommerce`,
+  `AshHooks.Provider.Shippo`, `AshHooks.Provider.EasyPost`,
+  `AshHooks.Provider.Magento2`, `AshHooks.Provider.BigCommerce`,
+  `AshHooks.Provider.Ecwid`, `AshHooks.Provider.Squarespace`, and
+  `AshHooks.Provider.Wix`. Replacement: a provider module in your application,
+  usually `use AshHooks.Provider, verify: [...]` with application-defined verification options.
+  UPGRADING explains the generic replacement and how to preserve existing identities.
+- **Breaking:** **The name-to-module convention.** An inbound declaration without
+  `provider` no longer resolves `AshHooks.Provider.<CamelizedName>`; it fails to
+  compile with a message naming the fix. Replacement: set `provider` on every
+  inbound declaration, keeping the inbound name unchanged so existing
+  deduplication identities still match.
 
 ## [2.3.0] - 2026-11-11
 
@@ -1105,6 +1108,30 @@ AshHooks.Worker` now refuses previously-compiling misfit configurations at
 compile time. No schema, DSL, or success-path change; read
 [UPGRADING.md](UPGRADING.md) before adopting.
 
+### Changed
+
+- The `:http_opts` option of `AshHooks.Worker` now states its trust posture:
+  `validate_destination: false` (the test seam loopback listeners use)
+  disables the adapter's resolve-and-pin defense, is refused at compile
+  outside `:test`, and must never ship to production. The
+  `AshHooks.Delivery` classification table gains the unresolvable-DNS row.
+- The send-time SSRF classification is now pinned end-to-end with real DNS
+  through the package's own driver: a registration-clean hostname whose
+  send-time answer is private is refused by `AshHooks.Http.Bounded`'s
+  resolve-and-pin and dead-letters through the runtime (no injected
+  refusal, no `validate_destination` bypass). Checks also cover the driver-side
+  unresolvable arm and the default-check arms for both classes.
+- Update locked dependencies to remove the published advisories affecting the
+  previous lock (the shipped requirement lines are unchanged;
+  the declared Ash floor stays `>= 3.34.3` and the floor qualification
+  still pins it): ash 3.34.6 → 3.37.2 (EEF-CVE-2026-96581 HIGH,
+  EEF-CVE-2026-114214 MEDIUM), ash_postgres 2.14.5 → 2.15.2
+  (EEF-CVE-2026-115627, EEF-CVE-2026-115635, plus the retired-package
+  notice), plug_crypto 2.2.0 → 2.2.1 (EEF-CVE-2026-105963), and the
+  dependency updates igniter 0.8.5, oban 2.24.2, spark 2.7.9, splode 0.3.3
+  (with their transitive closure). `mix hex.audit` and
+  `scripts/check-currency.sh` are clean against the new lock.
+
 ### Fixed
 
 - **Unresolvable DNS is transport, not a verdict on the destination.** The
@@ -1147,33 +1174,6 @@ compile time. No schema, DSL, or success-path change; read
   send-time check would be the only remaining SSRF layer; an `{m, f, a}`
   bundle resolves per-perform and cannot be compile-checked).
   Previously-compiling misfits now raise `ArgumentError` at compile.
-
-### Docs
-
-- The `:http_opts` option of `AshHooks.Worker` now states its trust posture:
-  `validate_destination: false` (the test seam loopback listeners use)
-  disables the adapter's resolve-and-pin defense, is refused at compile
-  outside `:test`, and must never ship to production. The
-  `AshHooks.Delivery` classification table gains the unresolvable-DNS row.
-- The send-time SSRF classification is now pinned end-to-end with real DNS
-  through the package's own driver: a registration-clean hostname whose
-  send-time answer is private is refused by `AshHooks.Http.Bounded`'s
-  resolve-and-pin and dead-letters through the runtime (no injected
-  refusal, no `validate_destination` bypass). Checks also cover the driver-side
-  unresolvable arm and the default-check arms for both classes.
-
-### Dependencies
-
-- Update locked dependencies to remove the published advisories affecting the
-  previous lock (the shipped requirement lines are unchanged;
-  the declared Ash floor stays `>= 3.34.3` and the floor qualification
-  still pins it): ash 3.34.6 → 3.37.2 (EEF-CVE-2026-96581 HIGH,
-  EEF-CVE-2026-114214 MEDIUM), ash_postgres 2.14.5 → 2.15.2
-  (EEF-CVE-2026-115627, EEF-CVE-2026-115635, plus the retired-package
-  notice), plug_crypto 2.2.0 → 2.2.1 (EEF-CVE-2026-105963), and the
-  dependency updates igniter 0.8.5, oban 2.24.2, spark 2.7.9, splode 0.3.3
-  (with their transitive closure). `mix hex.audit` and
-  `scripts/check-currency.sh` are clean against the new lock.
 
 ## [2.0.4] - 2026-10-09
 
@@ -1280,6 +1280,12 @@ retries. The default transport bounds the complete HTTP operation.
 - Ash's supported floor is 3.34.3, including its security correction and the tenant
   inverse API used by workers. The lock resolves Ash 3.34.4, AshPostgres 2.14.2,
   and Spark 2.7.6.
+- Current install/version pins, terminal inbound acknowledgments, generated DSL
+  references, migration instructions, and an executable 2.0.1 Livebook.
+- Package archive inspection and notebook execution precede publication; the
+  normal notebook then executes against the exact published version.
+- Documentation changes trigger Linux CI. The minimum-consumer leg pins Ash
+  3.34.3; package, PostgreSQL, coverage, and Livebook checks feed `all-checks-pass`.
 
 ### Fixed
 
@@ -1298,15 +1304,6 @@ retries. The default transport bounds the complete HTTP operation.
   bracketed. Bounded HTTP follows interim responses to the final response, stops
   at its body cap, and uses one deadline across resolution and transport.
 - The former `AshHooks.Provider.HubSpotV3.Event` mapping gained generic object events.
-
-### Documentation and delivery
-
-- Current install/version pins, terminal inbound acknowledgments, generated DSL
-  references, migration instructions, and an executable 2.0.1 Livebook.
-- Package archive inspection and notebook execution precede publication; the
-  normal notebook then executes against the exact published version.
-- Documentation changes trigger Linux CI. The minimum-consumer leg pins Ash
-  3.34.3; package, PostgreSQL, coverage, and Livebook checks feed `all-checks-pass`.
 
 ## [1.3.0] - 2026-10-05
 
@@ -1342,6 +1339,47 @@ Linux CI leg exercising an AshPostgres `uuid_v7` consumer shape.
   shape (`postgres` job; the suite is env-gated by `ASH_HOOKS_POSTGRES=1`
   and excluded from ordinary dev runs). `ash_postgres` is a dev/test-only
   dependency; it never ships or constrains consumers.
+
+### Changed
+
+- **CI is Linux-only; the macOS and Windows build legs are removed.**
+  At this release, CI moved to Linux only. Current development supports
+  macOS, Linux, and Windows through WSL2. The README no longer claims
+  dedicated per-OS legs. Also hygiene:
+  the workflow's pinned GitHub Actions (checkout, cache, upload-artifact)
+  moved off the Node 20 runtime to their current releases. No library
+  code changed.
+- **The DSL documentation check now fails when generated reference files are stale.** The package
+  leg's `mix spark.cheat_sheets --check` ran without an extension list
+  and checked nothing; it now passes the five extensions explicitly, so
+  a stale `documentation/dsls/` actually fails the build (the sheets in
+  this release are regenerated under that invocation).
+- **Dev/test `mint` bumped 1.10.1 → 1.11.0** (EEF-CVE-2026-94194 /
+  -91043 / -92103, via the dev-only igniter→req→finch tree; never ships
+  in the package). `ash_postgres` 2.13.1 is added dev/test-only for the
+  Postgres leg above.
+- **Policy obligation at the extension site** (`OutboundDelivery`,
+  `Endpoint` moduledocs): the injected write actions are named and the
+  consumer-owned policy obligation is stated loudly, mirroring the inbound half's
+  "you write your own" posture outbound. This covers the seven delivery
+  write actions and the endpoint's `:disable` action.
+- **Deterministic `Event.id` guidance** (`Event`, `Dispatcher`
+  moduledocs): derive the id from the artifact's stable id; a generated
+  id turns every producer re-fire into a duplicate POST per sweep.
+- **The adapter-author contract** (`AshHooks.Http` moduledoc): headers
+  must be a LIST of `{name, value}` tuples (a map silently loses
+  `Retry-After`), and the resolve-once/connect-pinned obligation that
+  closes the DNS-rebinding TOCTOU is the adapter's, with the driver's
+  send-time check as the residual.
+- **`retry_after_cap_seconds` semantics** (`Worker` moduledoc): the
+  default Retry-After cap allows a receiver to delay each attempt by up to
+  24 hours. Lower the cap if your application requires a shorter retry period.
+- **The 410 auto-disable posture** (`Delivery` moduledoc): an
+  unattributed system bulk write by design (no actor in a versioned
+  register), with no built-in tenant-facing signal. A receiver that answers
+  410 once goes dark silently unless the app wires the
+  `[:ash_hooks, :delivery, :disable]` telemetry event or accepts the
+  posture in writing.
 
 ### Fixed
 
@@ -1386,50 +1424,6 @@ Linux CI leg exercising an AshPostgres `uuid_v7` consumer shape.
   `event_types` keep their own constraints; the injected `["*"]`
   default is not forced on them.
 
-### Changed
-
-- **CI is Linux-only; the macOS and Windows build legs are removed.**
-  At this release, CI moved to Linux only. Current development supports
-  macOS, Linux, and Windows through WSL2. The README no longer claims
-  dedicated per-OS legs. Also hygiene:
-  the workflow's pinned GitHub Actions (checkout, cache, upload-artifact)
-  moved off the Node 20 runtime to their current releases. No library
-  code changed.
-- **The DSL documentation check now fails when generated reference files are stale.** The package
-  leg's `mix spark.cheat_sheets --check` ran without an extension list
-  and checked nothing; it now passes the five extensions explicitly, so
-  a stale `documentation/dsls/` actually fails the build (the sheets in
-  this release are regenerated under that invocation).
-- **Dev/test `mint` bumped 1.10.1 → 1.11.0** (EEF-CVE-2026-94194 /
-  -91043 / -92103, via the dev-only igniter→req→finch tree; never ships
-  in the package). `ash_postgres` 2.13.1 is added dev/test-only for the
-  Postgres leg above.
-
-### Docs
-
-- **Policy obligation at the extension site** (`OutboundDelivery`,
-  `Endpoint` moduledocs): the injected write actions are named and the
-  consumer-owned policy obligation is stated loudly, mirroring the inbound half's
-  "you write your own" posture outbound. This covers the seven delivery
-  write actions and the endpoint's `:disable` action.
-- **Deterministic `Event.id` guidance** (`Event`, `Dispatcher`
-  moduledocs): derive the id from the artifact's stable id; a generated
-  id turns every producer re-fire into a duplicate POST per sweep.
-- **The adapter-author contract** (`AshHooks.Http` moduledoc): headers
-  must be a LIST of `{name, value}` tuples (a map silently loses
-  `Retry-After`), and the resolve-once/connect-pinned obligation that
-  closes the DNS-rebinding TOCTOU is the adapter's, with the driver's
-  send-time check as the residual.
-- **`retry_after_cap_seconds` semantics** (`Worker` moduledoc): the
-  default Retry-After cap allows a receiver to delay each attempt by up to
-  24 hours. Lower the cap if your application requires a shorter retry period.
-- **The 410 auto-disable posture** (`Delivery` moduledoc): an
-  unattributed system bulk write by design (no actor in a versioned
-  register), with no built-in tenant-facing signal. A receiver that answers
-  410 once goes dark silently unless the app wires the
-  `[:ash_hooks, :delivery, :disable]` telemetry event or accepts the
-  posture in writing.
-
 ## [1.2.1] - 2026-09-24
 
 ### Fixed
@@ -1445,14 +1439,12 @@ Linux CI leg exercising an AshPostgres `uuid_v7` consumer shape.
 
 ## [1.2.0] - 2026-09-24
 
-Tenancy release: ash_hooks aligns with
-Ash attribute multitenancy. An explicit tenant threads every data call,
-and the package fails closed with named errors before any data access
-when a multitenant resource is touched without one. Single-tenant
-adopters change nothing: the entire suite from versions before 1.2.0 passes unchanged over
-tenant-less fixtures inside the now-610-test gate, because threading a
-tenant through resources with no multitenancy declaration is
-mechanically inert.
+Tenancy release: ash_hooks aligns with Ash attribute multitenancy. An
+explicit tenant threads every data call, and the package fails closed with
+named errors before any data access when a multitenant resource is touched
+without one. Single-tenant adopters change nothing: threading a tenant
+through resources with no multitenancy declaration is inert, and the suite
+from before 1.2.0 passes unchanged over tenant-less fixtures.
 
 ### Added
 
@@ -1501,15 +1493,10 @@ mechanically inert.
 - The multi-tenant adoption checklist
   (documentation/tutorials/tenancy-adoption-checklist.md) and the public support policy.
 
-### Migration notes
+### Changed
 
-Two adopter classes see action; single-tenant staying single-tenant
-sees none. See UPGRADING.md and the adoption checklist: (1) cutover
-with in-flight Oban jobs created before 1.2.0: drain before serving multitenant
-dispatch (pre-tenancy args fail closed, correct but noisy); (2)
-single→multi on populated tables: backfill the tenant attribute first
-(NULL-tenant rows form a shadow partition that strands effect-once),
-then regenerate identity indexes, then enable.
+- Multitenancy adopters follow the
+  [1.x minor upgrades](UPGRADING.md#upgrade-1-3) guide before enabling it.
 
 ## [1.1.1] - 2026-09-16
 
@@ -1668,9 +1655,6 @@ unchanged):
   with the peer's receive window pinned to 1KB, preserving the same in-flight
   send-failure check with lower memory use. CI uploads the cover HTML when
   the coverage gate reds (triage data, not guesswork).
-
-### Docs
-
 - UPGRADING carries the 1.0.2 behavior notes (the `:httpc` literal-IP
   HTTPS refusal, the `:http_opts` threading).
 - The `:httpc` and `Bounded` moduledocs document the literal-IP posture
@@ -1892,6 +1876,7 @@ see migration notes in [UPGRADING.md](UPGRADING.md).
   either ledger at all, no response-body persistence by default,
   classified-only error strings.
 
+[Unreleased]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.18.0...HEAD
 [3.18.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.17.0...baselabs_ash_hooks-v3.18.0
 [3.17.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.16.0...baselabs_ash_hooks-v3.17.0
 [3.16.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.15.0...baselabs_ash_hooks-v3.16.0

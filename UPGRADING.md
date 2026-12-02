@@ -38,6 +38,7 @@ Match `{:error, %AshHooks.Errors.Invalid.RolledUnderneath{}}` in place of
 `{:error, :rolled_underneath}` for key lifecycle generation conflicts
 and for failed inbound source pause, unpause, and public-key registration
 writes when the source is absent from the selected tenant.
+
 Handle `{:error, %AshHooks.Errors.Unknown.CommitUnknown{}}` before
 retrying. See the [key custody guide](documentation/how-to/key-custody.md)
 for commit reconciliation and the optional `before_key_attach` and
