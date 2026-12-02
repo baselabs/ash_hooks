@@ -358,8 +358,7 @@ defmodule AshHooks.HttpTest do
       # The delivery driver rescues adapter raises into a retryable failure.
       {base, opts} =
         raw_server(
-          send:
-            "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n",
+          send: "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n",
           pause: 300,
           close: :close
         )
