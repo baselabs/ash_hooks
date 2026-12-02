@@ -203,6 +203,7 @@ defmodule AshHooks.PreReadErrorsTest do
       outbound :order_paid do
         subscriptions(AshHooks.PreReadErrorsTest.Subscription)
         deliveries(AshHooks.PreReadErrorsTest.UnreadableDelivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -232,6 +233,7 @@ defmodule AshHooks.PreReadErrorsTest do
       outbound :order_paid do
         subscriptions(AshHooks.PreReadErrorsTest.Subscription)
         deliveries(AshHooks.PreReadErrorsTest.UnwritableDelivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -254,7 +256,7 @@ defmodule AshHooks.PreReadErrorsTest do
 
   use ExUnit.Case, async: false
 
-  alias AshHooks.{Dispatcher, Event, Ingress}
+  alias AshHooks.{Dispatcher, Ingress}
   alias AshHooks.Test.Repo
 
   @endpoints "pre_read_errors_test_endpoints"
@@ -366,7 +368,7 @@ defmodule AshHooks.PreReadErrorsTest do
       authorize?: false
     )
 
-    {:ok, event: Event.new(type: :order_paid, payload: @payload) |> elem(1)}
+    {:ok, event: AshHooks.TestPayload.event(type: :order_paid, body: @payload) |> elem(1)}
   end
 
   describe "the outbound pre-read error arms (H2)" do

@@ -89,7 +89,8 @@ defmodule AshHooks.Test.CustodyHmacProvider do
   def parse_event_type(_payload), do: {:ok, :checked}
 
   @impl true
-  def handle_event(type, payload), do: {:ok, %AshHooks.Event{type: type, payload: payload}}
+  def handle_event(type, payload),
+    do: {:ok, %AshHooks.Provider.Event{type: type, payload: payload}}
 end
 
 defmodule AshHooks.Test.CustodySchemeProvider do
@@ -131,7 +132,8 @@ defmodule AshHooks.Test.CustodyRotationProvider do
   def parse_event_type(_payload), do: {:ok, :checked}
 
   @impl true
-  def handle_event(type, payload), do: {:ok, %AshHooks.Event{type: type, payload: payload}}
+  def handle_event(type, payload),
+    do: {:ok, %AshHooks.Provider.Event{type: type, payload: payload}}
 end
 
 defmodule AshHooks.Test.CustodySigningCases do
@@ -771,9 +773,14 @@ defmodule AshHooks.Test.CustodySigningCases do
 
     assert {:ok, %{status: :succeeded, delivery: test_row}} =
              AshHooks.Delivery.test_send(owner,
-               deliveries: ctx.delivery,
+               declaration:
+                 AshHooks.TestPayload.probe(
+                   owner,
+                   ctx.delivery,
+                   :checked
+                 ),
+               occurred_at: AshHooks.TestPayload.occurred_at(),
                tenant: "017",
-               type: :checked,
                destination_policy: fn _, _ -> :allow end,
                http_opts: [validate_destination: false]
              )
@@ -913,7 +920,7 @@ defmodule AshHooks.Test.CustodySigningCases do
     do: assert(match?({:ok, _}, Transitions.attach(ctx.endpoint, key.ref, tenant: 17)))
 
   defp delivery!(ctx, owner, mode \\ :standard) do
-    Ash.create!(
+    AshHooks.TestPayload.seed_legacy_delivery!(
       ctx.delivery,
       %{
         event_uuid: Signing.generate_msg_id(),

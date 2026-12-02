@@ -181,7 +181,7 @@ if Code.ensure_loaded?(Oban) do
     end
 
     use ExUnit.Case, async: false
-    alias AshHooks.{Event, PrimaryKey}
+    alias AshHooks.PrimaryKey
     alias AshHooks.Test.HttpReceiver
     alias AshHooks.TestPostgres.{Repo, RuntimeRole}
 
@@ -239,9 +239,9 @@ if Code.ensure_loaded?(Oban) do
 
     test "a parsed-tenant persisted job is consumed by a fresh BEAM over default HTTPS" do
       {:ok, event} =
-        Event.new(
+        AshHooks.TestPayload.event(
           type: :qualification,
-          payload: Jason.encode!(%{at: DateTime.utc_now(), run: Ash.UUID.generate()})
+          body: Jason.encode!(%{at: DateTime.utc_now(), run: Ash.UUID.generate()})
         )
 
       receiver_url = HttpReceiver.https_url()
@@ -307,7 +307,7 @@ if Code.ensure_loaded?(Oban) do
                        %{method: "POST", path: "/hook", body: body, headers: headers}}
 
       refute_received {:http_received, _}
-      assert body == event.payload
+      assert body == AshHooks.TestPayload.wire(event.type, event.data.body)
 
       assert {:ok, %{id: id}} =
                AshHooks.Signing.verify(body, headers, secrets[{"victim-key", "victim"}])
@@ -369,7 +369,7 @@ if Code.ensure_loaded?(Oban) do
         %{
           event_uuid: event.id,
           event_type: "qualification",
-          payload: event.payload,
+          payload: event.data.body,
           endpoint_id: endpoint.id
         },
         tenant: tenant,

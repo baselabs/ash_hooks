@@ -211,7 +211,7 @@ defmodule AshHooks.TelemetryTest do
       )
 
   defp row!(endpoint) do
-    Ash.create!(
+    AshHooks.TestPayload.seed_legacy_delivery!(
       Delivery,
       %{
         event_uuid: "msg_tel_#{System.unique_integer([:positive])}",

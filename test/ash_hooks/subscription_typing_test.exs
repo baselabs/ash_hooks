@@ -101,6 +101,7 @@ defmodule AshHooks.SubscriptionTypingTest do
       outbound :order_paid do
         subscriptions(AshHooks.SubscriptionTypingTest.Subscription)
         deliveries(AshHooks.SubscriptionTypingTest.Delivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -119,7 +120,7 @@ defmodule AshHooks.SubscriptionTypingTest do
 
   use ExUnit.Case, async: false
 
-  alias AshHooks.{Dispatcher, Event}
+  alias AshHooks.Dispatcher
   alias AshHooks.Test.Repo
 
   @endpoints "subscription_typing_test_endpoints"
@@ -202,7 +203,7 @@ defmodule AshHooks.SubscriptionTypingTest do
   end
 
   defp event! do
-    Event.new(type: :order_paid, payload: @payload) |> elem(1)
+    AshHooks.TestPayload.event(type: :order_paid, body: @payload) |> elem(1)
   end
 
   describe "atom-typed registers (H8a)" do

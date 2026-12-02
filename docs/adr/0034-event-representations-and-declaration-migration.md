@@ -84,3 +84,10 @@ repository and would put subscription reads back into the producer transaction.
 Upgrade the event, delivery and outbox tables before deploying these resource
 declarations. The [upgrade guide](../../UPGRADING.md#outbound-representation-storage)
 covers the provenance backfill.
+
+## Amendment for typed outbound payloads
+
+AshHooks encodes the base bytes from declared typed data. Implicit-version
+retries use the accepted base version. A transform selects an ordered pair
+of source and target versions. See
+[ADR 0035](0035-typed-outbound-payloads-and-the-owned-envelope.md).

@@ -17,7 +17,7 @@ features listed below.
 | Ash | `>= 3.38.1 and < 4.0.0-0` | 3.38.1 | Excludes versions affected by [EEF-CVE-2026-124283](https://osv.dev/vulnerability/EEF-CVE-2026-124283) and [EEF-CVE-2026-120299](https://osv.dev/vulnerability/EEF-CVE-2026-120299). |
 | Spark | `>= 2.7.6 and < 3.0.0-0` | 2.7.6 | Minimum compatible with the Ash floor. |
 | Splode | `~> 0.3` | 0.3.0 | Defines and classifies webhook errors. |
-| Jason | `~> 1.2` | 1.2.0 | Provides JSON encoding and default decoding. |
+| Jason | `~> 1.3` | 1.3.0 | Ordered object decoding preserves duplicate members for strict outbound admission. |
 | Telemetry | `~> 1.3` | 1.3.0 | Emits webhook lifecycle events. |
 | Oban (optional) | `~> 2.24` | 2.24.0 | Runs generated delivery workers. |
 | Plug (optional) | `>= 1.20.4 and < 2.0.0-0` | 1.20.4 | Provides HTTP ingress and raw-body reading. Excludes versions affected by [EEF-CVE-2026-120287](https://osv.dev/vulnerability/EEF-CVE-2026-120287). |

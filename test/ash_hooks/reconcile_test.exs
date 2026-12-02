@@ -121,6 +121,7 @@ defmodule AshHooks.ReconcileTest do
       outbound :order_paid do
         subscriptions(AshHooks.ReconcileTest.Subscription)
         deliveries(AshHooks.ReconcileTest.Delivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -253,7 +254,7 @@ defmodule AshHooks.ReconcileTest do
 
   # a stranded row: created (and tenant-stamped) far in the past, never enqueued
   defp stranded_row!(org, uuid) do
-    Ash.create!(
+    AshHooks.TestPayload.seed_legacy_delivery!(
       Delivery,
       %{
         event_uuid: uuid,
@@ -800,7 +801,12 @@ defmodule AshHooks.ReconcileTest do
     # contract — the canonical Oban seam's uniqueness makes the second
     # Custom callbacks need idempotency across later recovery calls.
     # Live enqueue leases serialize active admission.
-    event = %AshHooks.Event{type: "order_paid", payload: @payload, id: "rec-repair"}
+    event = %AshHooks.Event{
+      type: "order_paid",
+      data: %AshHooks.TestPayload{body: @payload},
+      occurred_at: AshHooks.TestPayload.occurred_at(),
+      id: "rec-repair"
+    }
 
     assert {:ok, [%{status: :duplicate}]} =
              Dispatcher.dispatch(Emitter, :order_paid, event,

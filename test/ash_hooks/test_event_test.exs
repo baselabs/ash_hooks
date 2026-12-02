@@ -274,7 +274,10 @@ defmodule AshHooks.TestEventTest do
 
     try do
       assert {:error, :delivery_missing} =
-               AshHooks.Delivery.test_send(endpoint, type: "removed.row", deliveries: Delivery)
+               AshHooks.Delivery.test_send(endpoint,
+                 declaration: AshHooks.TestPayload.probe(endpoint, Delivery, "removed.row"),
+                 occurred_at: AshHooks.TestPayload.occurred_at()
+               )
 
       refute_received {[:ash_hooks, :delivery, :attempt], _}
       assert Ash.read!(Delivery, authorize?: false) == []
@@ -288,8 +291,13 @@ defmodule AshHooks.TestEventTest do
 
     assert {:ok, %{status: :succeeded, delivery: row}} =
              AshHooks.Delivery.test_send(endpoint,
-               type: "invoice.paid",
-               deliveries: Delivery,
+               declaration:
+                 AshHooks.TestPayload.probe(
+                   endpoint,
+                   Delivery,
+                   "invoice.paid"
+                 ),
+               occurred_at: AshHooks.TestPayload.occurred_at(),
                secret_resolver: fn "te-main" -> {:ok, @secret} end,
                destination_policy: fn _url, _ctx -> :allow end,
                http_opts: [validate_destination: false]
@@ -301,11 +309,7 @@ defmodule AshHooks.TestEventTest do
     assert row.response_status == 200
     assert String.starts_with?(row.event_uuid, "msg_")
 
-    # the payload marks itself as a test
-    decoded = Jason.decode!(row.payload)
-    assert decoded["test"] == true
-    assert decoded["type"] == "invoice.paid"
-    assert decoded["timestamp"]
+    assert row.payload == AshHooks.TestPayload.wire("invoice.paid", "example")
 
     # telemetry: the test marker beside the normal attempt lifecycle
     assert_receive {[:ash_hooks, :delivery, :test], %{endpoint_id: _, type: "invoice.paid"}}
@@ -320,23 +324,28 @@ defmodule AshHooks.TestEventTest do
     assert request =~ row.payload
   end
 
-  test "a caller-supplied payload is used verbatim" do
+  test "a typed override is encoded under the selected declaration" do
     endpoint = receiver_endpoint!()
     payload = Jason.encode!(%{"test" => true, "probe" => 7})
 
     assert {:ok, %{delivery: row}} =
              AshHooks.Delivery.test_send(endpoint,
-               type: "custom.event",
-               payload: payload,
-               deliveries: Delivery,
+               data: %AshHooks.TestPayload{body: payload},
+               declaration:
+                 AshHooks.TestPayload.probe(
+                   endpoint,
+                   Delivery,
+                   "custom.event"
+                 ),
+               occurred_at: AshHooks.TestPayload.occurred_at(),
                secret_resolver: fn "te-main" -> {:ok, @secret} end,
                destination_policy: fn _url, _ctx -> :allow end,
                http_opts: [validate_destination: false]
              )
 
-    assert row.payload == payload
+    assert row.payload == AshHooks.TestPayload.wire("custom.event", payload)
     assert_receive {:request, request}
-    assert request =~ payload
+    assert request =~ row.payload
   end
 
   test "each test send is a NEW event (fresh ids, no dedup suppression)" do
@@ -345,8 +354,13 @@ defmodule AshHooks.TestEventTest do
     for _send <- 1..2 do
       assert {:ok, _} =
                AshHooks.Delivery.test_send(endpoint,
-                 type: "repeat.me",
-                 deliveries: Delivery,
+                 declaration:
+                   AshHooks.TestPayload.probe(
+                     endpoint,
+                     Delivery,
+                     "repeat.me"
+                   ),
+                 occurred_at: AshHooks.TestPayload.occurred_at(),
                  secret_resolver: fn "te-main" -> {:ok, @secret} end,
                  destination_policy: fn _url, _ctx -> :allow end,
                  http_opts: [validate_destination: false]
@@ -358,10 +372,10 @@ defmodule AshHooks.TestEventTest do
     assert Enum.uniq_by(rows, & &1.event_uuid) |> length() == 2
   end
 
-  test "a test send requires a live endpoint and a type" do
+  test "a test send requires a live endpoint and a declaration" do
     endpoint = receiver_endpoint!(0)
 
-    assert {:error, :type_required} =
+    assert {:error, :declaration_required} =
              AshHooks.Delivery.test_send(endpoint,
                deliveries: Delivery,
                secret_resolver: fn "te-main" -> {:ok, @secret} end
@@ -371,8 +385,13 @@ defmodule AshHooks.TestEventTest do
 
     assert {:error, :endpoint_not_live} =
              AshHooks.Delivery.test_send(endpoint,
-               type: "no.send",
-               deliveries: Delivery,
+               declaration:
+                 AshHooks.TestPayload.probe(
+                   endpoint,
+                   Delivery,
+                   "no.send"
+                 ),
+               occurred_at: AshHooks.TestPayload.occurred_at(),
                secret_resolver: fn "te-main" -> {:ok, @secret} end
              )
   end
@@ -381,28 +400,28 @@ defmodule AshHooks.TestEventTest do
     endpoint = receiver_endpoint!(0)
 
     # the no-opts call names the type error (the default-args arm)
-    assert {:error, :type_required} = AshHooks.Delivery.test_send(endpoint)
+    assert {:error, :declaration_required} = AshHooks.Delivery.test_send(endpoint)
 
     # an atom type canonicalizes; the still-disabled endpoint refuses
     Repo.query!("UPDATE #{@endpoints} SET status = 'disabled' WHERE id = ?", [endpoint.id])
 
     assert {:error, :endpoint_not_live} =
              AshHooks.Delivery.test_send(endpoint,
-               type: :atom_type,
-               deliveries: Delivery,
+               declaration:
+                 AshHooks.TestPayload.probe(
+                   endpoint,
+                   Delivery,
+                   :atom_type
+                 ),
+               occurred_at: AshHooks.TestPayload.occurred_at(),
                secret_resolver: fn "te-main" -> {:ok, @secret} end
              )
 
-    # a missing :deliveries resource is a named error
+    # An undeclared test selection fails before storage.
     Repo.query!("UPDATE #{@endpoints} SET status = 'enabled' WHERE id = ?", [endpoint.id])
 
-    assert {:error, %AshHooks.Errors.Unknown.UnknownError{error: error}} =
-             AshHooks.Delivery.test_send(endpoint,
-               type: "no.deliveries",
-               secret_resolver: fn "te-main" -> {:ok, @secret} end
-             )
-
-    assert error =~ ":deliveries"
+    assert {:error, :unknown_declaration} =
+             AshHooks.Delivery.test_send(endpoint, declaration: {__MODULE__, :undeclared})
 
     # a refused loopback port: the run's retryable outcome reports from the row
     {:ok, listen} = :gen_tcp.listen(0, [:binary, {:active, false}, {:ip, {127, 0, 0, 1}}])
@@ -420,8 +439,13 @@ defmodule AshHooks.TestEventTest do
 
     assert {:ok, %{status: :failed_retryable}} =
              AshHooks.Delivery.test_send(dead_endpoint,
-               type: "refused.port",
-               deliveries: Delivery,
+               declaration:
+                 AshHooks.TestPayload.probe(
+                   dead_endpoint,
+                   Delivery,
+                   "refused.port"
+                 ),
+               occurred_at: AshHooks.TestPayload.occurred_at(),
                secret_resolver: fn "te-main" -> {:ok, @secret} end,
                destination_policy: fn _url, _ctx -> :allow end,
                http_opts: [validate_destination: false],
@@ -434,8 +458,13 @@ defmodule AshHooks.TestEventTest do
 
     assert {:error, {:driver_crash, _reason}} =
              AshHooks.Delivery.test_send(endpoint,
-               type: "broken.clock",
-               deliveries: Delivery,
+               declaration:
+                 AshHooks.TestPayload.probe(
+                   endpoint,
+                   Delivery,
+                   "broken.clock"
+                 ),
+               occurred_at: AshHooks.TestPayload.occurred_at(),
                secret_resolver: fn "te-main" -> {:ok, @secret} end,
                now: fn -> raise "clock failed" end
              )
@@ -456,8 +485,13 @@ defmodule AshHooks.TestEventTest do
 
     assert {:ok, %{status: :failed_retryable, delivery: row}} =
              AshHooks.Delivery.test_send(endpoint,
-               type: "will.fail",
-               deliveries: Delivery,
+               declaration:
+                 AshHooks.TestPayload.probe(
+                   endpoint,
+                   Delivery,
+                   "will.fail"
+                 ),
+               occurred_at: AshHooks.TestPayload.occurred_at(),
                max_attempts: 2,
                secret_resolver: fn "te-main" -> {:ok, @secret} end
              )
@@ -470,7 +504,7 @@ defmodule AshHooks.TestEventTest do
 
     # an ORDINARY dispatched row (the flag defaults false)
     real =
-      Ash.create!(
+      AshHooks.TestPayload.seed_legacy_delivery!(
         FlaggedDelivery,
         %{
           event_uuid: "evt_not_a_test",
@@ -485,8 +519,13 @@ defmodule AshHooks.TestEventTest do
     # and a test send: flagged end to end
     assert {:ok, %{status: :succeeded, delivery: test_row}} =
              AshHooks.Delivery.test_send(endpoint,
-               type: "flagged.event",
-               deliveries: FlaggedDelivery,
+               declaration:
+                 AshHooks.TestPayload.probe(
+                   endpoint,
+                   FlaggedDelivery,
+                   "flagged.event"
+                 ),
+               occurred_at: AshHooks.TestPayload.occurred_at(),
                attempts: Attempt,
                secret_resolver: fn "te-main" -> {:ok, @secret} end,
                destination_policy: fn _url, _ctx -> :allow end,
@@ -521,8 +560,13 @@ defmodule AshHooks.TestEventTest do
 
     assert {:ok, %{delivery: row}} =
              AshHooks.Delivery.test_send(endpoint,
-               type: "captured.test",
-               deliveries: FlaggedDelivery,
+               declaration:
+                 AshHooks.TestPayload.probe(
+                   endpoint,
+                   FlaggedDelivery,
+                   "captured.test"
+                 ),
+               occurred_at: AshHooks.TestPayload.occurred_at(),
                secret_resolver: fn "te-main" -> {:ok, @secret} end,
                destination_policy: fn _url, _ctx -> :allow end,
                http_opts: [validate_destination: false],

@@ -63,7 +63,7 @@ defmodule AshHooks.Test.SourceProvider do
 
     if payload["retry"],
       do: {:error, :retry, :requested_retry},
-      else: {:ok, %AshHooks.Event{type: type, payload: payload}}
+      else: {:ok, %AshHooks.Provider.Event{type: type, payload: payload}}
   end
 
   @impl true
@@ -99,7 +99,7 @@ defmodule AshHooks.Test.OtherSourceProvider do
   @impl true
   def handle_event(type, payload) do
     send(Application.fetch_env!(:ash_hooks, :source_test_sink), {:handled, __MODULE__})
-    {:ok, %AshHooks.Event{type: type, payload: payload}}
+    {:ok, %AshHooks.Provider.Event{type: type, payload: payload}}
   end
 
   @impl true
@@ -1566,7 +1566,7 @@ defmodule AshHooks.Test.InboundSourceCases do
       |> Ash.create!(authorize?: false)
 
     row =
-      Ash.create!(
+      AshHooks.TestPayload.seed_legacy_delivery!(
         ctx.delivery,
         %{
           endpoint_id: owner.id,

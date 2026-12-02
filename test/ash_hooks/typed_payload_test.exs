@@ -1,0 +1,384 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
+defmodule AshHooks.TypedPayloadTest do
+  use ExUnit.Case, async: true
+  use ExUnitProperties
+
+  alias AshHooks.{OpenApi, Payload, TestPayload}
+  alias AshHooks.Payload.Version
+
+  @occurred_at ~U[2026-11-14 12:00:00.123456Z]
+
+  defmodule Card do
+    use Ash.TypedStruct
+
+    typed_struct do
+      field :kind, :atom, constraints: [one_of: [:card]], allow_nil?: false
+      field :verified, :boolean, allow_nil?: false
+    end
+  end
+
+  defmodule Transfer do
+    use Ash.TypedStruct
+
+    typed_struct do
+      field :account, :uuid, allow_nil?: false
+    end
+  end
+
+  defmodule Data do
+    use Ash.TypedStruct
+
+    typed_struct do
+      field :label, :string,
+        constraints: [
+          min_length: 1,
+          max_length: 1,
+          length_count: :codepoints,
+          trim?: false,
+          allow_empty?: true
+        ],
+        allow_nil?: false
+
+      field :count, :integer, constraints: [min: -10, max: 10], allow_nil?: false
+      field :amount, :decimal, constraints: [precision: 2, scale: 2], allow_nil?: false
+      field :units, :decimal, constraints: [precision: 1, scale: 0, min: 0], allow_nil?: false
+      field :confirmed, :boolean, allow_nil?: false
+      field :state, :atom, constraints: [one_of: [:open, :closed]], allow_nil?: false
+      field :day, :date, allow_nil?: false
+      field :at, :utc_datetime_usec, allow_nil?: false
+      field :settled_at, :utc_datetime, allow_nil?: false
+      field :id, :uuid, allow_nil?: false
+
+      field :attempts, {:array, :integer},
+        constraints: [min_length: 1, max_length: 4, nil_items?: false, items: [min: 1, max: 4]],
+        allow_nil?: false
+
+      field :note, TestPayload
+
+      field :method, :union,
+        allow_nil?: false,
+        constraints: [
+          types: [
+            card: [type: Card, tag: :kind, tag_value: :card],
+            transfer: [type: Transfer, tag: :kind, tag_value: :transfer, cast_tag?: false]
+          ]
+        ]
+    end
+  end
+
+  defmodule Emitter do
+    use Ash.Resource, domain: nil, data_layer: Ash.DataLayer.Simple, extensions: [AshHooks]
+
+    attributes do
+      uuid_primary_key :id
+    end
+
+    webhooks do
+      outbound :"order.paid" do
+        payload_version 1,
+          data: Data,
+          example: %{
+            label: "é",
+            count: -1,
+            amount: "1.20",
+            units: "1",
+            confirmed: true,
+            state: "open",
+            day: "2026-11-14",
+            at: "2026-11-14T12:00:00.123456Z",
+            settled_at: "2026-11-14T12:00:00Z",
+            id: "a1a1a1a1-b2b2-43c3-84d4-e5e5e5e5e5e5",
+            attempts: [1],
+            note: nil,
+            method: %{kind: "card", verified: true}
+          }
+      end
+    end
+  end
+
+  defmodule Conflict do
+    use Ash.Resource, domain: nil, data_layer: Ash.DataLayer.Simple, extensions: [AshHooks]
+
+    attributes do
+      uuid_primary_key :id
+    end
+
+    webhooks do
+      outbound :"order.paid" do
+        payload_version 1, data: TestPayload, example: %{body: "different shape"}
+      end
+    end
+  end
+
+  defmodule Domain do
+    use Ash.Domain, validate_config_inclusion?: false
+
+    resources do
+      resource Emitter
+    end
+  end
+
+  defmodule ConflictDomain do
+    use Ash.Domain, validate_config_inclusion?: false
+
+    resources do
+      resource Conflict
+    end
+  end
+
+  if Code.ensure_loaded?(AshOaskit) do
+    defmodule Spec do
+      use AshOaskit, domains: [Domain], version: "3.1"
+
+      @impl AshOaskit.Spec
+      def modify_spec(spec), do: OpenApi.merge!(spec, [Domain])
+    end
+
+    test "AshOaskit serves resolvable webhook references and the same canonical component" do
+      spec = Spec.spec()
+      name = "order.paid.v1"
+
+      ref =
+        get_in(spec, [
+          "webhooks",
+          name,
+          "post",
+          "requestBody",
+          "content",
+          "application/json",
+          "schema",
+          "$ref"
+        ])
+
+      assert "#/components/schemas/order.paid.v1" = ref
+      assert String.starts_with?(spec["openapi"], "3.1")
+      assert {:ok, bytes} = OpenApi.json_schema(Emitter, :"order.paid", 1)
+      assert Jason.decode!(bytes) == get_in(spec, ["components", "schemas", name])
+
+      assert Jason.decode!(bytes, objects: :ordered_objects).values
+             |> Enum.map(&elem(&1, 0)) ==
+               ~w(additionalProperties properties required type)
+    end
+  end
+
+  test "same-name components must agree across domains and host documentation" do
+    name = "order.paid.v1"
+
+    assert {:error, {:conflicting_component, ^name}} =
+             OpenApi.webhooks([Domain, ConflictDomain])
+
+    assert {:error, {:conflicting_component, ^name}} =
+             OpenApi.merge(%{"components" => %{"schemas" => %{name => %{}}}}, [Domain])
+
+    assert {:ok, catalog} = OpenApi.webhooks([Domain])
+    assert {:ok, ^catalog} = OpenApi.merge(catalog, [Domain])
+  end
+
+  property "the owned wire representation conforms to its 2020-12 schema across all closed types" do
+    contract = contract()
+    {:ok, example} = Payload.example(contract)
+
+    schema =
+      JSV.build!(
+        Map.put(
+          Payload.schema(contract),
+          "$schema",
+          "https://json-schema.org/draft/2020-12/schema"
+        )
+      )
+
+    check all(
+            label <- member_of(["é", " ", "a", "中"]),
+            count <- integer(-10..10),
+            units <- integer(0..9),
+            confirmed <- boolean(),
+            state <- member_of([:open, :closed]),
+            attempts <- list_of(integer(1..4), min_length: 1, max_length: 4),
+            transfer? <- boolean(),
+            nullable? <- boolean()
+          ) do
+      method =
+        if transfer? do
+          %Ash.Union{type: :transfer, value: %Transfer{account: example.id}}
+        else
+          %Ash.Union{type: :card, value: %Card{kind: :card, verified: confirmed}}
+        end
+
+      data = %{
+        example
+        | label: label,
+          count: count,
+          units: Decimal.new(units),
+          confirmed: confirmed,
+          state: state,
+          attempts: attempts,
+          method: method,
+          note: if(nullable?, do: nil, else: %TestPayload{body: "note"})
+      }
+
+      assert {:ok, bytes} = Payload.encode(contract, data, @occurred_at)
+      assert {:ok, _decoded, @occurred_at} = Payload.decode(contract, bytes)
+      assert {:ok, _} = JSV.validate(Jason.decode!(bytes), schema)
+    end
+  end
+
+  test "codepoint length includes untrimmed whitespace and decimal precision excludes 11" do
+    contract = contract()
+    {:ok, example} = Payload.example(contract)
+    schema = JSV.build!(Payload.schema(contract))
+
+    for label <- ["é", " "] do
+      assert {:ok, bytes} = Payload.encode(contract, %{example | label: label}, @occurred_at)
+      assert {:ok, _} = JSV.validate(Jason.decode!(bytes), schema)
+      assert {:ok, %{label: ^label}, @occurred_at} = Payload.decode(contract, bytes)
+    end
+
+    assert {:error, :invalid_payload_data} =
+             Payload.encode(contract, %{example | units: Decimal.new("11")}, @occurred_at)
+
+    {:ok, bytes} = Payload.encode(contract, example, @occurred_at)
+    invalid = put_in(Jason.decode!(bytes), ["data", "units"], "11")
+    assert {:error, _} = JSV.validate(invalid, schema)
+  end
+
+  test "the decoder refuses whitespace, alternate escapes, duplicates, extra levels and size" do
+    contract = contract()
+    {:ok, example} = Payload.example(contract)
+    {:ok, bytes} = Payload.encode(contract, example, @occurred_at)
+
+    for unadmitted <- [
+          " " <> bytes,
+          String.replace(bytes, "é", "\\u00e9"),
+          String.replace(bytes, ~s("version":1), ~s("version":1,"version":1)),
+          String.duplicate("[", 33) <> bytes <> String.duplicate("]", 33),
+          bytes <> String.duplicate(" ", 1_048_576)
+        ] do
+      assert {:error, :invalid_payload_data} = Payload.decode(contract, unadmitted)
+    end
+  end
+
+  test "refuses declarations with unsupported types or constraints" do
+    for {type, constraints} <- [
+          {:map, []},
+          {:term, []},
+          {:float, []},
+          {:ci_string, []},
+          {:naive_datetime, []},
+          {:time, []},
+          {:string, [length_count: :bytes, trim?: false, allow_empty?: true, max_length: 1]},
+          {:string,
+           [length_count: :codepoints, trim?: false, allow_empty?: false, max_length: 1]},
+          {:decimal, [precision: 3, scale: 2, max: 10]},
+          {:union, [types: [card: [type: Card]]]}
+        ] do
+      module = Module.concat(__MODULE__, "BadPayload#{System.unique_integer([:positive])}")
+
+      Module.create(
+        module,
+        quote do
+          use Ash.TypedStruct
+
+          typed_struct do
+            field :bad, unquote(Macro.escape(type)),
+              constraints: unquote(Macro.escape(constraints))
+          end
+        end,
+        Macro.Env.location(__ENV__)
+      )
+
+      assert_raise ArgumentError, fn ->
+        Payload.compile("order.paid", %Version{version: 1, data: module, example: %{bad: nil}})
+      end
+    end
+  end
+
+  test "payload type graphs reject cycles and depth beyond the envelope bound" do
+    cyclic = Module.concat(__MODULE__, CyclicPayload)
+
+    Module.create(
+      cyclic,
+      quote do
+        use Ash.TypedStruct
+
+        typed_struct do
+          field :child, unquote(cyclic)
+        end
+      end,
+      Macro.Env.location(__ENV__)
+    )
+
+    assert_raise ArgumentError, ~r/cycle/, fn ->
+      Payload.compile("order.paid", %Version{version: 1, data: cyclic, example: %{child: nil}})
+    end
+
+    {type, constraints} =
+      Enum.reduce(1..31, {:boolean, []}, fn _, {type, constraints} ->
+        {{:array, type}, [max_length: 1, nil_items?: false, items: constraints]}
+      end)
+
+    deep = Module.concat(__MODULE__, DeepPayload)
+
+    Module.create(
+      deep,
+      quote do
+        use Ash.TypedStruct
+
+        typed_struct do
+          field :child, unquote(Macro.escape(type)),
+            constraints: unquote(Macro.escape(constraints))
+        end
+      end,
+      Macro.Env.location(__ENV__)
+    )
+
+    assert_raise ArgumentError, ~r/exceeds depth/, fn ->
+      Payload.compile("order.paid", %Version{version: 1, data: deep, example: %{child: nil}})
+    end
+  end
+
+  test "Spark refuses a missing ordered transform and an example outside its contract" do
+    for {block, reason} <- [
+          {quote do
+             payload_version 1, data: TestPayload, example: %{body: "v1"}
+             payload_version 2, data: TestPayload, example: %{body: "v2"}
+             transform from: 1, to: 2, with: {TestPayload, :transform}
+           end, ~r/every ordered pair/},
+          {quote do
+             payload_version 1, data: TestPayload, example: %{body: 1}
+           end, ~r/example must satisfy/}
+        ] do
+      emitter = Module.concat(__MODULE__, "BadEmitter#{System.unique_integer([:positive])}")
+
+      assert_raise Spark.Error.DslError, reason, fn ->
+        Module.create(
+          emitter,
+          quote do
+            use Ash.Resource,
+              domain: nil,
+              data_layer: Ash.DataLayer.Simple,
+              extensions: [AshHooks]
+
+            attributes do
+              uuid_primary_key :id
+            end
+
+            webhooks do
+              outbound :"order.paid" do
+                unquote(block)
+              end
+            end
+          end,
+          Macro.Env.location(__ENV__)
+        )
+      end
+    end
+  end
+
+  defp contract do
+    {:ok, contract} = Payload.fetch(Payload.contracts(Emitter, :"order.paid"), 1)
+    contract
+  end
+end

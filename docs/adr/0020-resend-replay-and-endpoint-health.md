@@ -78,3 +78,10 @@ Replay checks declaration provenance recorded on the event. A missing
 delivery is a new admission under the current subscription and pin. Existing
 deliveries retain their saved bytes and version.
 See [ADR 0034](0034-event-representations-and-declaration-migration.md).
+
+## Amendment for typed outbound payloads
+
+Replay of a missing delivery validates the logged bytes at their base version,
+then validates the selected representation before admitting a row. Resend of
+an existing delivery uses its saved bytes. See
+[ADR 0035](0035-typed-outbound-payloads-and-the-owned-envelope.md).

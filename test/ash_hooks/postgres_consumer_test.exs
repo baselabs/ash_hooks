@@ -172,6 +172,7 @@ defmodule AshHooks.PostgresConsumerTest do
       outbound :order_paid do
         subscriptions(AshHooks.PostgresConsumerTest.Subscription)
         deliveries(AshHooks.PostgresConsumerTest.Delivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -201,6 +202,7 @@ defmodule AshHooks.PostgresConsumerTest do
       outbound :order_paid do
         subscriptions(AshHooks.PostgresConsumerTest.PausableSubscription)
         deliveries(AshHooks.PostgresConsumerTest.Delivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -223,7 +225,7 @@ defmodule AshHooks.PostgresConsumerTest do
 
   alias Ash.Resource.Info, as: ResourceInfo
   alias AshHooks.Delivery, as: DeliveryRuntime
-  alias AshHooks.{Dispatcher, Event}
+  alias AshHooks.Dispatcher
   alias AshHooks.Test.{HttpReceiver, RealReceiver}
   alias AshHooks.TestPostgres.{Repo, RuntimeRole}
 
@@ -232,6 +234,7 @@ defmodule AshHooks.PostgresConsumerTest do
   @deliveries "pg_consumer_deliveries"
   @emitters "pg_consumer_emitters"
   @payload Jason.encode!(%{"order" => 1, "pg" => true})
+  @wire AshHooks.TestPayload.wire(:order_paid, @payload)
   @secret "whsec_" <> Base.encode64(:crypto.strong_rand_bytes(32))
 
   setup_all do
@@ -316,9 +319,9 @@ defmodule AshHooks.PostgresConsumerTest do
   end
 
   defp event!(id \\ nil) do
-    attrs = [type: :order_paid, payload: @payload]
+    attrs = [type: :order_paid, body: @payload]
     attrs = if id, do: Keyword.put(attrs, :id, id), else: attrs
-    Event.new(attrs) |> elem(1)
+    AshHooks.TestPayload.event(attrs) |> elem(1)
   end
 
   defp config do
@@ -453,7 +456,13 @@ defmodule AshHooks.PostgresConsumerTest do
       [request] = RealReceiver.requests!(session)
       headers = Map.new(request["headers"], &{String.downcase(&1["name"]), &1["value"]})
       assert headers["webhook-id"] == event.id
-      assert {:ok, _} = AshHooks.Signing.verify(event.payload, headers, secret)
+
+      assert {:ok, _} =
+               AshHooks.Signing.verify(
+                 AshHooks.TestPayload.wire(event.type, event.data.body),
+                 headers,
+                 secret
+               )
     end
   end
 
@@ -489,7 +498,7 @@ defmodule AshHooks.PostgresConsumerTest do
       rows = Ash.read!(Delivery, authorize?: false)
       assert length(rows) == 1
       row = hd(rows)
-      assert row.event_bytes == @payload
+      assert row.event_bytes == @wire
       assert binary_part(row.id, 14, 1) == "7"
 
       assert :ok =
@@ -501,7 +510,7 @@ defmodule AshHooks.PostgresConsumerTest do
       assert_received {:http_received, call}
       refute_received {:http_received, _}
       assert call.method == "POST"
-      assert call.body == @payload
+      assert call.body == @wire
 
       assert {:ok, _} =
                AshHooks.Signing.verify(@payload, call.headers, @secret,
@@ -545,7 +554,7 @@ defmodule AshHooks.PostgresConsumerTest do
 
       assert Ash.get!(Delivery, row.id, authorize?: false).status == :dead_letter
       assert Ash.get!(Endpoint, ep.id, authorize?: false).active == false
-      assert_received {:http_received, %{method: "POST", body: @payload}}
+      assert_received {:http_received, %{method: "POST", body: @wire}}
     end
   end
 end

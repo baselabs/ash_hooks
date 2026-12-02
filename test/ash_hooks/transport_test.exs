@@ -205,7 +205,7 @@ defmodule AshHooks.TransportTest do
   end
 
   defp row!(endpoint, event_uuid) do
-    Ash.create!(
+    AshHooks.TestPayload.seed_legacy_delivery!(
       Delivery,
       %{
         event_uuid: event_uuid,
@@ -305,14 +305,19 @@ defmodule AshHooks.TransportTest do
 
     assert {:ok, %{status: :succeeded, delivery: row}} =
              AshHooks.Delivery.test_send(endpoint,
-               type: "cli.trigger",
-               deliveries: Delivery,
+               declaration:
+                 AshHooks.TestPayload.probe(
+                   endpoint,
+                   Delivery,
+                   "cli.trigger"
+                 ),
+               occurred_at: AshHooks.TestPayload.occurred_at(),
                secret_resolver: fn "tr-main" -> {:ok, @secret} end,
                transport: {__MODULE__, :transport_for}
              )
 
     assert_received {:http_received, call}
-    assert Jason.decode!(call.body)["test"] == true
+    assert Jason.decode!(call.body)["data"] == %{"body" => "example"}
     {:ok, %{id: id}} = AshHooks.Signing.verify(call.body, call.headers, @secret)
     assert id == row.event_uuid
   end
@@ -322,14 +327,19 @@ defmodule AshHooks.TransportTest do
 
     assert {:ok, %{status: :succeeded}} =
              DeliveryRuntime.test_send(endpoint,
-               type: "cli.listen",
-               deliveries: Delivery,
+               declaration:
+                 AshHooks.TestPayload.probe(
+                   endpoint,
+                   Delivery,
+                   "cli.listen"
+                 ),
+               occurred_at: AshHooks.TestPayload.occurred_at(),
                secret_resolver: fn "tr-main" -> {:ok, @secret} end,
                transport: fn _endpoint, _tenant -> ForwarderTransport end
              )
 
     assert_received {:http_received, %{body: body}}
-    assert Jason.decode!(body)["test"] == true
+    assert Jason.decode!(body)["data"] == %{"body" => "example"}
   end
 
   describe "transport resolver refusal" do

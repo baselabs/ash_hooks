@@ -1106,7 +1106,10 @@ defmodule AshHooks.DocumentationContentTest do
 
     {_, binding} = Docs.eval("contracts-dispatch", namespace)
     assert binding[:catalog_entry].version == 2
-    assert Jason.decode!(binding[:delivery].payload) == %{"order_id" => "order-1"}
+
+    assert %{"data" => %{"order_id" => "order-1"}, "version" => 1} =
+             Jason.decode!(binding[:delivery].payload)
+
     {_, binding} = send_to_documentation_receiver(namespace, binding, receiver_url)
     assert_received {:http_received, %{method: "POST", body: body}}
     assert body == binding[:delivery].payload

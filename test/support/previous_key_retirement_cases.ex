@@ -691,7 +691,7 @@ defmodule AshHooks.Test.PreviousKeyRetirementCases do
       end
 
       defp delivery!(endpoint, mode \\ :standard) do
-        Ash.create!(
+        AshHooks.TestPayload.seed_legacy_delivery!(
           Delivery,
           %{
             event_uuid: "msg_" <> Ash.UUID.generate(),

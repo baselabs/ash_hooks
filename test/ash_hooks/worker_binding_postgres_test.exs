@@ -6,7 +6,6 @@ if Code.ensure_loaded?(Oban) do
   defmodule AshHooks.WorkerBindingPostgresTest do
     use ExUnit.Case, async: false
 
-    alias AshHooks.Event
     alias AshHooks.Test.HttpReceiver
     alias AshHooks.TestPostgres.{AdminRepo, RuntimeRole}
     alias AshHooks.TestPostgres.Repo, as: RuntimeRepo
@@ -187,6 +186,7 @@ if Code.ensure_loaded?(Oban) do
         outbound :changed do
           subscriptions Subscription
           deliveries Delivery
+          payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
         end
       end
     end
@@ -458,7 +458,7 @@ if Code.ensure_loaded?(Oban) do
           Ecto.UUID.dump!(endpoint_b.id)
         ])
 
-        event_b = %{event_a | payload: "right database"}
+        event_b = %{event_a | data: %AshHooks.TestPayload{body: "right database"}}
         delivery_b = delivery!(endpoint_a, event_b, id: delivery_a.id)
         assert :ok = Worker.enqueue(delivery_b, event_b)
       end)
@@ -493,7 +493,13 @@ if Code.ensure_loaded?(Oban) do
 
       assert %{success: 1} = drain("b")
       assert_receive {:http_received, %{body: "signed by B", headers: headers}}
-      assert {:ok, _} = AshHooks.Signing.verify(event.payload, headers, disclosure)
+
+      assert {:ok, _} =
+               AshHooks.Signing.verify(
+                 AshHooks.TestPayload.wire(event.type, event.data.body),
+                 headers,
+                 disclosure
+               )
     end
 
     for {ref, reason} <- [{"timeout", "attempt_timeout"}, {"crash", "driver_crash"}] do
@@ -855,15 +861,18 @@ if Code.ensure_loaded?(Oban) do
       input = %{
         event_uuid: event.id,
         event_type: event.type,
-        payload: event.payload,
+        payload: event.data.body,
         endpoint_id: endpoint.id
       }
 
-      Ash.create!(Delivery, Map.merge(input, Map.new(opts)), action: :dispatch, authorize?: false)
+      AshHooks.TestPayload.seed_legacy_delivery!(Delivery, Map.merge(input, Map.new(opts)),
+        action: :dispatch,
+        authorize?: false
+      )
     end
 
     defp event(payload) do
-      {:ok, event} = Event.new(type: :changed, payload: payload)
+      {:ok, event} = AshHooks.TestPayload.event(type: :changed, body: payload)
       event
     end
 

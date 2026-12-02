@@ -5,7 +5,6 @@
 defmodule AshHooks.TransportSecurityRegressionTest do
   use ExUnit.Case, async: true
 
-  alias AshHooks.Event
   alias AshHooks.Http.Bounded
   alias AshHooks.Http.Httpc
   alias AshHooks.Http.Target
@@ -18,19 +17,27 @@ defmodule AshHooks.TransportSecurityRegressionTest do
       for byte <- Enum.to_list(0..31) ++ [127] do
         id = "msg_before" <> <<byte>> <> "after"
 
-        assert {:error, reason} = Event.new(id: id, type: :probe, payload: @payload)
+        assert {:error, reason} = AshHooks.TestPayload.event(id: id, type: :probe, body: @payload)
         assert reason =~ "control"
       end
 
       assert {:error, reason} =
-               Event.new(id: "msg_before\u0085after", type: :probe, payload: @payload)
+               AshHooks.TestPayload.event(
+                 id: "msg_before\u0085after",
+                 type: :probe,
+                 body: @payload
+               )
 
       assert reason =~ "control"
     end
 
     test "reject invalid UTF-8 without raising" do
       assert {:error, reason} =
-               Event.new(id: <<"msg_before", 0xFF, "after">>, type: :probe, payload: @payload)
+               AshHooks.TestPayload.event(
+                 id: <<"msg_before", 0xFF, "after">>,
+                 type: :probe,
+                 body: @payload
+               )
 
       assert reason =~ "UTF-8"
     end

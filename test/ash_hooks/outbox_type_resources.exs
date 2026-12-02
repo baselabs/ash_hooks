@@ -169,6 +169,7 @@ for variant <- AshHooks.OutboxTypeCases.cases() do
           outbound :changed do
             subscriptions unquote(variant.subscription)
             deliveries unquote(Module.concat(variant.namespace, Delivery))
+            payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
           end
         end
       end

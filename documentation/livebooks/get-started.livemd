@@ -718,6 +718,23 @@ defmodule Tour.Attempt do
   end
 end
 
+defmodule Tour.OrderPayload do
+  use Ash.TypedStruct
+
+  typed_struct do
+    field :order, :integer, allow_nil?: false, constraints: [min: 1, max: 1_000_000]
+  end
+end
+
+defmodule Tour.CustodySubscription do
+  use Ash.Resource, domain: nil, data_layer: Ash.DataLayer.Simple,
+    extensions: [AshHooks.Subscription]
+
+  subscription do
+    endpoint_resource Tour.CustodyEndpoint
+  end
+end
+
 defmodule Tour.Order do
   use Ash.Resource,
     domain: Tour.Domain,
@@ -739,8 +756,14 @@ defmodule Tour.Order do
 
   webhooks do
     outbound :order_paid do
+      payload_version 1, data: Tour.OrderPayload, example: %{order: 1}
       subscriptions(Tour.Subscription)
       deliveries(Tour.Delivery)
+    end
+    outbound :custody_tour do
+      subscriptions Tour.CustodySubscription
+      deliveries Tour.Delivery
+      payload_version 1, data: Tour.OrderPayload, example: %{order: 1}
     end
   end
 end
@@ -1462,7 +1485,7 @@ subscription =
     authorize?: false
   )
 
-{:ok, event} = AshHooks.Event.new(type: :order_paid, payload: Jason.encode!(%{"order" => 1}))
+{:ok, event} = AshHooks.Event.new(type: :order_paid, data: Tour.OrderPayload.new!(order: 1), occurred_at: ~U[2026-11-14 12:00:00.000000Z])
 
 # No enqueue configured: dispatch persists the durable rows only
 # (the deferred pattern, where an Oban-backed app wires enqueue: here)
@@ -1479,7 +1502,7 @@ already persisted delivery from the preceding cell still runs below.
 <!-- tested: livebook-subscription-pause -->
 ```elixir
 subscription = Ash.update!(subscription, %{paused: true}, authorize?: false)
-{:ok, suppressed_event} = AshHooks.Event.new(type: :order_paid, payload: "{}")
+{:ok, suppressed_event} = AshHooks.Event.new(type: :order_paid, data: event.data, occurred_at: event.occurred_at)
 {:ok, []} = AshHooks.dispatch(Tour.Order, :order_paid, suppressed_event)
 1 = Ash.count!(Tour.Delivery, authorize?: false)
 ```
@@ -1772,6 +1795,7 @@ defmodule Tour.TenantOrder do
 
   webhooks do
     outbound :order_paid do
+      payload_version 1, data: Tour.OrderPayload, example: %{order: 1}
       subscriptions(Tour.TenantSubscription)
       deliveries(Tour.TenantDelivery)
     end
@@ -1838,7 +1862,7 @@ for org <- ["org_b", "org_a"] do
   )
 end
 
-{:ok, event} = AshHooks.Event.new(type: :order_paid, payload: Jason.encode!(%{"order" => 7}))
+{:ok, event} = AshHooks.Event.new(type: :order_paid, data: Tour.OrderPayload.new!(order: 7), occurred_at: ~U[2026-11-14 12:00:00.000000Z])
 
 # org_a dispatches: the fanout read itself is tenant-scoped; org_b's
 # subscription is invisible, so no row, no signature, no bytes for org_b
@@ -2005,6 +2029,7 @@ defmodule Tour.FitOrder do
 
   webhooks do
     outbound :order_paid do
+      payload_version 1, data: Tour.OrderPayload, example: %{order: 1}
       subscriptions(Tour.FitSubscription)
       deliveries(Tour.FitDelivery)
     end
@@ -2080,7 +2105,8 @@ Ash.create!(Tour.FitSubscription, %{endpoint_id: fit_endpoint.id, event_types: [
 {:ok, fit_event} =
   AshHooks.Event.new(
     type: :order_paid,
-    payload: Jason.encode!(%{"order" => 9}),
+    data: Tour.OrderPayload.new!(order: 9),
+    occurred_at: ~U[2026-11-14 12:00:00.000000Z],
     id: "msg_fit-order-9"
   )
 
@@ -2098,7 +2124,7 @@ IO.inspect({first.status, second.status}, label: "deferred, then duplicate")
 IO.inspect(binary_part(fit_row.id, 14, 1), label: "uuid version nibble")
 IO.inspect(fit_row.event_bytes, label: "exact bytes under event_bytes")
 "7" = binary_part(fit_row.id, 14, 1)
-fit_bytes = Jason.encode!(%{"order" => 9})
+fit_bytes = ~s({"type":"order_paid","timestamp":"2026-11-14T12:00:00.000000Z","data":{"order":9},"version":1})
 ^fit_bytes = fit_row.event_bytes
 
 # the consumer's own off switch suppresses the fanout entirely
@@ -2146,9 +2172,7 @@ custody_endpoint = Ash.reload!(custody_endpoint, authorize?: false)
 
 send_custody = fn endpoint ->
   AshHooks.Delivery.test_send(endpoint,
-    deliveries: Tour.Delivery,
-    type: :custody_tour,
-    payload: ~s({"custody":true}),
+    declaration: {Tour.Order, :custody_tour},
     ssrf_check: fn url -> url == receiver_base <> "/" <> receiver_session end,
     http_opts: [validate_destination: false]
   )

@@ -26,6 +26,7 @@ defmodule AshHooksTest do
 
       outbound :thing_changed do
         signing_mode :dual
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -67,8 +68,13 @@ defmodule AshHooksTest do
               end
 
               webhooks do
-                outbound :changed
-                outbound :changed
+                outbound :changed do
+                  payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
+                end
+
+                outbound :changed do
+                  payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
+                end
               end
             end,
             Macro.Env.location(__ENV__)
@@ -106,6 +112,7 @@ defmodule AshHooksTest do
               webhooks do
                 outbound :* do
                   wildcard :exclude
+                  payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
                 end
               end
             end,
@@ -137,6 +144,7 @@ defmodule AshHooksTest do
               webhooks do
                 outbound :changed do
                   wire_id :derived
+                  payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
                 end
               end
             end,
@@ -303,6 +311,7 @@ defmodule AshHooksTest do
 
           outbound :thing do
             signing_mode :legacy
+            payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
           end
         end
       end

@@ -74,8 +74,8 @@ defmodule AshHooks.EventCatalogTest do
 
   defmodule Variants do
     @moduledoc false
-    def order_paid_v1(_event), do: {:ok, Jason.encode!(%{"schema" => "v1"})}
-    def broken(_event), do: {:error, :variant_failed}
+    def order_paid_v1(data, _context), do: {:ok, %{data | body: ~s({"schema":"v1"})}}
+    def broken(_data, _context), do: {:ok, :invalid}
   end
 
   defmodule Emitter do
@@ -104,17 +104,11 @@ defmodule AshHooks.EventCatalogTest do
         deliveries(AshHooks.EventCatalogTest.Delivery)
 
         description("An order reached the paid state.")
-
-        example(~s({"order_id": "ord_123", "amount": 4200}))
-
-        payload_schema(%{
-          "type" => "object",
-          "required" => ["order_id", "amount"],
-          "properties" => %{"order_id" => %{"type" => "string"}}
-        })
-
         version(2)
-        payload_versions(%{1 => {AshHooks.EventCatalogTest.Variants, :order_paid_v1}})
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
+        payload_version 2, data: AshHooks.TestPayload, example: %{body: "sample"}
+        transform from: 1, to: 2, with: {AshHooks.TestPayload, :transform}
+        transform from: 2, to: 1, with: {AshHooks.EventCatalogTest.Variants, :order_paid_v1}
       end
 
       outbound :order_canceled do
@@ -124,7 +118,10 @@ defmodule AshHooks.EventCatalogTest do
         description("An order was canceled.")
 
         version(2)
-        payload_versions(%{1 => {AshHooks.EventCatalogTest.Variants, :broken}})
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
+        payload_version 2, data: AshHooks.TestPayload, example: %{body: "sample"}
+        transform from: 1, to: 2, with: {AshHooks.TestPayload, :transform}
+        transform from: 2, to: 1, with: {AshHooks.EventCatalogTest.Variants, :broken}
       end
     end
   end
@@ -235,8 +232,11 @@ defmodule AshHooks.EventCatalogTest do
     entry = Enum.find(entries, &(&1.name == :order_paid))
     assert entry.description == "An order reached the paid state."
     assert entry.version == 2
-    assert entry.payload_schema["required"] == ["order_id", "amount"]
-    assert entry.example == ~s({"order_id": "ord_123", "amount": 4200})
+
+    assert entry.examples == %{
+             1 => %AshHooks.TestPayload{body: "sample"},
+             2 => %AshHooks.TestPayload{body: "sample"}
+           }
 
     assert {:ok, found} = AshHooks.Catalog.entry(Emitter, :order_paid)
     assert found.version == 2
@@ -249,12 +249,12 @@ defmodule AshHooks.EventCatalogTest do
     subscribe!(endpoint)
 
     {:ok, event} =
-      AshHooks.Event.new(type: "order_paid", payload: Jason.encode!(%{"schema" => "v2"}))
+      AshHooks.TestPayload.event(type: "order_paid", body: Jason.encode!(%{"schema" => "v2"}))
 
     assert {:ok, [%{status: :deferred}]} = dispatch!(event)
 
     [row] = Ash.read!(Delivery, authorize?: false)
-    assert row.payload == Jason.encode!(%{"schema" => "v2"})
+    assert row.payload == AshHooks.TestPayload.wire(:order_paid, ~s({"schema":"v2"}), 2)
   end
 
   test "an endpoint PINNED to a declared variant receives that version's bytes" do
@@ -264,7 +264,7 @@ defmodule AshHooks.EventCatalogTest do
     subscribe!(current)
 
     {:ok, event} =
-      AshHooks.Event.new(type: "order_paid", payload: Jason.encode!(%{"schema" => "v2"}))
+      AshHooks.TestPayload.event(type: "order_paid", body: Jason.encode!(%{"schema" => "v2"}))
 
     assert {:ok, results} = dispatch!(event)
     assert Enum.all?(results, &(&1.status == :deferred))
@@ -272,8 +272,11 @@ defmodule AshHooks.EventCatalogTest do
     by_endpoint =
       Ash.read!(Delivery, authorize?: false) |> Map.new(&{&1.endpoint_id, &1.payload})
 
-    assert by_endpoint[pinned.id] == Jason.encode!(%{"schema" => "v1"})
-    assert by_endpoint[current.id] == Jason.encode!(%{"schema" => "v2"})
+    assert by_endpoint[pinned.id] ==
+             AshHooks.TestPayload.wire(:order_paid, ~s({"schema":"v1"}), 1)
+
+    assert by_endpoint[current.id] ==
+             AshHooks.TestPayload.wire(:order_paid, ~s({"schema":"v2"}), 2)
   end
 
   test "a pin to an undeclared version fails that endpoint closed" do
@@ -281,7 +284,7 @@ defmodule AshHooks.EventCatalogTest do
     subscribe!(pinned)
 
     {:ok, event} =
-      AshHooks.Event.new(type: "order_paid", payload: Jason.encode!(%{"schema" => "v2"}))
+      AshHooks.TestPayload.event(type: "order_paid", body: Jason.encode!(%{"schema" => "v2"}))
 
     assert {:ok, [result]} = dispatch!(event)
     assert result.status == :endpoint_error
@@ -291,27 +294,34 @@ defmodule AshHooks.EventCatalogTest do
     assert Ash.read!(Delivery, authorize?: false) == []
   end
 
-  test "every contained variant failure collapses to variant_failed" do
+  test "every contained variant failure collapses to invalid_variant" do
     defmodule BadVariants do
       @moduledoc false
-      def not_bytes(_event), do: {:ok, :not_binary}
-      def erroring(_event), do: {:error, :nope}
-      def crashing(_event), do: raise("variant crashed")
-      def exiting(_event), do: exit(:variant_exit)
-      def throwing(_event), do: throw(:variant_throw)
+      def not_bytes(_data, _context), do: {:ok, :not_binary}
+      def erroring(_data, _context), do: {:error, :nope}
+      def crashing(_data, _context), do: raise("variant crashed")
+      def exiting(_data, _context), do: exit(:variant_exit)
+      def throwing(_data, _context), do: throw(:variant_throw)
     end
 
-    {:ok, event} = AshHooks.Event.new(type: "order_paid", payload: "{}")
+    {:ok, event} = AshHooks.TestPayload.event(type: "order_paid", body: "{}")
 
     outbound = AshHooks.Info.outbound(Emitter, :order_paid)
 
+    contracts = AshHooks.Payload.contracts(Emitter, :order_paid)
+    {:ok, message} = AshHooks.Outbound.Message.encode(event, contracts, 2, event.id)
+
     for fun <- [:not_bytes, :erroring, :crashing, :exiting, :throwing] do
-      pinned = %{__struct__: Endpoint, pinned_payload_version: 1}
+      transform = %AshHooks.Payload.Transform{from: 2, to: 1, with: {BadVariants, fun}}
 
-      versions = %{1 => {BadVariants, fun}}
-
-      assert {:error, :variant_failed} =
-               AshHooks.Catalog.payload(event, %{outbound | payload_versions: versions}, pinned)
+      assert {:error, :invalid_variant} =
+               AshHooks.Catalog.render(
+                 message,
+                 %{outbound | transforms: [transform]},
+                 contracts,
+                 1,
+                 nil
+               )
     end
   end
 
@@ -325,11 +335,11 @@ defmodule AshHooks.EventCatalogTest do
     )
 
     {:ok, event} =
-      AshHooks.Event.new(type: "order_canceled", payload: Jason.encode!(%{"schema" => "v2"}))
+      AshHooks.TestPayload.event(type: "order_canceled", body: Jason.encode!(%{"schema" => "v2"}))
 
     assert {:ok, [result]} = AshHooks.dispatch(Emitter, :order_canceled, event)
     assert result.status == :endpoint_error
-    assert result.error == :variant_failed
+    assert result.error == :invalid_variant
 
     assert Ash.read!(Delivery, authorize?: false) == []
   end

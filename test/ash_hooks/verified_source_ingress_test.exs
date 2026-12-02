@@ -489,7 +489,9 @@ defmodule AshHooks.Test.VerifiedSourceResources do
           tls_cacerts unquote([RemoteKeyReceiver.ca()])
         end
 
-        outbound :receipt_notice
+        outbound :receipt_notice do
+          payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
+        end
 
         unquote(member_webhooks(source, index, keys, authority))
 

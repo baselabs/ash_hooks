@@ -171,7 +171,7 @@ defmodule AshHooks.DestinationPolicyTest do
   end
 
   defp pending_row!(endpoint, event_uuid) do
-    Ash.create!(
+    AshHooks.TestPayload.seed_legacy_delivery!(
       Delivery,
       %{
         event_uuid: event_uuid,

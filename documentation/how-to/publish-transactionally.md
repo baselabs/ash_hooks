@@ -43,8 +43,7 @@ for indexes, repository checks, policies, and grants.
 
 Use `AshHooks.Changes.Publish` in the producer action. Its builder receives
 the result record and changeset context and returns `{:ok, event}` or an
-error. Construct the event with `AshHooks.Event.new/1`, using a stable ID and
-exact payload bytes.
+error. Construct the event with `AshHooks.Event.new/1`, using a stable ID, the stored occurrence time and the declared typed data.
 
 <!-- not-run: This change fragment needs the migrated outbox and a host result-to-event builder. -->
 ```elixir

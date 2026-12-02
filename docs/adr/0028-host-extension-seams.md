@@ -149,3 +149,9 @@ topic, stable field names and bounded member facts. Ingress resolves each
 distinct subject and owns normalization, receipt identity, transaction and
 recovery. `response_batch/1` selects a representation under the enforced
 batch acknowledgment status and closed failure codes.
+
+## Amendment for typed outbound payloads
+
+Payload transforms are declaration-bound host seams. They receive typed data
+and the fact context described in
+[ADR 0035](0035-typed-outbound-payloads-and-the-owned-envelope.md).

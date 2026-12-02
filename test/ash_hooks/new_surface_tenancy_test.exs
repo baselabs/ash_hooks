@@ -182,6 +182,7 @@ defmodule AshHooks.NewSurfaceTenancyTest do
         subscriptions(AshHooks.NewSurfaceTenancyTest.Subscription)
         deliveries(AshHooks.NewSurfaceTenancyTest.Delivery)
         events(AshHooks.NewSurfaceTenancyTest.EventLog)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -351,10 +352,12 @@ defmodule AshHooks.NewSurfaceTenancyTest do
     end
 
     # dispatch per tenant: the event log + delivery rows are tenant-scoped
-    {:ok, event} = AshHooks.Event.new(type: "order_paid", payload: @payload, id: "msg_ts_a")
+    {:ok, event} = AshHooks.TestPayload.event(type: "order_paid", body: @payload, id: "msg_ts_a")
     {:ok, _} = AshHooks.dispatch(Emitter, :order_paid, event, tenant: org_a)
 
-    {:ok, b_event} = AshHooks.Event.new(type: "order_paid", payload: @payload, id: "msg_ts_b")
+    {:ok, b_event} =
+      AshHooks.TestPayload.event(type: "order_paid", body: @payload, id: "msg_ts_b")
+
     {:ok, _} = AshHooks.dispatch(Emitter, :order_paid, b_event, tenant: org_b)
 
     # tenant-less dispatch against the multitenant set fails closed
@@ -412,8 +415,13 @@ defmodule AshHooks.NewSurfaceTenancyTest do
     # test sends: tenant-scoped rows, fail closed without
     assert {:ok, %{delivery: test_row}} =
              DeliveryRuntime.test_send(a_endpoint,
-               type: "tenant.probe",
-               deliveries: Delivery,
+               declaration:
+                 AshHooks.TestPayload.probe(
+                   a_endpoint,
+                   Delivery,
+                   "tenant.probe"
+                 ),
+               occurred_at: AshHooks.TestPayload.occurred_at(),
                secret_resolver: fn "ts-org_a" -> {:ok, @secret} end,
                destination_policy: fn _u, _c -> :deny end,
                tenant: org_a
@@ -423,8 +431,13 @@ defmodule AshHooks.NewSurfaceTenancyTest do
 
     assert {:error, :tenant_required} =
              DeliveryRuntime.test_send(a_endpoint,
-               type: "tenant.probe",
-               deliveries: Delivery,
+               declaration:
+                 AshHooks.TestPayload.probe(
+                   a_endpoint,
+                   Delivery,
+                   "tenant.probe"
+                 ),
+               occurred_at: AshHooks.TestPayload.occurred_at(),
                secret_resolver: fn _ref -> {:ok, @secret} end
              )
 
@@ -546,7 +559,7 @@ defmodule AshHooks.NewSurfaceTenancyTest do
     )
 
     {:ok, event} =
-      AshHooks.Event.new(type: :order_paid, payload: @payload, id: "release-replay-tenant")
+      AshHooks.TestPayload.event(type: :order_paid, body: @payload, id: "release-replay-tenant")
 
     {:ok, [_]} = AshHooks.dispatch(Emitter, :order_paid, event, tenant: "tenant-a")
     Repo.query!("UPDATE #{@deliveries} SET status = 'dead_letter' WHERE org_id = ?", ["tenant-a"])

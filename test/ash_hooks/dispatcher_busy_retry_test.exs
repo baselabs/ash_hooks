@@ -93,6 +93,7 @@ if Code.ensure_loaded?(AshSqlite) do
         outbound :order_paid do
           subscriptions(AshHooks.DispatcherBusyRetryTest.Subscription)
           deliveries(AshHooks.DispatcherBusyRetryTest.Delivery)
+          payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
         end
       end
     end
@@ -112,7 +113,6 @@ if Code.ensure_loaded?(AshSqlite) do
     use ExUnit.Case, async: false
 
     alias AshHooks.Dispatcher
-    alias AshHooks.Event
     alias AshHooks.Test.BusyRepo
     alias AshHooks.Test.PoolReady
 
@@ -256,7 +256,7 @@ if Code.ensure_loaded?(AshSqlite) do
 
     test "dispatch retries subscription reads blocked by an exclusive writer" do
       fixture!()
-      {:ok, event} = Event.new(type: :order_paid, payload: @payload)
+      {:ok, event} = AshHooks.TestPayload.event(type: :order_paid, body: @payload)
 
       with_exclusive_lock(fn ->
         assert {:ok, [%{status: :deferred}]} = Dispatcher.dispatch(Emitter, :order_paid, event)
@@ -294,7 +294,7 @@ if Code.ensure_loaded?(AshSqlite) do
         5_000 -> flunk("lock holder never acquired the write lock")
       end
 
-      {:ok, event} = Event.new(type: :order_paid, payload: @payload)
+      {:ok, event} = AshHooks.TestPayload.event(type: :order_paid, body: @payload)
 
       assert {:ok, [%{status: :deferred, endpoint_id: ep_id}]} =
                Dispatcher.dispatch(Emitter, :order_paid, event)

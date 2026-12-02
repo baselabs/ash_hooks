@@ -151,7 +151,8 @@ defmodule AshHooks.TenancyTest do
     def parse_event_type(_), do: {:error, :unknown_event_type}
 
     @impl AshHooks.Provider
-    def handle_event(type, payload), do: {:ok, %AshHooks.Event{type: type, payload: payload}}
+    def handle_event(type, payload),
+      do: {:ok, %AshHooks.Provider.Event{type: type, payload: payload}}
   end
 
   # The 1-arity secret fn resolves the TENANT's secret — the fixture uses
@@ -226,7 +227,8 @@ defmodule AshHooks.TenancyTest do
     def parse_event_type(_), do: {:error, :unknown_event_type}
 
     @impl AshHooks.Provider
-    def handle_event(type, payload), do: {:ok, %AshHooks.Event{type: type, payload: payload}}
+    def handle_event(type, payload),
+      do: {:ok, %AshHooks.Provider.Event{type: type, payload: payload}}
   end
 
   defmodule Emitter do
@@ -254,6 +256,7 @@ defmodule AshHooks.TenancyTest do
       outbound :order_paid do
         subscriptions(AshHooks.TenancyTest.Subscription)
         deliveries(AshHooks.TenancyTest.Delivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -485,6 +488,7 @@ defmodule AshHooks.TenancyTest do
       outbound :order_paid do
         subscriptions(AshHooks.TenancyTest.PlainSubscription)
         deliveries(AshHooks.TenancyTest.PlainDelivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -516,6 +520,7 @@ defmodule AshHooks.TenancyTest do
       outbound :order_paid do
         subscriptions(AshHooks.TenancyTest.PartialSubscription)
         deliveries(AshHooks.TenancyTest.Delivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -545,6 +550,7 @@ defmodule AshHooks.TenancyTest do
       outbound :order_paid do
         subscriptions(AshHooks.TenancyTest.Subscription)
         deliveries(AshHooks.TenancyTest.MismatchDelivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -574,6 +580,7 @@ defmodule AshHooks.TenancyTest do
       outbound :order_paid do
         subscriptions(AshHooks.TenancyTest.Subscription)
         deliveries(AshHooks.TenancyTest.GlobalDelivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -603,6 +610,7 @@ defmodule AshHooks.TenancyTest do
       outbound :order_paid do
         subscriptions(AshHooks.TenancyTest.Subscription)
         deliveries(AshHooks.TenancyTest.ContextDelivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -652,6 +660,7 @@ defmodule AshHooks.TenancyTest do
       outbound :order_paid do
         subscriptions(AshHooks.TenancyTest.BareSubscription)
         deliveries(AshHooks.TenancyTest.Delivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -688,7 +697,7 @@ defmodule AshHooks.TenancyTest do
 
   require Ash.Query
 
-  alias AshHooks.{Dispatcher, Event, Ingress}
+  alias AshHooks.{Dispatcher, Ingress}
   alias AshHooks.Test.{Dsl, HttpReceiver, Repo}
 
   @endpoints "tenancy_test_endpoints"
@@ -928,7 +937,7 @@ defmodule AshHooks.TenancyTest do
   end
 
   defp event!(id) do
-    {:ok, event} = Event.new(type: :order_paid, payload: @payload, id: id)
+    {:ok, event} = AshHooks.TestPayload.event(type: :order_paid, body: @payload, id: id)
     event
   end
 
@@ -1125,7 +1134,7 @@ defmodule AshHooks.TenancyTest do
 
     # a delivery ROW in org_b aimed at org_a's endpoint id
     row =
-      Ash.create!(
+      AshHooks.TestPayload.seed_legacy_delivery!(
         AshHooks.TenancyTest.Delivery,
         %{
           event_uuid: "evt-cross-410",
@@ -1168,7 +1177,7 @@ defmodule AshHooks.TenancyTest do
     {_attack_endpoint, _attack_sub, victim_endpoint, _victim_sub} =
       two_tenant_fixture!(["*"], status: 410)
 
-    Ash.create!(
+    AshHooks.TestPayload.seed_legacy_delivery!(
       AshHooks.TenancyTest.Delivery,
       %{
         event_uuid: "evt-410-ours",
@@ -1221,7 +1230,7 @@ defmodule AshHooks.TenancyTest do
                "org_a"
              ]).rows
 
-    Ash.create!(
+    AshHooks.TestPayload.seed_legacy_delivery!(
       AshHooks.TenancyTest.Delivery,
       %{
         event_uuid: "evt-410-vanish",
@@ -1469,7 +1478,7 @@ defmodule AshHooks.TenancyTest do
     {_attack_endpoint, _attack_sub, victim_endpoint, _victim_sub} = two_tenant_fixture!()
 
     for tenant <- ["org_b", "org_a"] do
-      Ash.create!(
+      AshHooks.TestPayload.seed_legacy_delivery!(
         AshHooks.TenancyTest.Delivery,
         %{
           event_uuid: "prune-" <> tenant,
@@ -1783,7 +1792,7 @@ defmodule AshHooks.TenancyTest do
             def parse_event_type(_p), do: {:ok, :counted}
 
             @impl AshHooks.Provider
-            def handle_event(t, p), do: {:ok, %AshHooks.Event{type: t, payload: p}}
+            def handle_event(t, p), do: {:ok, %AshHooks.Provider.Event{type: t, payload: p}}
           end,
           Macro.Env.location(__ENV__)
         )
@@ -1825,7 +1834,7 @@ defmodule AshHooks.TenancyTest do
   test "the :tenant_aware_secrets resolver receives (ref, tenant) on the run's tenant" do
     {_attack_endpoint, _attack_sub, victim_endpoint, _victim_sub} = two_tenant_fixture!()
 
-    Ash.create!(
+    AshHooks.TestPayload.seed_legacy_delivery!(
       AshHooks.TenancyTest.Delivery,
       %{
         event_uuid: "evt-secrets",
@@ -1866,7 +1875,7 @@ defmodule AshHooks.TenancyTest do
   test "a resolver whose arity contradicts the declared contract classifies as a retryable secret_resolution failure" do
     {_attack_endpoint, _attack_sub, victim_endpoint, _victim_sub} = two_tenant_fixture!()
 
-    Ash.create!(
+    AshHooks.TestPayload.seed_legacy_delivery!(
       AshHooks.TenancyTest.Delivery,
       %{
         event_uuid: "evt-badarity",
@@ -2091,7 +2100,7 @@ defmodule AshHooks.TenancyTest do
   test "a 1-arity fn resolver under the 2-arity contract classifies as invalid_resolver (shape mismatch, no crash)" do
     {_attack_endpoint, _attack_sub, victim_endpoint, _victim_sub} = two_tenant_fixture!()
 
-    Ash.create!(
+    AshHooks.TestPayload.seed_legacy_delivery!(
       AshHooks.TenancyTest.Delivery,
       %{
         event_uuid: "evt-fnshape",
@@ -2128,7 +2137,7 @@ defmodule AshHooks.TenancyTest do
           {"evt-exit", fn _ref, _t -> exit(:boom) end},
           {"evt-throw", fn _ref, _t -> throw(:boom) end}
         ] do
-      Ash.create!(
+      AshHooks.TestPayload.seed_legacy_delivery!(
         AshHooks.TenancyTest.Delivery,
         %{
           event_uuid: uuid,

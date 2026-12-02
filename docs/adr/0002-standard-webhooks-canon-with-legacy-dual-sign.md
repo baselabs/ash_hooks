@@ -25,3 +25,8 @@ The outbound declaration names its subscriptions and deliveries resources.
 - Receivers can use Standard Webhooks libraries or retain legacy verification during cutover.
 - Dual mode adds signature headers until the operator changes the mode.
 - The package owns conformance of its native signing and verification.
+
+## Amendment for typed outbound payloads
+
+The Standard Webhooks body is the closed `{type, timestamp, data, version}`
+envelope described in [ADR 0035](0035-typed-outbound-payloads-and-the-owned-envelope.md).

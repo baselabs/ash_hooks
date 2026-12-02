@@ -97,6 +97,7 @@ defmodule AshHooks.PayloadAttributeTest do
       outbound :order_paid do
         subscriptions(AshHooks.PayloadAttributeTest.Subscription)
         deliveries(AshHooks.PayloadAttributeTest.Delivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -117,13 +118,14 @@ defmodule AshHooks.PayloadAttributeTest do
 
   alias Ash.Resource.Info, as: ResourceInfo
   alias AshHooks.Delivery, as: DeliveryRuntime
-  alias AshHooks.{Dispatcher, Event}
+  alias AshHooks.Dispatcher
   alias AshHooks.Test.{HttpReceiver, Repo}
 
   @endpoints "payload_attribute_test_endpoints"
   @subscriptions "payload_attribute_test_subscriptions"
   @deliveries "payload_attribute_test_deliveries"
   @payload Jason.encode!(%{"order" => 1})
+  @wire AshHooks.TestPayload.wire(:order_paid, @payload)
   @secret "whsec_" <> Base.encode64(:crypto.strong_rand_bytes(32))
 
   setup_all do
@@ -208,7 +210,7 @@ defmodule AshHooks.PayloadAttributeTest do
   end
 
   defp event! do
-    Event.new(type: :order_paid, payload: @payload) |> elem(1)
+    AshHooks.TestPayload.event(type: :order_paid, body: @payload) |> elem(1)
   end
 
   defp dispatch!(event \\ event!()) do
@@ -255,7 +257,7 @@ defmodule AshHooks.PayloadAttributeTest do
 
       row = dispatch!()
 
-      assert row.event_bytes == @payload
+      assert row.event_bytes == @wire
       assert :payload not in Map.keys(row)
       assert row.endpoint_id == ep.id
       assert row.status == :pending
@@ -274,7 +276,7 @@ defmodule AshHooks.PayloadAttributeTest do
 
       assert_received {:http_received, call}
       refute_received {:http_received, _}
-      assert call.body == @payload
+      assert call.body == @wire
       assert %{"webhook-id" => id} = call.headers
       assert id == row.event_uuid
 

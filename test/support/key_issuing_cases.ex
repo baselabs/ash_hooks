@@ -983,9 +983,14 @@ defmodule AshHooks.Test.KeyIssuingCases do
 
       assert {:ok, %{status: :succeeded, delivery: delivery}} =
                AshHooks.Delivery.test_send(owner,
-                 deliveries: ctx.delivery,
+                 declaration:
+                   AshHooks.TestPayload.probe(
+                     owner,
+                     ctx.delivery,
+                     :checked
+                   ),
+                 occurred_at: AshHooks.TestPayload.occurred_at(),
                  tenant: 17,
-                 type: :checked,
                  destination_policy: &CustodySigningCases.allow/2,
                  http_opts: [validate_destination: false]
                )
@@ -1026,10 +1031,15 @@ defmodule AshHooks.Test.KeyIssuingCases do
 
     assert {:ok, %{status: :succeeded}} =
              AshHooks.Delivery.test_send(owner,
-               deliveries: ctx.delivery,
+               data: %AshHooks.TestPayload{body: @body},
+               declaration:
+                 AshHooks.TestPayload.probe(
+                   owner,
+                   ctx.delivery,
+                   :checked
+                 ),
+               occurred_at: AshHooks.TestPayload.occurred_at(),
                tenant: 17,
-               type: :checked,
-               payload: @body,
                destination_policy: policy,
                http_opts: [validate_destination: false]
              )
@@ -1050,10 +1060,15 @@ defmodule AshHooks.Test.KeyIssuingCases do
 
     assert {:ok, %{status: :failed_retryable, delivery: failed}} =
              AshHooks.Delivery.test_send(removed,
-               deliveries: ctx.delivery,
+               data: %AshHooks.TestPayload{body: @body},
+               declaration:
+                 AshHooks.TestPayload.probe(
+                   removed,
+                   ctx.delivery,
+                   :checked
+                 ),
+               occurred_at: AshHooks.TestPayload.occurred_at(),
                tenant: 17,
-               type: :checked,
-               payload: @body,
                max_attempts: 2,
                destination_policy: remove_owner,
                http_opts: [validate_destination: false]
@@ -1184,11 +1199,21 @@ defmodule AshHooks.Test.KeyIssuingCases do
 
     assert {:ok, %{status: :succeeded}} =
              AshHooks.Delivery.test_send(owner,
-               deliveries: ctx.delivery,
+               data: %AshHooks.TestPayload{body: @body},
+               declaration:
+                 AshHooks.TestPayload.probe(
+                   owner,
+                   ctx.delivery,
+                   :checked
+                 ),
+               occurred_at: AshHooks.TestPayload.occurred_at(),
                tenant: owner.tenant_id,
-               type: :checked,
-               payload: @body,
-               signing_mode: if(slot == :legacy, do: :legacy, else: :standard),
+               signing_mode:
+                 if(slot == :legacy) do
+                   :legacy
+                 else
+                   :standard
+                 end,
                destination_policy: &CustodySigningCases.allow/2,
                http_opts: [validate_destination: false]
              )

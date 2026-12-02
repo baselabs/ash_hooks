@@ -64,6 +64,32 @@ literals directly to an atomic query bulk update so Ash runs type validation.
 
 Ash's `{:atomic, value}` form in a query bulk update bypasses its type checks.
 
+### Typed outbound cutover
+
+1. While running 3.x, inventory subscription and endpoint pins by declaration
+   in every tenant. Provide a standard-form version on 3.x for each receiver
+   that needs to move. Move its pin explicitly after the receiver accepts
+   `{type, timestamp, data, version}`. An undeclared pin fails closed with
+   `:unknown_pinned_version`.
+2. Stop producers and drain the outbox under 3.x. Verify the drain per tenant.
+   Under 4.0, a pending format-1 row must match the canonical contract at its
+   recorded version. An incompatible body parks with
+   `:invalid_publication_content` and a removed version parks with
+   `:retired_payload_version`. Admitted delivery rows keep their saved bytes,
+   IDs and queued arguments.
+3. Replace `payload_schema`, `payload_versions` and string examples with
+   `payload_version` and `transform` declarations. Pass typed `data` and the
+   fact's persisted UTC `occurred_at` to `AshHooks.Event.new/1`. Use the
+   [outbound contract guide](documentation/how-to/outbound-contracts.md).
+4. Change custom enqueue callbacks that match the event struct to match
+   `%AshHooks.Outbound.Message{}`. Change test sends to select a declaration
+   and supply typed `:data` only when overriding its example.
+
+New outbox rows use `format_version: 2`. Preserve version 1 on existing
+rows and preserve preexisting delivery bodies. Resend reuses those bodies.
+Missing-row replay checks the recorded base version before creating a new
+delivery.
+
 ### Publication changes
 
 Use the declared `:outbox`, `:declaration`, `:build`, and optional `:route`

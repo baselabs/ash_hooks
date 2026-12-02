@@ -332,7 +332,7 @@ defmodule AshHooks.AttemptHistoryTest do
   defp reason_phrase(_other), do: "Status"
 
   defp pending_row!(endpoint, event_uuid, opts \\ []) do
-    Ash.create!(
+    AshHooks.TestPayload.seed_legacy_delivery!(
       Delivery,
       %{
         event_uuid: event_uuid,

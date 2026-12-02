@@ -83,7 +83,7 @@ defmodule AshHooks.CustodyOnlyTest do
             def parse_event_type(_), do: {:ok, :checked}
             @impl true
             def handle_event(type, payload),
-              do: {:ok, %AshHooks.Event{type: type, payload: payload}}
+              do: {:ok, %AshHooks.Provider.Event{type: type, payload: payload}}
           end
         end
 
@@ -133,7 +133,7 @@ defmodule AshHooks.CustodyOnlyTest do
               def parse_event_type(_), do: {:ok, :checked}
               @impl true
               def handle_event(type, payload),
-                do: {:ok, %AshHooks.Event{type: type, payload: payload}}
+                do: {:ok, %AshHooks.Provider.Event{type: type, payload: payload}}
             end
           end
         )

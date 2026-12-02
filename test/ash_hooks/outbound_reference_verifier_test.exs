@@ -180,6 +180,7 @@ defmodule AshHooks.OutboundReferenceVerifierFixtures do
           outbound :reference_probe do
             subscriptions(unquote(modules.subscription))
             deliveries(unquote(modules.delivery))
+            payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
           end
         end
       end,

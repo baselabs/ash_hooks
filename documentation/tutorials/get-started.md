@@ -169,6 +169,14 @@ defmodule MyApp.Repo do
   def min_pg_version, do: %Version{major: 16, minor: 0, patch: 0}
 end
 
+defmodule MyApp.OrderPaid do
+  use Ash.TypedStruct
+
+  typed_struct do
+    field :order_id, :uuid, allow_nil?: false
+  end
+end
+
 defmodule MyApp.Order do
   use Ash.Resource,
     domain: MyApp.Domain,
@@ -194,6 +202,9 @@ defmodule MyApp.Order do
     outbound :order_paid do
       subscriptions MyApp.WebhookSubscription
       deliveries MyApp.OutboundDelivery
+      payload_version 1,
+        data: MyApp.OrderPaid,
+        example: %{order_id: "a1a1a1a1-b2b2-43c3-84d4-e5e5e5e5e5e5"}
     end
   end
 end
@@ -426,7 +437,8 @@ The notebook shows an explicit local destination policy for its existing receive
 {:ok, event} =
   AshHooks.Event.new(
     type: :order_paid,
-    payload: Jason.encode!(%{order_id: order.id}),
+    data: MyApp.OrderPaid.new!(order_id: order.id),
+    occurred_at: ~U[2026-11-14 12:00:00.000000Z],
     id: "msg_order-" <> order.id
   )
 

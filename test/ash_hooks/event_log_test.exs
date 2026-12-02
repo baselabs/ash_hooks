@@ -158,7 +158,10 @@ defmodule AshHooks.EventLogTest do
         deliveries(AshHooks.EventLogTest.Delivery)
         events(AshHooks.EventLogTest.EventLog)
         version(3)
-        payload_versions(%{1 => {AshHooks.EventLogTest, :variant}})
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
+        payload_version 3, data: AshHooks.TestPayload, example: %{body: "sample"}
+        transform from: 1, to: 3, with: {AshHooks.TestPayload, :transform}
+        transform from: 3, to: 1, with: {AshHooks.EventLogTest, :variant}
       end
     end
   end
@@ -176,6 +179,7 @@ defmodule AshHooks.EventLogTest do
         deliveries(AshHooks.EventLogTest.Delivery)
         events(AshHooks.EventLogTest.EventLog)
         version(3)
+        payload_version 3, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -210,6 +214,7 @@ defmodule AshHooks.EventLogTest do
   @emitters "event_log_emitters"
   @plain_deliveries "event_log_plain_deliveries"
   @payload Jason.encode!(%{"order" => 1})
+  @wire AshHooks.TestPayload.wire(:order_paid, @payload, 3)
 
   setup_all do
     Repo.query!("""
@@ -327,12 +332,12 @@ defmodule AshHooks.EventLogTest do
 
   defp dispatch!(id, metadata \\ %{}) do
     {:ok, event} =
-      AshHooks.Event.new(type: "order_paid", payload: @payload, id: id, metadata: metadata)
+      AshHooks.TestPayload.event(type: "order_paid", body: @payload, id: id, metadata: metadata)
 
     AshHooks.dispatch(Emitter, :order_paid, event)
   end
 
-  def variant(event), do: {:ok, Jason.encode!(%{store: event.metadata["store"], version: 1})}
+  def variant(data, _context), do: {:ok, %{data | body: ~s({"store":"s1","version":1})}}
 
   defp replay(endpoint, opts) do
     AshHooks.OutboundEvent.replay(
@@ -368,7 +373,7 @@ defmodule AshHooks.EventLogTest do
     assert logged.event_uuid == "msg_el_multi"
     assert logged.event_type == "order_paid"
     assert logged.version == 3
-    assert logged.payload == @payload
+    assert logged.payload == @wire
     assert logged.inserted_at != nil
   end
 
@@ -517,7 +522,7 @@ defmodule AshHooks.EventLogTest do
           event_type: "order_canceled",
           dispatch_source: AshHooks.OutboundBinding.source(Emitter, :order_canceled, Endpoint),
           version: 3,
-          payload: @payload
+          payload: AshHooks.TestPayload.wire(:order_canceled, @payload, 3)
         },
         action: :record,
         authorize?: false
@@ -545,7 +550,7 @@ defmodule AshHooks.EventLogTest do
               event_type: "order_paid",
               dispatch_source: AshHooks.OutboundBinding.source(Emitter, :order_paid, Endpoint),
               version: 3,
-              payload: @payload,
+              payload: @wire,
               replay_context: %{metadata_json: encoded, captured_keys: ["store"], complete: true}
             },
             action: :record,
@@ -571,7 +576,7 @@ defmodule AshHooks.EventLogTest do
             event_type: "order_paid",
             dispatch_source: AshHooks.OutboundBinding.source(Emitter, :order_paid, Endpoint),
             version: 3,
-            payload: @payload
+            payload: @wire
           },
           action: :record,
           authorize?: false
@@ -595,7 +600,7 @@ defmodule AshHooks.EventLogTest do
       assert {:ok, %{created: 2, re_sent: 0, skipped: 0, errors: []}} = replay(unfiltered, [])
 
       assert Enum.all?(Ash.read!(Delivery, authorize?: false), fn row ->
-               row.endpoint_id == unfiltered.id and row.payload == @payload
+               row.endpoint_id == unfiltered.id and row.payload == @wire
              end)
     end
 
@@ -626,7 +631,7 @@ defmodule AshHooks.EventLogTest do
       assert Ash.read!(Delivery, authorize?: false) == []
     end
 
-    test "replay dispatches the pinned variant and refuses a variant with incomplete input" do
+    test "replay transforms typed data with complete or partial filter capture" do
       {server, port} = HttpReceiver.start()
       on_exit(fn -> :inets.stop(:httpd, server) end)
 
@@ -649,17 +654,19 @@ defmodule AshHooks.EventLogTest do
       subscribe!(endpoint, %{event_filters: %{"store" => "s1"}})
 
       opts = [enqueue: {__MODULE__, :capture_replay}]
-      assert {:ok, %{count: 1}} = replay(endpoint, Keyword.put(opts, :dry_run, true))
+      assert {:ok, %{count: 2}} = replay(endpoint, Keyword.put(opts, :dry_run, true))
       refute_received {:release_replay, _, _}
 
-      assert {:ok, %{created: 1, re_sent: 0, skipped: 0, errors: [:replay_payload_unavailable]}} =
+      assert {:ok, %{created: 2, re_sent: 0, skipped: 0, errors: []}} =
                replay(endpoint, opts)
 
       assert_received {:release_replay, replayed, event}
       assert replayed.endpoint_id == endpoint.id
       assert replayed.event_uuid == "variant-complete"
       assert event.payload == replayed.payload
-      assert event.payload == Jason.encode!(%{store: "s1", version: 1})
+
+      assert event.payload ==
+               AshHooks.TestPayload.wire(:order_paid, ~s({"store":"s1","version":1}), 1)
 
       [original] =
         Enum.filter(Ash.read!(Delivery, authorize?: false), fn row ->
@@ -668,7 +675,7 @@ defmodule AshHooks.EventLogTest do
 
       assert original.payload == replayed.payload
 
-      refute Enum.any?(Ash.read!(Delivery, authorize?: false), fn row ->
+      assert Enum.any?(Ash.read!(Delivery, authorize?: false), fn row ->
                row.endpoint_id == endpoint.id and row.event_uuid == "variant-incomplete"
              end)
 
@@ -714,7 +721,7 @@ defmodule AshHooks.EventLogTest do
           event_type: "order_paid",
           dispatch_source: AshHooks.OutboundBinding.source(Emitter, :order_paid, Endpoint),
           version: 3,
-          payload: @payload
+          payload: @wire
         },
         action: :record,
         authorize?: false
@@ -729,7 +736,7 @@ defmodule AshHooks.EventLogTest do
       assert {:ok, %{created: 1, re_sent: 0, skipped: 0, errors: []}} =
                replay(endpoint, [])
 
-      assert [%{payload: @payload, payload_version: 3}] = Ash.read!(Delivery, authorize?: false)
+      assert [%{payload: @wire, payload_version: 3}] = Ash.read!(Delivery, authorize?: false)
     end
 
     test "a delivery read storage error is reported without attempting a replay insert" do
@@ -799,7 +806,7 @@ defmodule AshHooks.EventLogTest do
       [row] = Ash.read!(Delivery, authorize?: false)
       assert row.endpoint_id == later.id
       assert row.event_uuid == "msg_el_replay_new"
-      assert row.payload == @payload
+      assert row.payload == @wire
       assert row.last_resend_by == "ops-replay"
     end
 
@@ -1280,7 +1287,7 @@ defmodule AshHooks.EventLogTest do
                enqueue: {__MODULE__, :capture_replay}
              )
 
-    assert_receive {:release_replay, %Delivery{} = row, %AshHooks.Event{} = event}
+    assert_receive {:release_replay, %Delivery{} = row, %AshHooks.Outbound.Message{} = event}
     assert row.dispatch_source == AshHooks.OutboundBinding.source(Emitter, :order_paid, Endpoint)
     assert row.dispatch_route == AshHooks.OutboundBinding.named_route(__MODULE__, :capture_replay)
     assert row.last_resend_by == "operator"
@@ -1327,13 +1334,14 @@ defmodule AshHooks.EventLogTest do
         subscriptions(AshHooks.EventLogTest.Subscription)
         deliveries(AshHooks.EventLogTest.Delivery)
         events(AshHooks.EventLogTest.TenantLog)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
 
   @tag release_fix: 9
   test "release dispatch validates the optional event log before reads or writes" do
-    {:ok, event} = AshHooks.Event.new(type: :order_paid, payload: @payload)
+    {:ok, event} = AshHooks.TestPayload.event(type: :order_paid, body: @payload)
     assert {:error, :tenancy_mismatch} = AshHooks.dispatch(MismatchedEmitter, :order_paid, event)
   end
 
@@ -1368,8 +1376,13 @@ defmodule AshHooks.EventLogTest do
 
     assert {:error, :tenancy_mismatch} =
              AshHooks.Delivery.test_send(endpoint,
-               type: :order_paid,
-               deliveries: Delivery,
+               declaration:
+                 AshHooks.TestPayload.probe(
+                   endpoint,
+                   Delivery,
+                   :order_paid
+                 ),
+               occurred_at: AshHooks.TestPayload.occurred_at(),
                attempts: TenantLog,
                secret_resolver: fn _ -> {:error, :missing} end
              )
@@ -1476,6 +1489,7 @@ defmodule AshHooks.EventLogTest do
         subscriptions(AshHooks.EventLogTest.Subscription)
         deliveries(AshHooks.EventLogTest.PlainDelivery)
         events(AshHooks.EventLogTest.EventLog)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -1485,7 +1499,7 @@ defmodule AshHooks.EventLogTest do
     endpoint = endpoint!()
 
     {:ok, event} =
-      AshHooks.Event.new(id: "release-plain-replay", type: :order_paid, payload: @payload)
+      AshHooks.TestPayload.event(id: "release-plain-replay", type: :order_paid, body: @payload)
 
     assert {:ok, []} = AshHooks.dispatch(PlainEmitter, :order_paid, event)
     subscribe!(endpoint)

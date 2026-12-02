@@ -119,6 +119,7 @@ defmodule AshHooks.DispatcherTest do
       outbound :order_paid do
         subscriptions(AshHooks.DispatcherTest.Subscription)
         deliveries(AshHooks.DispatcherTest.Delivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -148,6 +149,7 @@ defmodule AshHooks.DispatcherTest do
       outbound :order_paid do
         subscriptions(AshHooks.DispatcherTest.Subscription)
         deliveries(AshHooks.DispatcherTest.Delivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -214,6 +216,7 @@ defmodule AshHooks.DispatcherTest do
       outbound :order_paid do
         subscriptions(AshHooks.DispatcherTest.PagedSubscription)
         deliveries(AshHooks.DispatcherTest.Delivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -243,6 +246,7 @@ defmodule AshHooks.DispatcherTest do
       outbound :order_paid do
         subscriptions(AshHooks.DispatcherTest.PausableSubscription)
         deliveries(AshHooks.DispatcherTest.Delivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -272,7 +276,6 @@ defmodule AshHooks.DispatcherTest do
 
   alias Ash.Resource.Info, as: ResourceInfo
   alias AshHooks.Dispatcher
-  alias AshHooks.Event
   alias AshHooks.Test.RealReceiver
   alias AshHooks.Test.Repo
 
@@ -280,6 +283,7 @@ defmodule AshHooks.DispatcherTest do
   @subscriptions "dispatcher_test_subscriptions"
   @deliveries "dispatcher_test_deliveries"
   @payload Jason.encode!(%{"order" => 1, "total" => 42})
+  @wire AshHooks.TestPayload.wire(:order_paid, @payload)
 
   setup_all do
     create_tables!()
@@ -361,9 +365,9 @@ defmodule AshHooks.DispatcherTest do
   end
 
   defp event!(id \\ nil) do
-    attrs = [type: :order_paid, payload: @payload]
+    attrs = [type: :order_paid, body: @payload]
     attrs = if id, do: Keyword.put(attrs, :id, id), else: attrs
-    Event.new(attrs) |> elem(1)
+    AshHooks.TestPayload.event(attrs) |> elem(1)
   end
 
   defp delivery_rows do
@@ -498,7 +502,13 @@ defmodule AshHooks.DispatcherTest do
       [request] = RealReceiver.requests!(session)
       headers = Map.new(request["headers"], &{String.downcase(&1["name"]), &1["value"]})
       assert headers["webhook-id"] == event.id
-      assert {:ok, _} = AshHooks.Signing.verify(event.payload, headers, secret)
+
+      assert {:ok, _} =
+               AshHooks.Signing.verify(
+                 AshHooks.TestPayload.wire(event.type, event.data.body),
+                 headers,
+                 secret
+               )
     end
   end
 
@@ -591,7 +601,7 @@ defmodule AshHooks.DispatcherTest do
       {:ok, _} = Dispatcher.dispatch(Emitter, :order_paid, event!(), enqueue: &enqueue_ok/2)
 
       [row] = delivery_rows()
-      assert row.payload == @payload
+      assert row.payload == @wire
       assert row.event_type == "order_paid"
       assert row.endpoint_id == ep.id
       assert String.starts_with?(row.event_uuid, "msg_")
@@ -965,7 +975,13 @@ defmodule AshHooks.DispatcherTest do
       ep = endpoint!()
       subscription!(ep.id)
 
-      forged = %AshHooks.Event{id: "evil.id", type: "order_paid", payload: "{}", metadata: %{}}
+      forged = %AshHooks.Event{
+        id: "evil.id",
+        type: "order_paid",
+        data: %AshHooks.TestPayload{body: "{}"},
+        occurred_at: AshHooks.TestPayload.occurred_at(),
+        metadata: %{}
+      }
 
       assert {:error, _} =
                Dispatcher.dispatch(Emitter, :order_paid, forged, enqueue: &enqueue_ok/2)
@@ -978,7 +994,13 @@ defmodule AshHooks.DispatcherTest do
       subscription!(ep.id)
 
       for id <- ["evil id", "evil\nid", <<"evil", 0xFF, "id">>] do
-        forged = %AshHooks.Event{id: id, type: "order_paid", payload: "{}", metadata: %{}}
+        forged = %AshHooks.Event{
+          id: id,
+          type: "order_paid",
+          data: %AshHooks.TestPayload{body: "{}"},
+          occurred_at: AshHooks.TestPayload.occurred_at(),
+          metadata: %{}
+        }
 
         assert {:error, _} =
                  Dispatcher.dispatch(Emitter, :order_paid, forged, enqueue: &enqueue_ok/2)
@@ -991,7 +1013,7 @@ defmodule AshHooks.DispatcherTest do
       ep = endpoint!()
       subscription!(ep.id, event_types: ["*"])
 
-      {:ok, other_event} = AshHooks.Event.new(type: :something_else, payload: "{}")
+      {:ok, other_event} = AshHooks.TestPayload.event(type: :something_else, body: "{}")
 
       assert {:error, _} =
                Dispatcher.dispatch(Emitter, :order_paid, other_event, enqueue: &enqueue_ok/2)
@@ -1083,6 +1105,7 @@ defmodule AshHooks.DispatcherTest do
 
     webhooks do
       outbound :order_paid do
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -1340,6 +1363,7 @@ defmodule AshHooks.DispatcherTest do
       outbound :order_paid do
         subscriptions(AshHooks.DispatcherTest.Subscription)
         deliveries(AshHooks.DispatcherTest.NotAResource)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -1405,6 +1429,7 @@ defmodule AshHooks.DispatcherTest do
       outbound :order_paid do
         subscriptions(AshHooks.DispatcherTest.Subscription)
         deliveries(AshHooks.DispatcherTest.ThrowingDelivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end

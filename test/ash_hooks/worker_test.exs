@@ -423,7 +423,7 @@ if Code.ensure_loaded?(Oban) do
     end
 
     defp delivery_row!(endpoint, event_uuid) do
-      Ash.create!(
+      AshHooks.TestPayload.seed_legacy_delivery!(
         Delivery,
         %{
           event_uuid: event_uuid,
@@ -893,7 +893,7 @@ if Code.ensure_loaded?(Oban) do
       end
 
       defp tenancy_row!(endpoint, event_uuid, org) do
-        Ash.create!(
+        AshHooks.TestPayload.seed_legacy_delivery!(
           TenancyDelivery,
           %{
             event_uuid: event_uuid,
@@ -942,7 +942,7 @@ if Code.ensure_loaded?(Oban) do
         endpoint = endpoint!()
 
         row =
-          Ash.create!(
+          AshHooks.TestPayload.seed_legacy_delivery!(
             ParsedTenancyDelivery,
             %{
               event_uuid: "evt_parsed_roundtrip",
@@ -993,7 +993,7 @@ if Code.ensure_loaded?(Oban) do
           )
 
         row =
-          Ash.create!(
+          AshHooks.TestPayload.seed_legacy_delivery!(
             IntegerTenancyDelivery,
             %{
               event_uuid: "evt_integer_tenant_roundtrip",

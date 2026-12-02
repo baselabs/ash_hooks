@@ -41,7 +41,22 @@ unless function_exported?(Ash.Resource.Info, :multitenancy_tenant_from_attribute
 
 secret = AshHooks.Signing.generate_secret()
 payload = Jason.encode!(%{kind: "consumer_verification", at: DateTime.utc_now()})
-{:ok, event} = AshHooks.Event.new(type: :consumer_verification, payload: payload)
+
+defmodule ConsumerVerificationData do
+  use Ash.TypedStruct
+
+  typed_struct do
+    field :verified, :boolean, allow_nil?: false
+  end
+end
+
+{:ok, event} =
+  AshHooks.Event.new(
+    type: :consumer_verification,
+    data: ConsumerVerificationData.new!(verified: true),
+    occurred_at: DateTime.utc_now()
+  )
+
 headers = AshHooks.Signing.headers(event.id, System.system_time(:second), payload, whsec: secret)
 {:ok, %{id: verified_id}} = AshHooks.Signing.verify(payload, headers, secret)
 unless verified_id == event.id, do: raise("signature identity mismatch")

@@ -102,6 +102,7 @@ defmodule AshHooks.EndpointStatusTest do
       outbound :order_paid do
         subscriptions(AshHooks.EndpointStatusTest.Subscription)
         deliveries(AshHooks.EndpointStatusTest.Delivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -122,7 +123,7 @@ defmodule AshHooks.EndpointStatusTest do
 
   alias Ash.Resource.Info, as: ResourceInfo
   alias AshHooks.Delivery, as: DeliveryRuntime
-  alias AshHooks.{Dispatcher, Event}
+  alias AshHooks.Dispatcher
   alias AshHooks.Test.{HttpReceiver, Repo}
 
   @endpoints "endpoint_status_test_endpoints"
@@ -205,7 +206,7 @@ defmodule AshHooks.EndpointStatusTest do
   end
 
   defp event! do
-    Event.new(type: :order_paid, payload: @payload) |> elem(1)
+    AshHooks.TestPayload.event(type: :order_paid, body: @payload) |> elem(1)
   end
 
   defp config do

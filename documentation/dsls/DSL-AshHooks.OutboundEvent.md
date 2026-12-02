@@ -19,6 +19,7 @@ enabled (or existed), with its own retention.
 
     # and on the emitting resource's declaration:
     outbound :order_paid do
+      payload_version 1, data: MyApp.OrderPaid, example: %{order_id: "order-1"}
       events MyApp.OutboundEvent
     end
 

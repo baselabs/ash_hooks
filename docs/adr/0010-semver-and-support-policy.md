@@ -48,9 +48,9 @@ DSL reference formatting, and explicitly internal interfaces are outside that
 surface. The internal database phase implementation is not a public API.
 
 1. Removal, rename, semantic reversal, or a new required argument on the covered
-   surface requires a major release.
-2. A deprecated path keeps working with a notice for at least two minor releases
-   before removal in a major release. `UPGRADING.md` provides the migration.
+   surface is allowed in a major release.
+2. A path already deprecated keeps working with a notice for at least two
+   minor releases before removal. `UPGRADING.md` provides the migration.
 3. Safety corrections use patch or minor releases, including when an application
    depends on unsafe behavior. Record them under "Fixed" in `CHANGELOG.md`.
 4. The newest minor receives fixes. CI qualifies a locked consumer graph at the

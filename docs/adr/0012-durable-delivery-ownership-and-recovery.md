@@ -90,3 +90,9 @@ for an endpoint and freezes its payload version, bytes and signing mode.
 Enqueue callbacks rebuild the event from that row. Reconciliation includes
 source-bound catalog test deliveries.
 See [ADR 0034](0034-event-representations-and-declaration-migration.md).
+
+## Amendment for typed outbound payloads
+
+The delivery row is the immutable admission record for its bytes and selected
+version. Its Ash create validates the body. Resend and enqueue use the saved
+row after admission. See [ADR 0035](0035-typed-outbound-payloads-and-the-owned-envelope.md).

@@ -410,6 +410,7 @@ defmodule AshHooks.HostExtensionSeamsTest do
         subscriptions AshHooks.HostExtensionSeamsTest.Subscription
         deliveries AshHooks.HostExtensionSeamsTest.Delivery
         events AshHooks.HostExtensionSeamsTest.EventLog
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -1307,7 +1308,14 @@ defmodule AshHooks.HostExtensionSeamsTest do
     {listener, url} = listener()
     endpoint = endpoint!(Endpoint, %{url: url})
     receiver = receive_async(listener)
-    opts = config() |> Keyword.merge(type: :event, tenant: "tenant-a")
+
+    opts =
+      config()
+      |> Keyword.merge(
+        declaration: AshHooks.TestPayload.probe(endpoint, Delivery, :event),
+        tenant: "tenant-a"
+      )
+
     assert {:ok, %{status: :succeeded, delivery: row}} = Runtime.test_send(endpoint, opts)
     Task.await(receiver)
     assert_receive {:signing, _, %{event_id: event_id, attempt: 1}, false}
@@ -1352,7 +1360,8 @@ defmodule AshHooks.HostExtensionSeamsTest do
     event = %{
       event_uuid: event_id,
       event_type: "event",
-      payload: "雪",
+      payload: AshHooks.TestPayload.wire(:event, "雪"),
+      version: 1,
       dispatch_source: OutboundBinding.source(Emitter, :event, Endpoint)
     }
 
@@ -1398,7 +1407,8 @@ defmodule AshHooks.HostExtensionSeamsTest do
     event = %{
       event_uuid: uuid,
       event_type: "event",
-      payload: "bytes",
+      payload: AshHooks.TestPayload.wire(:event, "bytes"),
+      version: 1,
       dispatch_source: OutboundBinding.source(Emitter, :event, Endpoint)
     }
 
@@ -1451,7 +1461,8 @@ defmodule AshHooks.HostExtensionSeamsTest do
       event = %{
         event_uuid: event_id,
         event_type: "event",
-        payload: "bytes",
+        payload: AshHooks.TestPayload.wire(:event, "bytes"),
+        version: 1,
         dispatch_source: OutboundBinding.source(Emitter, :event, Endpoint)
       }
 
@@ -1612,7 +1623,7 @@ defmodule AshHooks.HostExtensionSeamsTest do
   end
 
   defp delivery!(endpoint, opts \\ []) do
-    Ash.create!(
+    AshHooks.TestPayload.seed_legacy_delivery!(
       Delivery,
       %{
         event_uuid: unique(),

@@ -7,8 +7,8 @@ SPDX-License-Identifier: MIT
 # Version and filter outbound events
 
 Continue the application from [get started](../tutorials/get-started.md) and
-[event recovery](outbound-recovery.md). Catalog metadata describes events;
-version pins select exact bytes; filters choose which subscriptions participate.
+[event recovery](outbound-recovery.md). Each version declares its data type.
+Pins select the delivered version and filters select subscriptions.
 Use a new declaration when a migration needs two wire identities.
 
 ## Declare versions and filterable metadata
@@ -32,16 +32,41 @@ subscription do
 end
 ```
 
-Add a payload builder. It receives the original event and returns serialized
-bytes. Keep old builders available while any endpoint pins that version.
+Declare each version and its transforms. Each callback takes the source
+struct and a context with `:fact_id`, `:type`, `:occurred_at` and `:tenant`.
+Declare a transform for every ordered pair of different versions.
 
 <!-- tested: contracts-payload-builder -->
 ```elixir
+defmodule MyApp.OrderPaidV1 do
+  use Ash.TypedStruct
+
+  typed_struct do
+    field :order_id, :string,
+      allow_nil?: false,
+      constraints: [max_length: 255, length_count: :codepoints, trim?: false, allow_empty?: true]
+  end
+end
+
+defmodule MyApp.OrderPaidV2 do
+  use Ash.TypedStruct
+
+  typed_struct do
+    field :order_id, :string,
+      allow_nil?: false,
+      constraints: [max_length: 255, length_count: :codepoints, trim?: false, allow_empty?: true]
+
+    field :schema_version, :integer, allow_nil?: false, constraints: [min: 2, max: 2]
+  end
+end
+
 defmodule MyApp.PayloadVersions do
-  def order_paid_v1(event) do
-    with {:ok, payload} <- Jason.decode(event.payload) do
-      {:ok, Jason.encode!(%{order_id: payload["order_id"]})}
-    end
+  def v1_to_v2(data, _context) do
+    {:ok, MyApp.OrderPaidV2.new!(order_id: data.order_id, schema_version: 2)}
+  end
+
+  def v2_to_v1(data, _context) do
+    {:ok, MyApp.OrderPaidV1.new!(order_id: data.order_id)}
   end
 end
 ```
@@ -56,10 +81,11 @@ webhooks do
     deliveries MyApp.OutboundDelivery
     events MyApp.OutboundEvent
     description "An order reached the paid state."
-    payload_schema %{"type" => "object", "required" => ["order_id", "schema_version"]}
-    example ~s({"order_id":"order-1","schema_version":2})
     version 2
-    payload_versions %{1 => {MyApp.PayloadVersions, :order_paid_v1}}
+    payload_version 1, data: MyApp.OrderPaidV1, example: %{order_id: "order-1"}
+    payload_version 2, data: MyApp.OrderPaidV2, example: %{order_id: "order-1", schema_version: 2}
+    transform from: 1, to: 2, with: {MyApp.PayloadVersions, :v1_to_v2}
+    transform from: 2, to: 1, with: {MyApp.PayloadVersions, :v2_to_v1}
   end
 end
 ```
@@ -79,9 +105,10 @@ end
 
 ## Build a picker and dispatch matching payloads
 
-`Catalog.entries/1` and `entry/2` expose declarations without reading delivery
-payloads. `payload_schema` is metadata for your tooling; it does not validate
-payloads at dispatch. Validate application data before serializing it.
+Use `AshHooks.Catalog.entries/1` or `entry/2` for the declaration and its
+typed examples. The producer supplies the occurrence time from its durable
+fact. AshHooks validates the typed data, then encodes the closed
+`{type, timestamp, data, version}` body.
 
 Run this in a fresh tutorial database. Set `PUBLIC_WEBHOOK_TEST_URL` to a receiver
 you control and store a generated signing secret in `OUTBOUND_WEBHOOK_SECRET`
@@ -118,7 +145,8 @@ for the resolver from get started. The URL must be safe for the chosen transport
   AshHooks.Event.new(
     id: "msg_contract-order-1",
     type: :order_paid,
-    payload: Jason.encode!(%{order_id: "order-1", schema_version: 2}),
+    data: MyApp.OrderPaidV2.new!(order_id: "order-1", schema_version: 2),
+    occurred_at: ~U[2026-11-14 12:00:00.000000Z],
     metadata: %{"region" => "us"}
   )
 
@@ -127,13 +155,14 @@ for the resolver from get started. The URL must be safe for the chosen transport
 {:ok, %{records: [delivery]}} =
   AshHooks.Delivery.list(MyApp.OutboundDelivery, endpoint_id: endpoint.id)
 
-%{"order_id" => "order-1"} = Jason.decode!(delivery.payload)
+%{"data" => %{"order_id" => "order-1"}, "version" => 1} = Jason.decode!(delivery.payload)
 
 {:ok, excluded} =
   AshHooks.Event.new(
     id: "msg_contract-order-2",
     type: :order_paid,
-    payload: event.payload,
+    data: event.data,
+    occurred_at: event.occurred_at,
     metadata: %{"region" => "eu"}
   )
 
@@ -149,8 +178,8 @@ variant.
 
 No pin, or a pin to version 2, uses the original bytes. An unsupported pin fails
 that endpoint with `:unknown_pinned_version` before a delivery is written. A
-builder error, exception, or nonbinary result fails with `:variant_failed`.
-Repair the pin or builder and dispatch the same event ID again; existing rows
+transform failure or result outside its target contract fails with `:invalid_variant`.
+Repair the pin or transform and dispatch the same event ID again; existing rows
 keep their original bytes. Do not delete delivery history to negotiate a version.
 
 ## Pin a subscription
@@ -181,7 +210,7 @@ bytes after the delivery row exists.
 Enable `test_tracking :on` on the delivery resource and migrate its `test`
 column if it is absent. Call `AshHooks.Delivery.enqueue_test/3` with an endpoint,
 declaration and a named or keyed recovery route. The payload comes from the
-declaration example or explicit `:payload` bytes. The endpoint pin applies by
+declaration example or a typed `:data` override. The endpoint pin applies by
 default. With `:subscription`, pass the caller's `:actor` or `:scope`. The
 subscription must be readable in the same tenant and belong to the endpoint.
 
@@ -193,11 +222,42 @@ subscription must be readable in the same tenant and belong to the endpoint.
   )
 ```
 
-The call returns a pending row. A builder that cannot render the selected
-variant returns `:variant_failed`. Where the queue shares the delivery
+The call returns a pending row. A failing transform returns `:invalid_variant`. Where the queue shares the delivery
 transaction, the job commits with the row. Schedule
 `AshHooks.reconcile_pending/3` for each declaration and tenant to recover rows
 that commit without a job. The separate `test_send/2` call sends synchronously.
+
+## Export the contract
+
+Pass an OTP app or a list of Ash domains to `AshHooks.OpenApi.webhooks/1`.
+In the host's AshOaskit spec module, merge the catalog into the generated
+document.
+
+<!-- not-run: This callback belongs in the host AshOaskit spec module. -->
+```elixir
+def modify_spec(spec), do: AshHooks.OpenApi.merge!(spec, [MyApp.Domain])
+```
+
+Every component describes the full body and has the name `<type>.v<n>`.
+`AshHooks.OpenApi.json_schema/3` returns the RFC 8785 bytes of that same
+component. Names with different content cause a conflict.
+
+## Choose a data type
+
+| Type | Declaration and wire value |
+| --- | --- |
+| String | Set `max_length`, `length_count: :codepoints`, `trim?: false` and `allow_empty?: true`. Set `min_length` for a nonempty string. |
+| Integer | Set `min` and `max` within the JSON safe integer range. JSON integer. |
+| Decimal | Set `precision` and `scale`. The optional minimum is zero. A normal-notation string carries exactly `scale` fraction digits. |
+| Boolean and atom | JSON boolean or a string from the atom's declared `one_of` set. |
+| Date, UTC date-time, UUID | ISO date, UTC date-time with `Z` and the declared precision, or lowercase hyphenated UUID. |
+| Typed struct | Closed object with every field present. Nullable fields use explicit null. |
+| Array | Set `max_length` and disallow nil items. Its item type follows these same rules. |
+| Union | Each variant is a typed struct with a declared tag and tag value. The tagged variant object appears directly. |
+
+Keep contract depth at or below 32, including the envelope. The encoded
+body is limited to 1 MiB. To send tests, use a dedicated endpoint. Test
+messages have the same body and headers as production messages.
 
 ## Next steps
 

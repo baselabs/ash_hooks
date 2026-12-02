@@ -94,6 +94,7 @@ defmodule AshHooks.DeliveryTest do
       outbound :order_paid do
         subscriptions(AshHooks.DeliveryTest.Subscription)
         deliveries(AshHooks.DeliveryTest.Delivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -129,7 +130,7 @@ defmodule AshHooks.DeliveryTest do
   use ExUnit.Case, async: false
 
   alias AshHooks.Delivery, as: DeliveryRuntime
-  alias AshHooks.{Dispatcher, Event}
+  alias AshHooks.Dispatcher
   alias AshHooks.Http.Bounded
   alias AshHooks.Test.{HttpReceiver, Repo}
 
@@ -203,14 +204,15 @@ defmodule AshHooks.DeliveryTest do
   end
 
   defp pending_row!(endpoint, opts \\ []) do
-    {:ok, event} = Event.new(type: :order_paid, payload: Keyword.get(opts, :payload, @payload))
+    {:ok, event} =
+      AshHooks.TestPayload.event(type: :order_paid, body: Keyword.get(opts, :payload, @payload))
 
-    Ash.create!(
+    AshHooks.TestPayload.seed_legacy_delivery!(
       Delivery,
       %{
         event_uuid: event.id,
         event_type: "order_paid",
-        payload: event.payload,
+        payload: event.data.body,
         endpoint_id: endpoint.id,
         signing_mode: opts[:signing_mode]
       },
@@ -554,7 +556,7 @@ defmodule AshHooks.DeliveryTest do
       Ash.update!(ep, %{}, action: :disable, authorize?: false)
 
       row =
-        Ash.create!(
+        AshHooks.TestPayload.seed_legacy_delivery!(
           Delivery,
           %{
             event_uuid: "msg_enq_failed_predl",
@@ -1217,7 +1219,7 @@ defmodule AshHooks.DeliveryTest do
         authorize?: false
       )
 
-      {:ok, event} = Event.new(type: :order_paid, payload: @payload)
+      {:ok, event} = AshHooks.TestPayload.event(type: :order_paid, body: @payload)
       {:ok, _} = Dispatcher.dispatch(Emitter, :order_paid, event)
 
       assert hd(Ash.read!(Delivery, authorize?: false)).signing_mode == :dual
@@ -2203,7 +2205,7 @@ defmodule AshHooks.DeliveryTest do
         authorize?: false
       )
 
-      {:ok, event} = Event.new(type: :order_paid, payload: @payload)
+      {:ok, event} = AshHooks.TestPayload.event(type: :order_paid, body: @payload)
       {:ok, _} = Dispatcher.dispatch(Emitter, :order_paid, event)
       row = hd(Ash.read!(Delivery, authorize?: false))
 
@@ -2229,7 +2231,7 @@ defmodule AshHooks.DeliveryTest do
       ep = endpoint!()
 
       row =
-        Ash.create!(
+        AshHooks.TestPayload.seed_legacy_delivery!(
           Delivery,
           %{
             event_uuid: Ash.UUID.generate(),

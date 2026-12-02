@@ -14,6 +14,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- Declare each outbound payload version with a bounded Ash typed struct.
+  Publishing, dispatch, replay and test admission enforce the typed contract
+  and AshHooks emits the closed Standard Webhooks body. Follow the
+  [typed outbound cutover](UPGRADING.md#typed-outbound-cutover).
+- Export outbound webhook components with `AshHooks.OpenApi`, including
+  canonical standalone JSON Schema.
+
 - Migrate outbound storage for fact correlation, persisted delivery versions,
   and event-log declaration provenance. Enqueue callbacks now receive the
   stored delivery event. Subscription conflicts fail the affected endpoint.

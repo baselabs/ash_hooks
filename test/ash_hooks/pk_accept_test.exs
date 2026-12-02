@@ -150,6 +150,7 @@ defmodule AshHooks.PkAcceptTest do
       outbound :order_paid do
         subscriptions(AshHooks.PkAcceptTest.Subscription)
         deliveries(AshHooks.PkAcceptTest.V7SqliteDelivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -179,6 +180,7 @@ defmodule AshHooks.PkAcceptTest do
       outbound :order_paid do
         subscriptions(AshHooks.PkAcceptTest.Subscription)
         deliveries(AshHooks.PkAcceptTest.WritableIdSqliteDelivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -202,7 +204,7 @@ defmodule AshHooks.PkAcceptTest do
 
   alias Ash.Resource.Info, as: ResourceInfo
   alias Ash.Type.UUID, as: UUIDType
-  alias AshHooks.{Dispatcher, Event, Ingress}
+  alias AshHooks.{Dispatcher, Ingress}
   alias AshHooks.Test.Repo
 
   @deliveries "pk_accept_test_deliveries"
@@ -493,7 +495,7 @@ defmodule AshHooks.PkAcceptTest do
         authorize?: false
       )
 
-      {:ok, event} = Event.new(type: :order_paid, payload: @payload)
+      {:ok, event} = AshHooks.TestPayload.event(type: :order_paid, body: @payload)
       enqueue_calls = :counters.new(1, [])
 
       enqueue = fn _delivery, _event ->
@@ -574,7 +576,7 @@ defmodule AshHooks.PkAcceptTest do
         authorize?: false
       )
 
-      {:ok, event} = Event.new(type: :order_paid, payload: @payload)
+      {:ok, event} = AshHooks.TestPayload.event(type: :order_paid, body: @payload)
 
       assert {:ok, [%{status: :deferred}]} =
                Dispatcher.dispatch(WritableIdEmitter, :order_paid, event)

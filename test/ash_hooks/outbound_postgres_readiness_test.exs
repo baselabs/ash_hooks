@@ -105,6 +105,7 @@ if Code.ensure_loaded?(Oban) do
         outbound :order_paid do
           subscriptions(AshHooks.OutboundPostgresReadinessTest.Subscription)
           deliveries(AshHooks.OutboundPostgresReadinessTest.Delivery)
+          payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
         end
       end
     end
@@ -120,6 +121,7 @@ if Code.ensure_loaded?(Oban) do
         outbound :order_paid do
           subscriptions(AshHooks.OutboundPostgresReadinessTest.Subscription)
           deliveries(AshHooks.OutboundPostgresReadinessTest.Delivery)
+          payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
         end
       end
     end
@@ -249,7 +251,7 @@ if Code.ensure_loaded?(Oban) do
     use ExUnit.Case, async: false
 
     alias AshHooks.Delivery, as: DeliveryRuntime
-    alias AshHooks.{Dispatcher, Event, OutboundBinding, PrimaryKey}
+    alias AshHooks.{Dispatcher, OutboundBinding, PrimaryKey}
     alias AshHooks.OutboundPostgresReadinessTest.Worker
     alias AshHooks.Test.RealReceiver
     alias AshHooks.TestPostgres.Repo
@@ -801,7 +803,11 @@ if Code.ensure_loaded?(Oban) do
         events =
           for index <- 1..5 do
             {:ok, event} =
-              Event.new(type: :order_paid, payload: @payload, id: "recovery-batch-#{index}")
+              AshHooks.TestPayload.event(
+                type: :order_paid,
+                body: @payload,
+                id: "recovery-batch-#{index}"
+              )
 
             assert {:ok, [%{status: :deferred}]} =
                      Dispatcher.dispatch(Emitter, :order_paid, event)
@@ -1220,7 +1226,7 @@ if Code.ensure_loaded?(Oban) do
     end
 
     defp event! do
-      {:ok, event} = Event.new(type: :order_paid, payload: @payload)
+      {:ok, event} = AshHooks.TestPayload.event(type: :order_paid, body: @payload)
       event
     end
 

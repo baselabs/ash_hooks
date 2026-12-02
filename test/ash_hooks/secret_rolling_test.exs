@@ -245,10 +245,10 @@ defmodule AshHooks.SecretRollingTest do
                now: now
              )
 
-    {:ok, event} = AshHooks.Event.new(type: :order_paid, payload: @payload)
+    {:ok, event} = AshHooks.TestPayload.event(type: :order_paid, body: @payload)
 
     row =
-      Ash.create!(
+      AshHooks.TestPayload.seed_legacy_delivery!(
         Delivery,
         %{
           event_uuid: event.id,

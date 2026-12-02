@@ -722,7 +722,7 @@ defmodule AshHooks.Test.LegacyKeyLifecycleCases do
 
   defp deliver(ctx, endpoint, mode, opts \\ []) do
     row =
-      Ash.create!(
+      AshHooks.TestPayload.seed_legacy_delivery!(
         ctx.delivery,
         %{
           event_uuid: "msg_" <> Ash.UUID.generate(),

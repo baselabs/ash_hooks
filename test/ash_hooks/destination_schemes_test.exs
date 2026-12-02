@@ -299,7 +299,7 @@ defmodule AshHooks.DestinationSchemeCases do
   defp params(url), do: %{url: url, secret_ref: "scheme-test"}
 
   defp pending!(resource, endpoint) do
-    Ash.create!(
+    AshHooks.TestPayload.seed_legacy_delivery!(
       resource,
       %{
         endpoint_id: endpoint.id,

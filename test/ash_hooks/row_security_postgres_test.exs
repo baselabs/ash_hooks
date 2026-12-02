@@ -75,7 +75,7 @@ defmodule AshHooks.RowSecurityPostgresTest do
                )
              end)
 
-    {:ok, event} = AshHooks.Event.new(type: :event, payload: "{}")
+    {:ok, event} = AshHooks.TestPayload.event(type: :event, body: "{}")
 
     assert {:ok, []} =
              AshHooks.dispatch(context.emitter, :event, event, tenant: tenant)

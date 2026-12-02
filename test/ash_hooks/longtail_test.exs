@@ -67,16 +67,24 @@ defmodule AshHooks.LongTailTest do
 
   describe "Event.new edges" do
     test "a map of attrs builds like the keyword form" do
-      assert {:ok, event} = AshHooks.Event.new(%{type: :order_paid, payload: ~s({"a": 1})})
+      assert {:ok, event} =
+               AshHooks.Event.new(%{
+                 type: :order_paid,
+                 data: %AshHooks.TestPayload{body: ~s({"a": 1})},
+                 occurred_at: AshHooks.TestPayload.occurred_at()
+               })
+
       assert event.type == "order_paid"
     end
 
     test "an event without an id gets a generated msg_ id" do
-      assert {:ok, event} = AshHooks.Event.new(type: :order_paid, payload: ~s({"a": 1}))
+      assert {:ok, event} = AshHooks.TestPayload.event(type: :order_paid, body: ~s({"a": 1}))
       assert String.starts_with?(event.id, "msg_")
 
       # the explicit id: nil takes the same generation arm
-      assert {:ok, event2} = AshHooks.Event.new(id: nil, type: :order_paid, payload: ~s({"a": 1}))
+      assert {:ok, event2} =
+               AshHooks.TestPayload.event(id: nil, type: :order_paid, body: ~s({"a": 1}))
+
       assert String.starts_with?(event2.id, "msg_")
     end
   end

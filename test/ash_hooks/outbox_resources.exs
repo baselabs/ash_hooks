@@ -132,10 +132,10 @@ end
 
 defmodule AshHooks.OutboxFixtures.SQLite.Runtime do
   def build(record, _context) do
-    AshHooks.Event.new(id: "msg_record_" <> record.id, type: :changed, payload: record.value)
+    AshHooks.TestPayload.event(id: "msg_record_" <> record.id, type: :changed, body: record.value)
   end
 
-  def variant(event), do: AshHooks.OutboxProcess.variant(event)
+  def variant(data, context), do: AshHooks.OutboxProcess.variant(data, context)
 
   def trigger(row, tenant) do
     case Application.get_env(:ash_hooks, __MODULE__) do
@@ -455,6 +455,12 @@ defmodule AshHooks.OutboxFixtures.SQLite.Emitter do
               build: {AshHooks.OutboxProcess, :build_representations}}
     end
 
+    create :publish_invalid_both do
+      change {AshHooks.Changes.Publish,
+              outbox: AshHooks.OutboxFixtures.SQLite.Outbox,
+              build: {AshHooks.OutboxProcess, :build_invalid_representations}}
+    end
+
     create :outer do
       argument :inner_kind, :atom, constraints: [one_of: [:normal, :bulk, :atomic]]
       argument :inner_id, :uuid
@@ -469,12 +475,11 @@ defmodule AshHooks.OutboxFixtures.SQLite.Emitter do
       deliveries AshHooks.OutboxFixtures.SQLite.Delivery
       events AshHooks.OutboxFixtures.SQLite.EventLog
       version 2
-      example "catalog sample"
 
-      payload_versions %{
-        1 => {AshHooks.OutboxFixtures.SQLite.Runtime, :variant},
-        2 => {AshHooks.OutboxFixtures.SQLite.Runtime, :variant}
-      }
+      payload_version 1, data: AshHooks.TestPayload, example: %{body: "catalog sample"}
+      payload_version 2, data: AshHooks.TestPayload, example: %{body: "catalog sample"}
+      transform from: 1, to: 2, with: {AshHooks.OutboxFixtures.SQLite.Runtime, :variant}
+      transform from: 2, to: 1, with: {AshHooks.OutboxFixtures.SQLite.Runtime, :variant}
     end
 
     outbound :changed_v2 do
@@ -484,16 +489,22 @@ defmodule AshHooks.OutboxFixtures.SQLite.Emitter do
       wire_id :derived
       wildcard :exclude
       version 2
+      payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
+      payload_version 2, data: AshHooks.TestPayload, example: %{body: "sample"}
+      transform from: 1, to: 2, with: {AshHooks.TestPayload, :transform}
+      transform from: 2, to: 1, with: {AshHooks.TestPayload, :transform}
     end
 
     outbound :untracked do
       subscriptions AshHooks.OutboxFixtures.SQLite.Subscription
       deliveries AshHooks.OutboxFixtures.UntrackedDelivery
+      payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
     end
 
     outbound :changed_alt do
       subscriptions AshHooks.OutboxFixtures.SQLite.Subscription
       deliveries AshHooks.OutboxFixtures.SQLite.Delivery
+      payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
     end
   end
 end
@@ -513,10 +524,10 @@ end
 
 defmodule AshHooks.OutboxFixtures.Postgres.Runtime do
   def build(record, _context) do
-    AshHooks.Event.new(id: "msg_record_" <> record.id, type: :changed, payload: record.value)
+    AshHooks.TestPayload.event(id: "msg_record_" <> record.id, type: :changed, body: record.value)
   end
 
-  def variant(event), do: AshHooks.OutboxProcess.variant(event)
+  def variant(data, context), do: AshHooks.OutboxProcess.variant(data, context)
 
   def trigger(row, tenant) do
     case Application.get_env(:ash_hooks, __MODULE__) do
@@ -837,6 +848,12 @@ defmodule AshHooks.OutboxFixtures.Postgres.Emitter do
               build: {AshHooks.OutboxProcess, :build_representations}}
     end
 
+    create :publish_invalid_both do
+      change {AshHooks.Changes.Publish,
+              outbox: AshHooks.OutboxFixtures.Postgres.Outbox,
+              build: {AshHooks.OutboxProcess, :build_invalid_representations}}
+    end
+
     create :outer do
       argument :inner_kind, :atom, constraints: [one_of: [:normal, :bulk, :atomic]]
       argument :inner_id, :uuid
@@ -851,12 +868,11 @@ defmodule AshHooks.OutboxFixtures.Postgres.Emitter do
       deliveries AshHooks.OutboxFixtures.Postgres.Delivery
       events AshHooks.OutboxFixtures.Postgres.EventLog
       version 2
-      example "catalog sample"
 
-      payload_versions %{
-        1 => {AshHooks.OutboxFixtures.Postgres.Runtime, :variant},
-        2 => {AshHooks.OutboxFixtures.Postgres.Runtime, :variant}
-      }
+      payload_version 1, data: AshHooks.TestPayload, example: %{body: "catalog sample"}
+      payload_version 2, data: AshHooks.TestPayload, example: %{body: "catalog sample"}
+      transform from: 1, to: 2, with: {AshHooks.OutboxFixtures.Postgres.Runtime, :variant}
+      transform from: 2, to: 1, with: {AshHooks.OutboxFixtures.Postgres.Runtime, :variant}
     end
 
     outbound :changed_v2 do
@@ -866,16 +882,22 @@ defmodule AshHooks.OutboxFixtures.Postgres.Emitter do
       wire_id :derived
       wildcard :exclude
       version 2
+      payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
+      payload_version 2, data: AshHooks.TestPayload, example: %{body: "sample"}
+      transform from: 1, to: 2, with: {AshHooks.TestPayload, :transform}
+      transform from: 2, to: 1, with: {AshHooks.TestPayload, :transform}
     end
 
     outbound :untracked do
       subscriptions AshHooks.OutboxFixtures.Postgres.Subscription
       deliveries AshHooks.OutboxFixtures.UntrackedDelivery
+      payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
     end
 
     outbound :changed_alt do
       subscriptions AshHooks.OutboxFixtures.Postgres.Subscription
       deliveries AshHooks.OutboxFixtures.Postgres.Delivery
+      payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
     end
   end
 end

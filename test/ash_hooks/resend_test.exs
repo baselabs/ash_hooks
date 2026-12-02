@@ -192,7 +192,7 @@ defmodule AshHooks.ResendTest do
   end
 
   defp dead_row!(endpoint, event_uuid, opts \\ []) do
-    Ash.create!(
+    AshHooks.TestPayload.seed_legacy_delivery!(
       Delivery,
       %{
         event_uuid: event_uuid,
@@ -283,7 +283,7 @@ defmodule AshHooks.ResendTest do
     endpoint = endpoint!()
 
     row =
-      Ash.create!(
+      AshHooks.TestPayload.seed_legacy_delivery!(
         Delivery,
         %{
           event_uuid: "msg_resend_pending",
@@ -325,7 +325,7 @@ defmodule AshHooks.ResendTest do
     assert {:error, :requested_by_required} = DeliveryRuntime.resend(row)
 
     plain =
-      Ash.create!(
+      AshHooks.TestPayload.seed_legacy_delivery!(
         PlainDelivery,
         %{
           event_uuid: "msg_resend_plain",

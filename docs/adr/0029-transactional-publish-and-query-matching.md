@@ -47,3 +47,10 @@ Batch publish upserts each representation in one transaction. An implicit
 version is excluded from retry comparison. Subscription queries and the final
 row check both carry the declaration's wildcard policy.
 See [ADR 0034](0034-event-representations-and-declaration-migration.md).
+
+## Amendment for typed outbound payloads
+
+Publication resolves the previously accepted base version before validating a
+retry. Batch preparation checks every entry before any upsert. A refusal
+rolls back a joined producer transaction. See
+[ADR 0035](0035-typed-outbound-payloads-and-the-owned-envelope.md).

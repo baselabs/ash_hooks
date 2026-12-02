@@ -75,7 +75,9 @@ defmodule AshHooks.CoverageSurfaceTest do
             use Ash.Resource, data_layer: Ash.DataLayer.Ets, extensions: [AshHooks]
 
             webhooks do
-              outbound :outgoing
+              outbound :outgoing do
+                payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
+              end
             end
           end,
           Macro.Env.location(__ENV__)
@@ -102,7 +104,7 @@ defmodule AshHooks.CoverageSurfaceTest do
     assert provider.verify_signature("body", %{}, "secret") == :ok
     assert provider.parse_event_type(%{}) == {:ok, :checked}
 
-    assert {:ok, %AshHooks.Event{type: :checked, payload: %{}}} =
+    assert {:ok, %AshHooks.Provider.Event{type: :checked, payload: %{}}} =
              provider.handle_event(:checked, %{})
   end
 
@@ -127,14 +129,14 @@ defmodule AshHooks.CoverageSurfaceTest do
       provider.put_outcome(outcome)
       result = provider.handle_event(:checked, %{})
 
-      assert match?({:ok, %AshHooks.Event{}}, result) or match?({:error, _}, result) or
+      assert match?({:ok, %AshHooks.Provider.Event{}}, result) or match?({:error, _}, result) or
                match?({:error, _, _}, result)
 
       assert_received {:handled, :checked, %{}}
     end
 
     provider.cleanup()
-    assert {:ok, %AshHooks.Event{}} = provider.handle_event(:checked, %{})
+    assert {:ok, %AshHooks.Provider.Event{}} = provider.handle_event(:checked, %{})
     mac = :crypto.mac(:hmac, :sha256, "secret", "body") |> Base.encode16(case: :lower)
     assert provider.verify_signature("body", %{signature: mac}, "secret") == :ok
   end

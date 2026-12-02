@@ -27,7 +27,8 @@ defmodule AshHooks.IngressTest do
     def parse_event_type(%{"kind" => "exit"}), do: exit(:parse_failure)
     def parse_event_type(%{"kind" => "throw"}), do: throw(:parse_failure)
     @impl true
-    def handle_event(type, payload), do: {:ok, %AshHooks.Event{type: type, payload: payload}}
+    def handle_event(type, payload),
+      do: {:ok, %AshHooks.Provider.Event{type: type, payload: payload}}
   end
 
   defmodule ResultProvider do

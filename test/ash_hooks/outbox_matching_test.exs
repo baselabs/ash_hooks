@@ -153,6 +153,7 @@ for {name, layer, shape} <- [
           outbound :changed do
             subscriptions unquote(subscription)
             deliveries AshHooks.OutboxFixtures.SQLite.Delivery
+            payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
           end
         end
       end
@@ -230,6 +231,7 @@ for {namespace, layer, repo, table} <- [
           outbound :changed do
             subscriptions unquote(subscription)
             deliveries unquote(delivery)
+            payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
           end
         end
       end
@@ -684,7 +686,10 @@ for {test_module, namespace} <- [
 
         if @send_path == :test do
           assert {:ok, %{status: :dead_letter}} =
-                   Delivery.test_send(endpoint, Keyword.put(config, :type, :changed))
+                   Delivery.test_send(
+                     endpoint,
+                     Keyword.put(config, :declaration, {f.emitter, :changed})
+                   )
         else
           event = Cases.event()
 
@@ -781,15 +786,20 @@ for {test_module, namespace} <- [
 
       assert {:ok, %{status: :succeeded}} =
                AshHooks.Delivery.test_send(endpoint,
-                 type: :changed,
-                 deliveries: f.delivery,
+                 declaration:
+                   AshHooks.TestPayload.probe(
+                     endpoint,
+                     f.delivery,
+                     :changed
+                   ),
+                 occurred_at: AshHooks.TestPayload.occurred_at(),
                  attempts: Attempt,
                  tenant: "tenant-a",
                  secret_resolver: {AshHooks.OutboxProcess, :secret},
                  ssrf_check: &AshHooks.Ssrf.registration_safe?/1,
-                 http_opts: [validate_destination: false, timeout: 1_000],
-                 attempt_timeout: 3_000,
-                 finalization_allowance: 1_000
+                 http_opts: [validate_destination: false, timeout: 1000],
+                 attempt_timeout: 3000,
+                 finalization_allowance: 1000
                )
 
       assert_receive {:http_received, _request}, 5_000

@@ -77,10 +77,10 @@ AshHooks.Ingress.ingest(MyApp.WebhookLedger, :orders, Jason.encode!(conn.body_pa
 
 ## Persist outbound work before sending
 
-- Create events with `AshHooks.Event.new/1`. Serialize the payload once and
-  preserve its bytes. Use nonempty UTF-8 event names up to 255 bytes with no
-  surrounding whitespace. Use `AshHooks.Type.EventType` for host-defined
-  outbound ledger attributes.
+- Declare payload versions as bounded `Ash.TypedStruct` types with exact
+  examples. Construct events with `AshHooks.Event.new/1`, typed `data`, and
+  the durable fact's UTC `occurred_at`. Keep the type in snake_case segments.
+  Use `AshHooks.Type.EventType` for host-owned outbound ledger attributes.
 - Derive the event ID from the logical event and its revision where needed.
   Reuse it on retry. Avoid dots, whitespace, and control characters in IDs.
 - Add `AshHooks` to the emitting resource and declare `outbound` with its
@@ -109,9 +109,9 @@ AshHooks.Ingress.ingest(MyApp.WebhookLedger, :orders, Jason.encode!(conn.body_pa
   explicit wildcard policy for every derived declaration.
 - Enable subscription `version_pinning :on` to store per-type and default pins.
   Enqueue from the durable delivery row's bytes and version. Outbox replays of
-  already admitted rows do not need a builder.
-- Use `AshHooks.Delivery.enqueue_test/3` for a catalog example or explicit
-  payload in an action transaction. Give it a recoverable enqueue route and
+  already admitted rows use the stored message.
+- Use `AshHooks.Delivery.enqueue_test/3` for a catalog example or typed
+  data override in an action transaction. Give it a recoverable enqueue route and
   schedule declaration and tenant reconciliation.
 - Write literal subscription filter maps and event types. Compute values in
   a non-atomic action when they depend on the current row. Avoid the

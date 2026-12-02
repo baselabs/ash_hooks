@@ -141,7 +141,7 @@ defmodule AshHooks.OutboundOptionsTest do
       )
 
     row =
-      Ash.create!(
+      AshHooks.TestPayload.seed_legacy_delivery!(
         Delivery,
         %{
           event_uuid: AshHooks.Signing.generate_msg_id(),

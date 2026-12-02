@@ -60,8 +60,13 @@ defmodule AshHooks.RowSecurityTest do
                assert {:error, :inside_transaction} =
                         AshHooks.Delivery.test_send(
                           struct(context.endpoint, id: Ash.UUID.generate()),
-                          deliveries: context.delivery,
-                          type: :event,
+                          declaration:
+                            AshHooks.TestPayload.probe(
+                              struct(context.endpoint, id: Ash.UUID.generate()),
+                              context.delivery,
+                              :event
+                            ),
+                          occurred_at: AshHooks.TestPayload.occurred_at(),
                           tenant: "tenant_a"
                         )
 

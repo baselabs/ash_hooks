@@ -462,7 +462,16 @@ defmodule AshHooks.Test.RowSecurityCases do
               deliveries(unquote(ctx.delivery))
               events(unquote(ctx.event_log))
               version(3)
-              payload_versions(%{1 => {AshHooks.Test.RowSecurityCases, :replay_variant}})
+              payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
+              payload_version 2, data: AshHooks.TestPayload, example: %{body: "sample"}
+              payload_version 3, data: AshHooks.TestPayload, example: %{body: "sample"}
+
+              transform from: 1, to: 2, with: {AshHooks.TestPayload, :transform}
+              transform from: 1, to: 3, with: {AshHooks.TestPayload, :transform}
+              transform from: 2, to: 1, with: {AshHooks.TestPayload, :transform}
+              transform from: 2, to: 3, with: {AshHooks.TestPayload, :transform}
+              transform from: 3, to: 1, with: {AshHooks.TestPayload, :transform}
+              transform from: 3, to: 2, with: {AshHooks.TestPayload, :transform}
             end
           end
         end
@@ -750,10 +759,6 @@ defmodule AshHooks.Test.RowSecurityCases do
     end
   end
 
-  def replay_variant(event) do
-    {:ok, Jason.encode!(%{store: event.metadata["store"], source_version: event.version})}
-  end
-
   def filtered_replay(ctx) do
     tenant = "tenant_a"
 
@@ -763,7 +768,8 @@ defmodule AshHooks.Test.RowSecurityCases do
     ]
 
     for {id, metadata} <- events do
-      {:ok, event} = AshHooks.Event.new(id: id, type: :event, payload: "base", metadata: metadata)
+      {:ok, event} =
+        AshHooks.TestPayload.event(id: id, type: :event, body: "base", metadata: metadata)
 
       # Recovered outbox events carry their persisted version on the struct.
       assert {:ok, []} =
@@ -818,7 +824,7 @@ defmodule AshHooks.Test.RowSecurityCases do
 
     assert row.event_uuid == "replay-s1"
     assert row.endpoint_id == endpoint.id
-    assert row.payload == Jason.encode!(%{store: "s1", source_version: 2})
+    assert row.payload == AshHooks.TestPayload.wire(:event, "base", 1)
 
     assert {:ok, %{records: []}} =
              Delivery.list(ctx.delivery, tenant: other_tenant, authorize?: false)
@@ -830,7 +836,8 @@ defmodule AshHooks.Test.RowSecurityCases do
                  %{
                    event_uuid: "legacy-replay",
                    event_type: "event",
-                   payload: "base",
+                   payload: AshHooks.TestPayload.wire(:event, "base", 3),
+                   version: 3,
                    dispatch_source: OutboundBinding.source(ctx.emitter, :event, ctx.endpoint)
                  },
                  action: :record,
@@ -854,7 +861,8 @@ defmodule AshHooks.Test.RowSecurityCases do
     seeded = seed(ctx)
 
     for {tenant, _endpoint} <- seeded do
-      {:ok, event} = AshHooks.Event.new(type: :event, payload: Jason.encode!(%{tenant: tenant}))
+      {:ok, event} =
+        AshHooks.TestPayload.event(type: :event, body: Jason.encode!(%{tenant: tenant}))
 
       assert {:ok, [%{status: :deferred}]} =
                Dispatcher.dispatch(ctx.emitter, :event, event, tenant: tenant)
@@ -918,7 +926,13 @@ defmodule AshHooks.Test.RowSecurityCases do
       assert {:ok, 0} = Endpoint.expire_previous_secrets(ctx.endpoint, tenant: tenant)
 
       assert {:ok, %{delivery: synthetic}} =
-               Delivery.test_send(endpoint, Keyword.merge(config, type: :event, tenant: tenant))
+               Delivery.test_send(
+                 endpoint,
+                 Keyword.merge(config,
+                   declaration: AshHooks.TestPayload.probe(endpoint, ctx.delivery, :event),
+                   tenant: tenant
+                 )
+               )
 
       assert synthetic.tenant_id == tenant
 
@@ -1243,7 +1257,7 @@ defmodule AshHooks.Test.RowSecurityCases do
   defp seed_history_row(ctx, endpoint, tenant, event_uuid, reader_id, second) do
     time = history_time(second)
     test? = rem(second, 2) == 1
-    delivery_input = Map.put(delivery_input(endpoint, event_uuid), :test, test?)
+    delivery_input = Map.put(delivery_input(ctx, endpoint, event_uuid), :test, test?)
 
     delivery =
       insert_history_row(ctx.delivery, tenant, :dispatch, delivery_input, %{
@@ -1331,7 +1345,9 @@ defmodule AshHooks.Test.RowSecurityCases do
       end
 
     for {tenant, ids} <- endpoints do
-      {:ok, event} = AshHooks.Event.new(type: :event, payload: Jason.encode!(%{tenant: tenant}))
+      {:ok, event} =
+        AshHooks.TestPayload.event(type: :event, body: Jason.encode!(%{tenant: tenant}))
+
       assert {:ok, results} = Dispatcher.dispatch(ctx.emitter, :event, event, tenant: tenant)
       assert Enum.sort(Enum.map(results, & &1.endpoint_id)) == Enum.sort(ids)
       assert Enum.all?(results, &(&1.status == :deferred))
@@ -1346,7 +1362,8 @@ defmodule AshHooks.Test.RowSecurityCases do
 
   def enqueue_repair(ctx) do
     for {tenant, endpoint} <- seed(ctx) do
-      {:ok, event} = AshHooks.Event.new(type: :event, payload: Jason.encode!(%{tenant: tenant}))
+      {:ok, event} =
+        AshHooks.TestPayload.event(type: :event, body: Jason.encode!(%{tenant: tenant}))
 
       config = [
         deliveries: ctx.delivery,
@@ -1683,7 +1700,8 @@ defmodule AshHooks.Test.RowSecurityCases do
     on_exit(fn -> :telemetry.detach(handler) end)
 
     for {tenant, _endpoint} <- seeded do
-      {:ok, event} = AshHooks.Event.new(type: :event, payload: Jason.encode!(%{tenant: tenant}))
+      {:ok, event} =
+        AshHooks.TestPayload.event(type: :event, body: Jason.encode!(%{tenant: tenant}))
 
       assert {:ok, [%{status: :created}]} =
                Dispatcher.dispatch(ctx.emitter, :event, event,
@@ -2108,7 +2126,8 @@ defmodule AshHooks.Test.RowSecurityCases do
     end
 
     defp enqueue_event(ctx, tenant) do
-      {:ok, event} = AshHooks.Event.new(type: :event, payload: Jason.encode!(%{tenant: tenant}))
+      {:ok, event} =
+        AshHooks.TestPayload.event(type: :event, body: Jason.encode!(%{tenant: tenant}))
 
       assert {:ok, [%{status: :created}]} =
                Dispatcher.dispatch(ctx.emitter, :event, event,
@@ -2281,10 +2300,14 @@ defmodule AshHooks.Test.RowSecurityCases do
       assert_receive {:span, %{pid: child, context: ^context}} when child != parent
 
       assert {:error, :endpoint_not_live} =
-               Delivery.test_send(
-                 struct(ctx.endpoint, id: Ash.UUID.generate()),
-                 type: :event,
-                 deliveries: ctx.delivery,
+               Delivery.test_send(struct(ctx.endpoint, id: Ash.UUID.generate()),
+                 declaration:
+                   AshHooks.TestPayload.probe(
+                     struct(ctx.endpoint, id: Ash.UUID.generate()),
+                     ctx.delivery,
+                     :event
+                   ),
+                 occurred_at: AshHooks.TestPayload.occurred_at(),
                  tenant: tenant
                )
     end
@@ -2803,7 +2826,7 @@ defmodule AshHooks.Test.RowSecurityCases do
   defp failing_package_write(ctx, endpoint, tenant, event_uuid) do
     AshHooks.Phase.run(ctx.delivery, tenant, fn ->
       ctx.delivery
-      |> Ash.Changeset.for_create(:dispatch, delivery_input(endpoint, event_uuid),
+      |> Ash.Changeset.for_create(:dispatch, delivery_input(ctx, endpoint, event_uuid),
         authorize?: false,
         tenant: tenant
       )
@@ -2819,18 +2842,20 @@ defmodule AshHooks.Test.RowSecurityCases do
   end
 
   defp host_delivery(ctx, endpoint, tenant, event_uuid \\ Ash.UUID.generate()) do
-    Ash.create!(ctx.delivery, delivery_input(endpoint, event_uuid),
+    Ash.create!(ctx.delivery, delivery_input(ctx, endpoint, event_uuid),
       action: :dispatch,
       authorize?: false,
       tenant: tenant
     )
   end
 
-  defp delivery_input(endpoint, event_uuid) do
+  defp delivery_input(ctx, endpoint, event_uuid) do
     %{
       event_uuid: event_uuid,
       event_type: "event",
-      payload: "{}",
+      payload: AshHooks.TestPayload.wire(:event, "{}", 3),
+      payload_version: 3,
+      dispatch_source: OutboundBinding.source(ctx.emitter, :event, ctx.endpoint),
       endpoint_id: endpoint.id
     }
   end
@@ -2931,7 +2956,7 @@ defmodule AshHooks.Test.RowSecurityCases do
 
   defp assert_inline_refusal(ctx, tenant) do
     {:ok, event} =
-      AshHooks.Event.new(type: :event, payload: Jason.encode!(%{tenant: tenant}))
+      AshHooks.TestPayload.event(type: :event, body: Jason.encode!(%{tenant: tenant}))
 
     enqueue = fn row, _event ->
       Delivery.run(%{"tenant" => tenant, "delivery_pk" => PrimaryKey.encode(row)},
@@ -2980,7 +3005,8 @@ defmodule AshHooks.Test.RowSecurityCases do
     seeded = seed(ctx)
 
     for {tenant, _endpoint} <- seeded do
-      {:ok, event} = AshHooks.Event.new(type: :event, payload: Jason.encode!(%{tenant: tenant}))
+      {:ok, event} =
+        AshHooks.TestPayload.event(type: :event, body: Jason.encode!(%{tenant: tenant}))
 
       assert {:ok, [%{status: :deferred}]} =
                Dispatcher.dispatch(ctx.emitter, :event, event, tenant: tenant)
@@ -3197,8 +3223,13 @@ defmodule AshHooks.Test.RowSecurityCases do
 
       assert {:error, :inside_transaction} =
                Delivery.test_send(struct(ctx.endpoint, id: row.endpoint_id),
-                 type: :event,
-                 deliveries: ctx.delivery,
+                 declaration:
+                   AshHooks.TestPayload.probe(
+                     struct(ctx.endpoint, id: row.endpoint_id),
+                     ctx.delivery,
+                     :event
+                   ),
+                 occurred_at: AshHooks.TestPayload.occurred_at(),
                  tenant: tenant
                )
     after

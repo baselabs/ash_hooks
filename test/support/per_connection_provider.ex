@@ -14,5 +14,5 @@ defmodule AshHooks.TestPerConnectionProvider do
   def parse_event_type(_payload), do: {:ok, :checked}
 
   def handle_event(event_type, payload),
-    do: {:ok, %AshHooks.Event{type: event_type, payload: payload}}
+    do: {:ok, %AshHooks.Provider.Event{type: event_type, payload: payload}}
 end

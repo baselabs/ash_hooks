@@ -26,9 +26,10 @@ defmodule AshHooks.OutboxProcess do
     end
   end
 
-  def variant(%{payload: "catalog sample"}), do: {:error, :required_input_missing}
+  def variant(%{body: body}, _context) when body in ["catalog sample", "invalid variant"],
+    do: {:error, :required_input_missing}
 
-  def variant(event) do
+  def variant(data, _context) do
     count = Process.get(:outbox_builder_calls, 0) + 1
     Process.put(:outbox_builder_calls, count)
 
@@ -36,7 +37,7 @@ defmodule AshHooks.OutboxProcess do
       do: send(observer, {:outbox_builder, self()})
 
     if count == 2, do: checkpoint(:mid_fanout)
-    {:ok, "v2:" <> event.payload}
+    {:ok, %{data | body: "v2:" <> data.body}}
   end
 
   def admit(runtime, row, event) do
@@ -120,16 +121,27 @@ defmodule AshHooks.OutboxProcess do
     emitter = record.__struct__
 
     with {:ok, event} <- build_revision(record, context) do
-      typed = %{event | type: "changed_v2", payload: "typed " <> event.payload}
+      typed = %{
+        event
+        | type: "changed_v2",
+          data: %{event.data | body: "typed " <> event.data.body}
+      }
+
       {:ok, [{{emitter, :changed}, event}, {{emitter, :changed_v2}, typed}]}
     end
   end
 
+  def build_invalid_representations(record, context) do
+    with {:ok, [first, {declaration, second}]} <- build_representations(record, context) do
+      {:ok, [first, {declaration, %{second | data: %{body: "untyped"}}}]}
+    end
+  end
+
   def build_revision(record, _context) do
-    AshHooks.Event.new(
+    AshHooks.TestPayload.event(
       id: "msg_revision_" <> record.id,
       type: :changed,
-      payload: record.value
+      body: record.value
     )
   end
 
@@ -262,8 +274,11 @@ defmodule AshHooks.OutboxProcess do
 
       :builder_removed ->
         redeploy(emitter, fn
-          {:payload_versions, meta, [_builders]} -> {:payload_versions, meta, [{:%{}, [], []}]}
-          node -> node
+          {:transform, meta, [opts]} ->
+            {:transform, meta, [Keyword.put(opts, :with, {__MODULE__, :unavailable_transform})]}
+
+          node ->
+            node
         end)
 
         :done = AshHooks.fanout(outbox, event.id, tenant: "tenant-a")

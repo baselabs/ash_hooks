@@ -199,6 +199,7 @@ defmodule AshHooks.SubscriptionFilterTest do
       outbound :order_paid do
         subscriptions(AshHooks.SubscriptionFilterTest.Subscription)
         deliveries(AshHooks.SubscriptionFilterTest.Delivery)
+        payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       end
     end
   end
@@ -324,9 +325,9 @@ defmodule AshHooks.SubscriptionFilterTest do
 
   defp dispatch!(metadata) do
     {:ok, event} =
-      AshHooks.Event.new(
+      AshHooks.TestPayload.event(
         type: "order_paid",
-        payload: Jason.encode!(%{"order" => 1}),
+        body: Jason.encode!(%{"order" => 1}),
         metadata: metadata
       )
 
