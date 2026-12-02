@@ -156,9 +156,9 @@ keep their original bytes. Do not delete delivery history to negotiate a version
 ## Pin a subscription
 
 Set `version_pinning :on` in the subscription DSL. Generate the migration for
-its nullable `pinned_payload_version` and embedded `payload_pins` array.
+its nullable `pinned_payload_version` and `payload_pins` array of typed maps.
 Accept the attributes in the host's subscription write actions. Each list
-contains up to 64 entries with a distinct `event_type` and positive `version`.
+contains up to 64 maps with a distinct `event_type` and positive `version`.
 
 <!-- not-run: These attributes belong in the host subscription action input. -->
 ```elixir

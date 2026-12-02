@@ -211,7 +211,7 @@ defmodule AshHooks.Subscription do
         type: {:in, [:off, :on]},
         default: :off,
         doc: """
-        Injects a subscription-wide version and up to 64 per-type payload pins.
+        Injects a subscription-wide version and up to 64 typed payload pin maps.
         Per-type pins take precedence. Each event type may appear once.
         Declaring `:on` requires a migration for both columns.
         """

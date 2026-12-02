@@ -82,7 +82,7 @@ deploying 4.0.0 resource code.
 | `AshHooks.OutboundOutbox` | Add nullable text `fact_id` (up to 255 bytes). |
 | `AshHooks.OutboundDelivery` | Add nullable text `fact_id` and nullable integer `payload_version`. |
 | `AshHooks.OutboundEvent` | Add nullable text `fact_id` and non-null text `dispatch_source`. |
-| `AshHooks.Subscription` with `version_pinning :on` | Add nullable integer `pinned_payload_version` and the data layer's embedded array column for `payload_pins`. Generate the column from the Ash resource. |
+| `AshHooks.Subscription` with `version_pinning :on` | Add nullable integer `pinned_payload_version` and the data layer's array-of-maps column for `payload_pins`. Generate the column from the Ash resource. |
 
 Keep `fact_id` and delivery `payload_version` null on existing rows. Their
 saved payload bytes remain authoritative. Keep all current event IDs, unique

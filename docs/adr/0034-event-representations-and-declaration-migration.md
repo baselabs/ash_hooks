@@ -57,6 +57,9 @@ version still supply their saved bytes. Event-log replay checks the recorded
 declaration source. Replay of a missing delivery admits a new row under the
 current pins and retains the original wire ID.
 
+A subscription stores its per-type pins as typed maps. Each pin has a
+distinct event type and a positive version.
+
 The highest eligible pin rank for each endpoint is a per-type subscription
 pin, a subscription-wide pin, the endpoint pin, then the base version of the
 bytes already accepted. At the highest rank, disagreement on version or

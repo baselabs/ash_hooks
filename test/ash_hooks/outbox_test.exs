@@ -2069,7 +2069,12 @@ for {module, namespace} <- [
       end
 
       subscribe.(endpoint, 99, [])
-      winner = subscribe.(endpoint, 99, [%{event_type: "changed", version: 1}])
+      winner = subscribe.(endpoint, 99, [%{"event_type" => "changed", "version" => 1}])
+      assert winner.payload_pins == [%{event_type: "changed", version: 1}]
+
+      [stored] = Enum.filter(Cases.rows(f, :subscription), &(&1.id == winner.id))
+      assert stored.payload_pins == winner.payload_pins
+
       assert {:ok, :accepted} = Cases.publish(f, event)
       assert :done = Cases.fanout(f, event.id)
 
@@ -2088,9 +2093,9 @@ for {module, namespace} <- [
 
       assert other_id == other.id
 
-      assert_raise Ash.Error.Invalid, fn ->
+      assert_raise Ash.Error.Invalid, ~r/payload pins must have distinct event types/, fn ->
         subscribe.(other, nil, [
-          %{event_type: "changed", version: 1},
+          %{"event_type" => "changed", "version" => 1},
           %{event_type: "changed", version: 2}
         ])
       end

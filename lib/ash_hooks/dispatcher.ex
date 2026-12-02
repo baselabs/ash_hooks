@@ -537,7 +537,7 @@ defmodule AshHooks.Dispatcher do
   defp live_enqueue_lease?(nil, _now), do: false
   defp live_enqueue_lease?(lease, now), do: DateTime.compare(lease, now) == :gt
 
-  defp result(endpoint, subscription, status, error \\ nil) do
+  defp result(endpoint, subscription, status, error) do
     %{
       endpoint_id: PrimaryKey.scalar!(endpoint),
       subscription_id: PrimaryKey.scalar!(subscription),
@@ -843,7 +843,14 @@ defmodule AshHooks.Dispatcher do
   @doc false
   def payload_pin(subscription, endpoint, event, entity) do
     pins = Map.get(subscription || %{}, :payload_pins) || []
-    pin = Enum.find_value(pins, fn pin -> if pin.event_type == event.type, do: pin.version end)
+    type = event.type
+
+    pin =
+      Enum.find_value(pins, fn
+        %{event_type: ^type, version: version} -> version
+        _other -> nil
+      end)
+
     subscription_version = Map.get(subscription || %{}, :pinned_payload_version)
     endpoint_version = Map.get(endpoint, :pinned_payload_version)
 
