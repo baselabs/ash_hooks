@@ -35,6 +35,54 @@ defmodule AshHooks.OutboxFixtures.HostNotifications do
   end
 end
 
+defmodule AshHooks.OutboxFixtures.PublicationVersion do
+  use Ash.Resource.Validation
+
+  alias Ash.Error.Changes.InvalidAttribute
+
+  @impl true
+  def validate(changeset, _opts, _context) do
+    if Ash.Changeset.get_attribute(changeset, :version) == 1_000_007 do
+      {:error, InvalidAttribute.exception(field: :version, message: "version is retired")}
+    else
+      :ok
+    end
+  end
+end
+
+defmodule AshHooks.OutboxFixtures.UntrackedDelivery do
+  use Ash.Resource,
+    domain: nil,
+    data_layer: Ash.DataLayer.Ets,
+    extensions: [AshHooks.OutboundDelivery]
+end
+
+defmodule AshHooks.OutboxFixtures.HintWorker do
+  alias AshHooks.OutboxProcess
+
+  def enqueue(row, event) do
+    runtime =
+      row.__struct__
+      |> Module.split()
+      |> Enum.drop(-1)
+      |> Module.concat()
+      |> Module.concat(:Runtime)
+
+    OutboxProcess.admit(runtime, row, event)
+  end
+
+  def enqueue_test_job(_row, :transaction), do: :deferred
+
+  def enqueue_test_job(row, :committed) do
+    send(self(), {:test_hint, row.event_uuid})
+
+    case row.payload do
+      "raise" -> raise "host enqueue error"
+      "throw" -> throw(:host_enqueue_error)
+    end
+  end
+end
+
 defmodule AshHooks.OutboxFixtures.SubscriptionPreparation do
   use Ash.Resource.Preparation
 
@@ -317,6 +365,10 @@ defmodule AshHooks.OutboxFixtures.SQLite.Outbox do
     end
   end
 
+  validations do
+    validate AshHooks.OutboxFixtures.PublicationVersion, on: [:create]
+  end
+
   outbox do
     declarations [
       {AshHooks.OutboxFixtures.SQLite.Emitter, :removed},
@@ -391,6 +443,12 @@ defmodule AshHooks.OutboxFixtures.SQLite.Emitter do
               build: {AshHooks.OutboxProcess, :build_revision}}
     end
 
+    create :publish_entry do
+      change {AshHooks.Changes.Publish,
+              outbox: AshHooks.OutboxFixtures.SQLite.Outbox,
+              build: {AshHooks.OutboxProcess, :build_entry}}
+    end
+
     create :publish_both do
       change {AshHooks.Changes.Publish,
               outbox: AshHooks.OutboxFixtures.SQLite.Outbox,
@@ -426,6 +484,11 @@ defmodule AshHooks.OutboxFixtures.SQLite.Emitter do
       wire_id :derived
       wildcard :exclude
       version 2
+    end
+
+    outbound :untracked do
+      subscriptions AshHooks.OutboxFixtures.SQLite.Subscription
+      deliveries AshHooks.OutboxFixtures.UntrackedDelivery
     end
 
     outbound :changed_alt do
@@ -684,6 +747,10 @@ defmodule AshHooks.OutboxFixtures.Postgres.Outbox do
     end
   end
 
+  validations do
+    validate AshHooks.OutboxFixtures.PublicationVersion, on: [:create]
+  end
+
   outbox do
     declarations [
       {AshHooks.OutboxFixtures.Postgres.Emitter, :removed},
@@ -758,6 +825,12 @@ defmodule AshHooks.OutboxFixtures.Postgres.Emitter do
               build: {AshHooks.OutboxProcess, :build_revision}}
     end
 
+    create :publish_entry do
+      change {AshHooks.Changes.Publish,
+              outbox: AshHooks.OutboxFixtures.Postgres.Outbox,
+              build: {AshHooks.OutboxProcess, :build_entry}}
+    end
+
     create :publish_both do
       change {AshHooks.Changes.Publish,
               outbox: AshHooks.OutboxFixtures.Postgres.Outbox,
@@ -793,6 +866,11 @@ defmodule AshHooks.OutboxFixtures.Postgres.Emitter do
       wire_id :derived
       wildcard :exclude
       version 2
+    end
+
+    outbound :untracked do
+      subscriptions AshHooks.OutboxFixtures.Postgres.Subscription
+      deliveries AshHooks.OutboxFixtures.UntrackedDelivery
     end
 
     outbound :changed_alt do

@@ -847,20 +847,32 @@ defmodule AshHooks.Worker do
 
       @doc false
       def enqueue_test_job(delivery, phase) do
-        with true <- delivery.__struct__ == @ash_hooks_delivery_config[:deliveries],
+        case test_queue(delivery.__struct__, phase) do
+          {:ok, oban, binding_args} -> insert_test_job(delivery, oban, binding_args)
+          :deferred -> :deferred
+        end
+      end
+
+      defp test_queue(resource, phase) do
+        with true <- resource == @ash_hooks_delivery_config[:deliveries],
              {:ok, oban, binding_args} <-
                AshHooks.Worker.enqueue_binding(@ash_hooks_binding, @ash_hooks_oban),
              config <- Oban.config(oban),
              true <- Oban.Config.get_engine(config) != Oban.Engines.Inline,
              true <-
-               phase == :committed or
-                 AshHooks.Worker.same_queue_transaction?(config, delivery.__struct__) do
-          enqueue_delivery(delivery, oban, binding_args)
+               phase == :committed or AshHooks.Worker.same_queue_transaction?(config, resource) do
+          {:ok, oban, binding_args}
         else
           _unavailable -> :deferred
         end
       rescue
         _unavailable -> :deferred
+      end
+
+      defp insert_test_job(delivery, oban, binding_args) do
+        enqueue_delivery(delivery, oban, binding_args)
+      rescue
+        error -> {:error, error}
       end
 
       defp enqueue_delivery(delivery, oban, binding_args) do

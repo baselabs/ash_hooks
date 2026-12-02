@@ -225,6 +225,113 @@ defmodule AshHooks.OutboxAcceptance do
     end
   end
 
+  def refuse_job_inserts(%{sqlite?: true} = fixture) do
+    fixture.owner.query!("""
+    CREATE TRIGGER refuse_test_job
+    BEFORE INSERT ON oban_jobs FOR EACH ROW
+    BEGIN
+      SELECT RAISE(ABORT, 'test_queue_refused_insert');
+    END
+    """)
+
+    ExUnit.Callbacks.on_exit(fn -> fixture.owner.query!("DROP TRIGGER refuse_test_job") end)
+  end
+
+  def refuse_job_inserts(fixture) do
+    fixture.owner.query!("""
+    CREATE FUNCTION outbox_acceptance_oban.refuse_test_job() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+    BEGIN
+      RAISE EXCEPTION 'test_queue_refused_insert'
+        USING ERRCODE = '23514', CONSTRAINT = 'test_queue_refused_insert';
+    END;
+    $$
+    """)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      fixture.owner.query!("""
+      DROP TRIGGER IF EXISTS refuse_test_job ON outbox_acceptance_oban.oban_jobs
+      """)
+
+      fixture.owner.query!("DROP FUNCTION outbox_acceptance_oban.refuse_test_job()")
+    end)
+
+    fixture.owner.query!("""
+    CREATE TRIGGER refuse_test_job
+    BEFORE INSERT ON outbox_acceptance_oban.oban_jobs
+    FOR EACH ROW EXECUTE FUNCTION outbox_acceptance_oban.refuse_test_job()
+    """)
+  end
+
+  def ambiguous_outbox(fixture) do
+    emitter = Module.concat(fixture.namespace, :DuplicateEmitter)
+    outbox = Module.concat(fixture.namespace, :AmbiguousOutbox)
+    layer = Ash.DataLayer.data_layer(fixture.outbox)
+    repo = fixture.repo
+    table = table(fixture.outbox)
+    path = if fixture.sqlite?, do: :sqlite, else: :postgres
+
+    config =
+      {path, [],
+       [
+         [
+           do:
+             quote do
+               table(unquote(table))
+               repo(unquote(repo))
+             end
+         ]
+       ]}
+
+    definition =
+      quote do
+        defmodule unquote(emitter) do
+          use Ash.Resource, domain: nil, extensions: [AshHooks]
+
+          attributes do
+            uuid_primary_key :id
+          end
+
+          webhooks do
+            outbound :changed do
+              subscriptions unquote(fixture.subscription)
+              deliveries unquote(fixture.delivery)
+            end
+          end
+        end
+
+        defmodule unquote(outbox) do
+          use Ash.Resource,
+            domain: nil,
+            data_layer: unquote(layer),
+            extensions: [AshHooks.OutboundOutbox]
+
+          unquote(config)
+
+          actions do
+            defaults [:read]
+          end
+
+          outbox do
+            declarations [{unquote(fixture.emitter), :changed}, {unquote(emitter), :changed}]
+            delivery_routes default: nil
+            deduplication_horizon_seconds 3600
+          end
+        end
+      end
+
+    Code.compile_quoted(definition)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      for module <- [outbox, emitter] do
+        :code.delete(module)
+        :code.purge(module)
+      end
+    end)
+
+    outbox
+  end
+
   def split_queue(%{sqlite?: false} = fixture) do
     {Module.concat(fixture.namespace, :EngineOban), fixture.owner, "outbox_acceptance_oban."}
   end
@@ -639,6 +746,7 @@ for {module, namespace} <- [
     alias AshHooks.{Delivery, OutboundBinding, OutboundEvent, PrimaryKey}
     alias AshHooks.OutboundOutbox.Notifier, as: OutboxNotifier
     alias AshHooks.OutboxAcceptance, as: Cases
+    alias AshHooks.OutboxFixtures.HintWorker
     alias AshHooks.Test.HttpReceiver
     @moduletag timeout: 180_000
     @namespace namespace
@@ -881,6 +989,7 @@ for {module, namespace} <- [
         modern = %{old | type: "changed_v2", payload: "modern bytes"}
         old_id = old.id
         wildcard = Cases.endpoint(f, url: "http://localhost:#{port}/201")
+
         [subscription] =
           Enum.filter(Cases.rows(f, :subscription), &(&1.endpoint_id == wildcard.id))
 
@@ -962,6 +1071,7 @@ for {module, namespace} <- [
 
         deliveries = Cases.rows(f, :delivery)
         assert length(deliveries) == 3
+
         assert Map.new(deliveries, &{&1.event_uuid, &1.payload_version}) ==
                  %{old_id => 2, modern_id => 2}
 
@@ -982,7 +1092,9 @@ for {module, namespace} <- [
         assert {:error, :undo} =
                  Cases.transaction(f, fn ->
                    assert {:ok, row} =
-                            Delivery.enqueue_test(endpoint, {f.emitter, :changed},
+                            Delivery.enqueue_test(
+                              endpoint,
+                              {f.emitter, :changed},
                               tenant: tenant,
                               enqueue: {worker, :enqueue}
                             )
@@ -1005,6 +1117,58 @@ for {module, namespace} <- [
         refute_receive {:http_received, _}
       end
 
+      test "a failed Oban insert rolls back the test delivery", f do
+        endpoint = Cases.endpoint(f)
+        worker = Module.concat(f.namespace, :Worker)
+        prefix = if f.sqlite?, do: "", else: "outbox_acceptance_oban."
+        Cases.refuse_job_inserts(f)
+
+        assert {:error, error} =
+                 Delivery.enqueue_test(
+                   endpoint,
+                   {f.emitter, :changed},
+                   tenant: "tenant-a",
+                   enqueue: {worker, :enqueue}
+                 )
+
+        assert Exception.message(error) =~ "test_queue_refused_insert"
+        assert Cases.rows(f, :delivery) == []
+        assert %{rows: [[0]]} = f.owner.query!("SELECT count(*) FROM #{prefix}oban_jobs")
+      end
+
+      test "split-repo hints enqueue after commit with or without an outer Ash transaction", f do
+        {_oban, queue_repo, prefix} = Cases.split_queue(f)
+        endpoint = Cases.endpoint(f)
+        worker = Module.concat(f.namespace, :SplitWorker)
+
+        enqueue = fn ->
+          Delivery.enqueue_test(
+            endpoint,
+            {f.emitter, :changed},
+            tenant: "tenant-a",
+            enqueue: {worker, :enqueue}
+          )
+        end
+
+        assert {:ok, first} = enqueue.()
+        assert %{rows: [[1]]} = queue_repo.query!("SELECT count(*) FROM #{prefix}oban_jobs")
+
+        assert {:ok, second} =
+                 Cases.ash_transact(f, fn ->
+                   assert {:ok, second} = enqueue.()
+
+                   assert %{rows: [[1]]} =
+                            queue_repo.query!("SELECT count(*) FROM #{prefix}oban_jobs")
+
+                   second
+                 end)
+
+        assert %{rows: [[2]]} = queue_repo.query!("SELECT count(*) FROM #{prefix}oban_jobs")
+
+        assert Enum.sort(Enum.map(Cases.rows(f, :delivery), & &1.id)) ==
+                 Enum.sort([first.id, second.id])
+      end
+
       test "a committed split-repo test row survives a publisher crash before its hint", f do
         {oban, queue_repo, prefix} = Cases.split_queue(f)
         {server, port} = HttpReceiver.start()
@@ -1019,7 +1183,9 @@ for {module, namespace} <- [
           spawn_monitor(fn ->
             result =
               Cases.transaction(f, fn ->
-                Delivery.enqueue_test(endpoint, {f.emitter, :changed},
+                Delivery.enqueue_test(
+                  endpoint,
+                  {f.emitter, :changed},
                   tenant: tenant,
                   enqueue: enqueue,
                   payload: "test bytes"
@@ -1055,6 +1221,7 @@ for {module, namespace} <- [
       test "replay after pruning admits the current pin with the original wire ID", f do
         {server, port} = HttpReceiver.start()
         on_exit(fn -> :inets.stop(:httpd, server) end)
+
         endpoint =
           Cases.endpoint(f, url: "http://localhost:#{port}/200", pinned_payload_version: 1)
 
@@ -1706,6 +1873,42 @@ for {module, namespace} <- [
       assert %{payload: "body", payload_version: 2} = Enum.find(rows, &(&1.endpoint_id == bad.id))
     end
 
+    test "an ambiguous event type is refused when the outbox catalog is built", f do
+      outbox = Cases.ambiguous_outbox(f)
+      event = Cases.event()
+
+      assert {:error, :duplicate_subscription_event_type} =
+               AshHooks.publish(outbox, {f.emitter, :changed}, event, tenant: "tenant-a")
+
+      assert Cases.rows(f, :outbox) == []
+    end
+
+    test "an action builder can return a single declaration and event pair", f do
+      assert {:ok, result} =
+               Ash.create(f.emitter, %{value: "one entry"},
+                 action: :publish_entry,
+                 authorize?: false,
+                 tenant: "tenant-a"
+               )
+
+      id = "msg_revision_" <> result.id
+      assert [%{event_uuid: ^id, payload: "one entry"}] = Cases.rows(f, :outbox)
+    end
+
+    test "a batch rolls back on a host validation error and preserves that error", f do
+      old = Cases.event()
+      typed = %{old | type: "changed_v2", version: 1_000_007}
+      entries = [{{f.emitter, :changed}, old}, {{f.emitter, :changed_v2}, typed}]
+
+      assert {:error, %Ash.Error.Invalid{} = error} =
+               Cases.ash_transact(f, fn ->
+                 AshHooks.publish(f.outbox, entries, tenant: "tenant-a")
+               end)
+
+      assert Exception.message(error) =~ "version is retired"
+      assert Cases.rows(f, :outbox) == []
+    end
+
     test "a batch refuses colliding wire IDs and accepts an action builder's complete batch", f do
       event = Cases.event()
       alternative = %{event | type: "changed_alt"}
@@ -1741,7 +1944,9 @@ for {module, namespace} <- [
       opts = [tenant: tenant, enqueue: callback, enqueue_key: :catalog_test]
 
       assert {:error, :subscription_mismatch} =
-               Delivery.enqueue_test(endpoint, {f.emitter, :changed},
+               Delivery.enqueue_test(
+                 endpoint,
+                 {f.emitter, :changed},
                  Keyword.put(opts, :subscription, sub)
                )
 
@@ -1751,9 +1956,74 @@ for {module, namespace} <- [
       assert Cases.rows(f, :delivery) == []
 
       assert {:ok, %{test: true, payload_version: 1, payload: "v2:inputs"}} =
-               Delivery.enqueue_test(endpoint, {f.emitter, :changed},
+               Delivery.enqueue_test(
+                 endpoint,
+                 {f.emitter, :changed},
                  Keyword.put(opts, :payload, "inputs")
                )
+    end
+
+    test "catalog test admission refuses invalid declarations, endpoints and routes", f do
+      disabled = Cases.endpoint(f, status: :disabled)
+      [subscription] = Cases.rows(f, :subscription)
+      worker = Module.concat(f.namespace, :Runtime)
+      opts = [tenant: "tenant-a", enqueue: {worker, :enqueue}]
+      declaration = {f.emitter, :changed}
+
+      assert {:error, :endpoint_not_live} = Delivery.enqueue_test(disabled, declaration, opts)
+
+      assert {:error, :declaration_mismatch} =
+               Delivery.enqueue_test(subscription, declaration, opts)
+
+      assert {:error, :test_tracking_required} =
+               Delivery.enqueue_test(disabled, {f.emitter, :untracked}, opts)
+
+      assert {:error, :unknown_declaration} =
+               Delivery.enqueue_test(disabled, {f.emitter, :unknown}, opts)
+
+      assert {:error, :unresolved_route} =
+               Delivery.enqueue_test(disabled, declaration, tenant: "tenant-a")
+
+      assert Cases.rows(f, :delivery) == []
+    end
+
+    test "catalog test admission accepts a subscription key and refuses an invalid selector", f do
+      endpoint = Cases.endpoint(f)
+      [subscription] = Cases.rows(f, :subscription)
+      worker = Module.concat(f.namespace, :Runtime)
+      opts = [tenant: "tenant-a", enqueue: {worker, :enqueue}]
+      declaration = {f.emitter, :changed}
+
+      assert {:error, :subscription_mismatch} =
+               Delivery.enqueue_test(endpoint, declaration, Keyword.put(opts, :subscription, 1))
+
+      assert Cases.rows(f, :delivery) == []
+
+      assert {:ok, %{test: true, subscription_id: nil}} =
+               Delivery.enqueue_test(
+                 endpoint,
+                 declaration,
+                 Keyword.put(opts, :subscription, subscription.id)
+               )
+    end
+
+    test "raised and thrown post-commit hints leave the test rows recoverable", f do
+      endpoint = Cases.endpoint(f)
+
+      for payload <- ["raise", "throw"] do
+        assert {:ok, %{event_uuid: id, status: :pending}} =
+                 Delivery.enqueue_test(
+                   endpoint,
+                   {f.emitter, :changed},
+                   tenant: "tenant-a",
+                   enqueue: {HintWorker, :enqueue},
+                   payload: payload
+                 )
+
+        assert_received {:test_hint, ^id}
+      end
+
+      assert length(Cases.rows(f, :delivery)) == 2
     end
 
     test "a batch conflict rolls back earlier rows inside and outside transactions", f do
@@ -1786,12 +2056,16 @@ for {module, namespace} <- [
       opts = [authorize?: false, tenant: "tenant-a"]
 
       subscribe = fn endpoint, pin, pins ->
-        Ash.create!(f.subscription, %{
-          endpoint_id: endpoint.id,
-          event_types: ["changed"],
-          pinned_payload_version: pin,
-          payload_pins: pins
-        }, opts)
+        Ash.create!(
+          f.subscription,
+          %{
+            endpoint_id: endpoint.id,
+            event_types: ["changed"],
+            pinned_payload_version: pin,
+            payload_pins: pins
+          },
+          opts
+        )
       end
 
       subscribe.(endpoint, 99, [])

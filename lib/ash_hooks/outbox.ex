@@ -8,8 +8,8 @@ defmodule AshHooks.Outbox do
   require Ash.Query
 
   alias Ash.Actions.Helpers
-  alias AshHooks.{Event, Info, OutboundBinding, Phase, PrimaryKey, RepoBinding, Tenancy}
   alias AshHooks.Changes.Publish
+  alias AshHooks.{Event, Info, OutboundBinding, Phase, PrimaryKey, RepoBinding, Tenancy}
   alias AshHooks.OutboundOutbox.{Metadata, Notifier}
   alias Spark.Dsl.Extension
 
@@ -86,28 +86,41 @@ defmodule AshHooks.Outbox do
     joined? = Ash.DataLayer.in_transaction?(resource)
 
     Phase.run(resource, tenant, fn ->
-      result =
-        Enum.reduce_while(publications, {:ok, [], []}, fn {input, tenant, explicit},
-                                                        {:ok, outcomes, notifications} ->
-          case persist(resource, input, tenant, opts, explicit) do
-            {:ok, outcome, emitted} ->
-              {:cont, {:ok, [outcome | outcomes], Enum.reverse(emitted, notifications)}}
-
-            {:error, reason} when joined? ->
-              Ash.DataLayer.rollback(resource, Publish.rollback_error(reason, opts))
-
-            {:error, _reason} = error ->
-              {:halt, error}
-          end
-        end)
-
-      case result do
-        {:ok, outcomes, notifications} ->
-          {:ok, {Enum.reverse(outcomes), Enum.reverse(notifications)}}
-
-        {:error, _reason} = error -> error
-      end
+      persist_entries(resource, publications, opts, joined?)
     end)
+  end
+
+  defp persist_entries(resource, publications, opts, joined?) do
+    publications
+    |> Enum.reduce_while({:ok, [], []}, fn entry, acc ->
+      persist_entry(resource, entry, opts, joined?, acc)
+    end)
+    |> case do
+      {:ok, outcomes, notifications} ->
+        {:ok, {Enum.reverse(outcomes), Enum.reverse(notifications)}}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp persist_entry(
+         resource,
+         {input, tenant, explicit},
+         opts,
+         joined?,
+         {:ok, outcomes, notifications}
+       ) do
+    case persist(resource, input, tenant, opts, explicit) do
+      {:ok, outcome, emitted} ->
+        {:cont, {:ok, [outcome | outcomes], Enum.reverse(emitted, notifications)}}
+
+      {:error, reason} when joined? ->
+        Ash.DataLayer.rollback(resource, Publish.rollback_error(reason, opts))
+
+      {:error, _reason} = error ->
+        {:halt, error}
+    end
   end
 
   defp publication(resource, catalog, declaration, event, opts) do
@@ -154,9 +167,10 @@ defmodule AshHooks.Outbox do
       end)
       |> Map.new()
 
-    types = Enum.map(entries, fn {{_, name}, {:ok, _, _, entity, _}} ->
-      {entity.subscriptions, name}
-    end)
+    types =
+      Enum.map(entries, fn {{_, name}, {:ok, _, _, entity, _}} ->
+        {entity.subscriptions, name}
+      end)
 
     if Enum.uniq(types) == types,
       do: {:ok, entries},

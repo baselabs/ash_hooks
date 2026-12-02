@@ -118,8 +118,8 @@ defmodule AshHooks.OutboundDelivery do
         leaving existing schemas untouched). With `:on`, the extension
         injects `test` (boolean, default `false`): rows created by
         `AshHooks.Delivery.test_send/2` and `AshHooks.Delivery.enqueue_test/3`
-        carry `test: true`. Attempt history rows flag themselves the same way, and both list queries
-        filter on `test:`; test sends appear in the delivery log,
+        carry `test: true`. Attempt history rows flag themselves the same way,
+        and both list queries filter on `test:`; test sends appear in the delivery log,
         clearly marked. Requires a migration for the column.
         """
       ],

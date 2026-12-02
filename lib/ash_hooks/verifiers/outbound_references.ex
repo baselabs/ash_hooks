@@ -171,7 +171,7 @@ defmodule AshHooks.Verifiers.OutboundReferences do
 
   defp verify_outbound_identity!(declaration, owner, path) do
     cond do
-      declaration.name == :"*" ->
+      declaration.name == :* ->
         raise DslError, module: owner, path: path, message: "outbound event name * is reserved"
 
       declaration.wire_id == :derived and is_nil(Entity.property_anno(declaration, :wildcard)) ->

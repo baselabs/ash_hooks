@@ -110,6 +110,12 @@ defmodule AshHooks.OutboxProcess do
     )
   end
 
+  def build_entry(record, context) do
+    with {:ok, event} <- build_revision(record, context) do
+      {:ok, {{record.__struct__, :changed}, event}}
+    end
+  end
+
   def build_representations(record, context) do
     emitter = record.__struct__
 

@@ -1179,16 +1179,20 @@ defmodule AshHooks.Delivery do
   end
 
   defp enqueue_test_row(deliveries, endpoint, event, mode, binding, tenant, enqueue) do
-    with {:ok, {row, hint}} <-
-           Phase.run(deliveries, tenant, fn ->
-             with {:ok, row} <-
-                    create_test_row(deliveries, endpoint, event, mode, tenant, binding),
-                  {:ok, hint} <- join_test_queue(row, enqueue) do
-               {:ok, {row, hint}}
-             end
-           end) do
+    persist = fn ->
+      persist_test_delivery(deliveries, endpoint, event, mode, binding, tenant, enqueue)
+    end
+
+    with {:ok, {row, hint}} <- Phase.run(deliveries, tenant, persist) do
       notify_test_hint(hint)
       {:ok, row}
+    end
+  end
+
+  defp persist_test_delivery(deliveries, endpoint, event, mode, binding, tenant, enqueue) do
+    with {:ok, row} <- create_test_row(deliveries, endpoint, event, mode, tenant, binding),
+         {:ok, hint} <- join_test_queue(row, enqueue) do
+      {:ok, {row, hint}}
     end
   end
 

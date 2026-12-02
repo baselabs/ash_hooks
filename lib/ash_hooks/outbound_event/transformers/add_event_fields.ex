@@ -47,8 +47,7 @@ defmodule AshHooks.OutboundEvent.Transformers.AddEventFields do
   def attributes_spec(state) do
     [
       {:event_uuid, :string, [allow_nil?: false, constraints: [max_length: 255]]},
-      {:fact_id, :string,
-       [constraints: [max_length: 255, length_count: :bytes, trim?: false]]},
+      {:fact_id, :string, [constraints: [max_length: 255, length_count: :bytes, trim?: false]]},
       {:event_type, AshHooks.Type.EventType, [allow_nil?: false]},
       {:dispatch_source, :string, [allow_nil?: false]},
       {:version, :integer, [constraints: [min: 1]]},
