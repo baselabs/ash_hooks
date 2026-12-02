@@ -278,7 +278,7 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
     ]
   end
 
-  defp create_owner(api, resource, host, opts \\ []) do
+  defp create_owner(api, resource, host, opts) do
     opts = access(host, Keyword.get(opts, :tenant, 17)) |> Keyword.merge(opts)
     assert {:ok, owner, _} = create(api, resource, Keyword.put(opts, :generate, @kind))
     owner

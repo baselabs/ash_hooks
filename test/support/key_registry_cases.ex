@@ -1226,6 +1226,7 @@ defmodule AshHooks.Test.KeyRegistryCases do
              )
 
     assert rolled.previous_secret_ref == owner.secret_ref
+
     assert Ash.get!(resource, owner.id, authorize?: false, tenant: 17).secret_ref ==
              "next-byte-ref"
   end
