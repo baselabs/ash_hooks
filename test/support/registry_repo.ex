@@ -8,6 +8,7 @@ defmodule AshHooks.Test.RegistryRepo do
 
   defoverridable transaction: 2
 
+  @impl Ecto.Repo
   def transaction(fun, opts) do
     result = super(fun, opts)
     AshHooks.Test.KeyLifecycleHookCases.commit_reply(result)
