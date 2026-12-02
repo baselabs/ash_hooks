@@ -147,15 +147,27 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
     resource = Module.concat(ctx.endpoint, LifecycleHost)
     table = ctx.lifecycle_table <> "_host"
 
+    storage =
+      {ctx.storage, [],
+       [
+         [
+           do:
+             quote(
+               do:
+                 (
+                   table(unquote(table))
+                   repo(unquote(ctx.repo))
+                 )
+             )
+         ]
+       ]}
+
     Module.create(
       resource,
       quote do
         use Ash.Resource, domain: unquote(ctx.domain), data_layer: unquote(ctx.layer)
 
-        unquote(ctx.storage) do
-          table(unquote(table))
-          repo(unquote(ctx.repo))
-        end
+        unquote(storage)
 
         attributes do
           integer_primary_key(:id, generated?: false)

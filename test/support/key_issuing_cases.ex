@@ -9,6 +9,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
   alias AshHooks.{Endpoint, KeyRegistry, Signing}
   alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.KeyRegistry.{Storage, Transitions}
+
   alias AshHooks.Test.{
     CustodySigningCases,
     Dsl,
