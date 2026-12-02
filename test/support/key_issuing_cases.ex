@@ -1148,7 +1148,9 @@ defmodule AshHooks.Test.KeyIssuingCases do
   end
 
   def resolve(ref) do
-    case Application.fetch_env!(:ash_hooks, :issuing_bytes) |> Map.fetch!(ref) do
+    bytes = Application.fetch_env!(:ash_hooks, :issuing_bytes)
+
+    case Map.get(bytes, ref, {:error, :not_found}) do
       {:error, _} = error -> error
       bytes -> {:ok, bytes}
     end
