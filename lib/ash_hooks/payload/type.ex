@@ -11,9 +11,6 @@ defmodule AshHooks.Payload.Type do
 
   @max_depth 32
   @safe_integer 9_007_199_254_740_991
-  @date "[0-9]{4}-[0-9]{2}-[0-9]{2}"
-  @time "T[0-9]{2}:[0-9]{2}:[0-9]{2}"
-  @uuid "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
   @primitive_nodes %{
     Ash.Type.Boolean => :boolean,
     Ash.Type.Date => :date,
@@ -377,14 +374,12 @@ defmodule AshHooks.Payload.Type do
   def decode({:atom, values}, value) when is_binary(value), do: Map.fetch(values, value)
   def decode(:boolean, value) when is_boolean(value), do: {:ok, value}
   def decode({:const, expected}, value) when expected === value, do: {:ok, value}
-  def decode(:uuid, value), do: formatted(value, @uuid, &{:ok, &1})
-  def decode(:date, value), do: formatted(value, @date, &Date.from_iso8601/1)
-
-  def decode(:utc_datetime, value),
-    do: formatted(value, @date <> @time <> "Z", &decode_datetime/1)
+  def decode(:uuid, value), do: formatted(value, :uuid, &{:ok, &1})
+  def decode(:date, value), do: formatted(value, :date, &Date.from_iso8601/1)
+  def decode(:utc_datetime, value), do: formatted(value, :utc_datetime, &decode_datetime/1)
 
   def decode(:utc_datetime_usec, value),
-    do: formatted(value, @date <> @time <> "\\.[0-9]{6}Z", &decode_datetime/1)
+    do: formatted(value, :utc_datetime_usec, &decode_datetime/1)
 
   def decode({:decimal, precision, scale, nonnegative?}, value) when is_binary(value) do
     with {decimal, ""} <- Decimal.parse(value),
@@ -433,13 +428,22 @@ defmodule AshHooks.Payload.Type do
     end
   end
 
-  defp formatted(value, pattern, parse) when is_binary(value) do
-    if Regex.match?(Regex.compile!("\\A" <> pattern <> "\\z"), value),
+  defp formatted(value, type, parse) when is_binary(value) do
+    if Regex.match?(format(type), value),
       do: parse.(value),
       else: :error
   end
 
-  defp formatted(_value, _pattern, _parse), do: :error
+  defp formatted(_value, _type, _parse), do: :error
+
+  # The decoder and the exported schema share these sources: the schema
+  # pattern is the regex source without its \A and \z anchors.
+  defp format(:uuid), do: ~r/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/
+  defp format(:date), do: ~r/\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z/
+  defp format(:utc_datetime), do: ~r/\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\z/
+
+  defp format(:utc_datetime_usec),
+    do: ~r/\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z\z/
 
   defp normalize_decimal(%Decimal{coef: 0}), do: Decimal.new(0)
 
@@ -487,13 +491,10 @@ defmodule AshHooks.Payload.Type do
   def schema({:atom, values}), do: %{"type" => "string", "enum" => Enum.sort(Map.keys(values))}
   def schema(:boolean), do: %{"type" => "boolean"}
   def schema({:const, value}), do: %{"const" => value}
-  def schema(:date), do: formatted_schema("date", @date)
-  def schema(:utc_datetime), do: formatted_schema("date-time", @date <> @time <> "Z")
-
-  def schema(:utc_datetime_usec),
-    do: formatted_schema("date-time", @date <> @time <> "\\.[0-9]{6}Z")
-
-  def schema(:uuid), do: formatted_schema("uuid", @uuid)
+  def schema(:date), do: formatted_schema("date", :date)
+  def schema(:utc_datetime), do: formatted_schema("date-time", :utc_datetime)
+  def schema(:utc_datetime_usec), do: formatted_schema("date-time", :utc_datetime_usec)
+  def schema(:uuid), do: formatted_schema("uuid", :uuid)
 
   def schema({:decimal, precision, scale, nonnegative?}) do
     # The distance between the first and last nonzero digits determines the
@@ -518,6 +519,9 @@ defmodule AshHooks.Payload.Type do
     }
   end
 
-  defp formatted_schema(format, pattern),
-    do: %{"type" => "string", "format" => format, "pattern" => "^" <> pattern <> "(?![\\s\\S])"}
+  defp formatted_schema(name, type) do
+    "\\A" <> anchored = Regex.source(format(type))
+    pattern = String.replace_suffix(anchored, "\\z", "")
+    %{"type" => "string", "format" => name, "pattern" => "^" <> pattern <> "(?![\\s\\S])"}
+  end
 end
