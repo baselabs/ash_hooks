@@ -163,6 +163,7 @@ defmodule AshHooks.Payload.Type do
       :trim?,
       :allow_empty?
     ])
+
     max = bound!(constraints, :max_length)
     min = min_length!(constraints)
 

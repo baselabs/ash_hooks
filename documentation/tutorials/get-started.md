@@ -202,6 +202,7 @@ defmodule MyApp.Order do
     outbound :order_paid do
       subscriptions MyApp.WebhookSubscription
       deliveries MyApp.OutboundDelivery
+
       payload_version 1,
         data: MyApp.OrderPaid,
         example: %{order_id: "a1a1a1a1-b2b2-43c3-84d4-e5e5e5e5e5e5"}

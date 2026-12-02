@@ -8,6 +8,7 @@ defmodule AshHooks.TypedPayloadTest do
 
   alias AshHooks.{OpenApi, Payload, TestPayload}
   alias AshHooks.Payload.Version
+  alias AshHooks.Test.Dsl
 
   @occurred_at ~U[2026-11-14 12:00:00.123456Z]
 
@@ -413,25 +414,25 @@ defmodule AshHooks.TypedPayloadTest do
     end
   end
 
-  test "payload type graphs reject cycles and depth beyond the envelope bound" do
+  test "Ash rejects self-referential typed structs before payload compilation" do
     cyclic = Module.concat(__MODULE__, CyclicPayload)
 
-    Module.create(
-      cyclic,
-      quote do
-        use Ash.TypedStruct
+    assert_raise RuntimeError, ~r/CyclicPayload is not a valid type/, fn ->
+      Module.create(
+        cyclic,
+        quote do
+          use Ash.TypedStruct
 
-        typed_struct do
-          field :child, unquote(cyclic)
-        end
-      end,
-      Macro.Env.location(__ENV__)
-    )
-
-    assert_raise ArgumentError, ~r/cycle/, fn ->
-      Payload.compile("order.paid", %Version{version: 1, data: cyclic, example: %{child: nil}})
+          typed_struct do
+            field :child, unquote(cyclic)
+          end
+        end,
+        Macro.Env.location(__ENV__)
+      )
     end
+  end
 
+  test "payload type graphs reject depth beyond the envelope bound" do
     beyond_limit = nested_array_version(31)
 
     assert_raise ArgumentError, ~r/exceeds depth/, fn ->
@@ -460,12 +461,20 @@ defmodule AshHooks.TypedPayloadTest do
              MultiSource |> Payload.contracts(:order_refunded) |> Payload.fetch(1)
   end
 
-  test "Spark refuses a duplicate version, missing transform or example outside its contract" do
+  test "the payload compiler refuses a duplicate version" do
+    block =
+      quote do
+        payload_version 1, data: TestPayload, example: %{body: "first"}
+        payload_version 1, data: TestPayload, example: %{body: "second"}
+      end
+
+    assert_raise Spark.Error.DslError, ~r/duplicate payload version/, fn ->
+      compile_payload_declarations(Module.concat(__MODULE__, DuplicateVersionEmitter), block)
+    end
+  end
+
+  test "Spark refuses a missing transform or an example outside its contract" do
     for {block, reason} <- [
-          {quote do
-             payload_version 1, data: TestPayload, example: %{body: "first"}
-             payload_version 1, data: TestPayload, example: %{body: "second"}
-           end, ~r/duplicate payload version/},
           {quote do
              payload_version 1, data: TestPayload, example: %{body: "v1"}
              payload_version 2, data: TestPayload, example: %{body: "v2"}
@@ -476,30 +485,34 @@ defmodule AshHooks.TypedPayloadTest do
            end, ~r/example must satisfy/}
         ] do
       emitter = Module.concat(__MODULE__, "BadEmitter#{System.unique_integer([:positive])}")
+      errors = Dsl.errors(fn -> compile_payload_declarations(emitter, block) end)
 
-      assert_raise Spark.Error.DslError, reason, fn ->
-        Module.create(
-          emitter,
-          quote do
-            use Ash.Resource,
-              domain: nil,
-              data_layer: Ash.DataLayer.Simple,
-              extensions: [AshHooks]
-
-            attributes do
-              uuid_primary_key :id
-            end
-
-            webhooks do
-              outbound :"order.paid" do
-                unquote(block)
-              end
-            end
-          end,
-          Macro.Env.location(__ENV__)
-        )
-      end
+      assert [{^emitter, [error]}] = errors
+      assert Exception.message(error) =~ reason
     end
+  end
+
+  defp compile_payload_declarations(emitter, block) do
+    Module.create(
+      emitter,
+      quote do
+        use Ash.Resource,
+          domain: nil,
+          data_layer: Ash.DataLayer.Simple,
+          extensions: [AshHooks]
+
+        attributes do
+          uuid_primary_key :id
+        end
+
+        webhooks do
+          outbound :"order.paid" do
+            unquote(block)
+          end
+        end
+      end,
+      Macro.Env.location(__ENV__)
+    )
   end
 
   defp contract do

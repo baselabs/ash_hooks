@@ -2142,7 +2142,9 @@ IO.inspect(fit_row.event_bytes, label: "exact bytes under event_bytes")
 "7" = binary_part(fit_row.id, 14, 1)
 
 fit_timestamp = "2026-11-14T12:00:00.000000Z"
-fit_bytes = ~s({"type":"order_paid","timestamp":"#{fit_timestamp}","data":{"order":9},"version":1})
+
+fit_bytes =
+  ~s({"type":"order_paid","timestamp":"#{fit_timestamp}","data":{"order":9},"version":1})
 
 ^fit_bytes = fit_row.event_bytes
 
