@@ -145,8 +145,8 @@ jobs:
     name: postgres (${{ matrix.lane }}, shard ${{ matrix.partition }})
     needs: gate
     runs-on: ubuntu-24.04
-    # Twice the slowest shard, 450s on run 46940521554 with the test cache restored,
-    # plus the 143s cold test build (run 46857633682, postgres (engine) compile).
+    # Twice (450s, the slowest shard on run 46940521554 with the test cache
+    # restored, plus 143s for the cold test build on run 46857633682).
     timeout-minutes: 20
     strategy: &postgres_shards
       fail-fast: false
@@ -225,8 +225,9 @@ jobs:
     name: postgres floor (${{ matrix.lane }}, shard ${{ matrix.partition }})
     needs: gate
     runs-on: ubuntu-24.04
-    # Twice the slowest shard, 640s on run 46940521554 with the test cache restored,
-    # plus the 143s cold test build (run 46857633682). The floor graph always builds cold.
+    # Twice (640s, the slowest shard on run 46940521554 with the test cache
+    # restored, plus 143s for the cold test build on run 46857633682). The floor
+    # graph always builds cold, inside the measured 640s.
     timeout-minutes: 27
     strategy: *postgres_shards
     env: *postgres_env
@@ -247,9 +248,9 @@ jobs:
     name: postgres docs and package checks (${{ matrix.lane }})
     needs: gate
     runs-on: ubuntu-24.04
-    # Twice the slowest lane, 251s on run 46940521554 with the test cache restored,
-    # plus the 143s cold test build (run 46857633682).
-    timeout-minutes: 14
+    # Twice (321s, the slowest green lane on run 46932546703 with the test cache
+    # restored, plus 143s for the cold test build on run 46857633682).
+    timeout-minutes: 16
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -276,8 +277,8 @@ jobs:
   coverage:
     needs: postgres
     runs-on: ubuntu-24.04
-    # Twice 46s on run 46940521554 with the test cache restored, plus the 143s cold
-    # test build (run 46857633682).
+    # Twice (47s on run 46932546703 with the test cache restored, plus 143s for
+    # the cold test build on run 46857633682).
     timeout-minutes: 7
     env:
       MIX_OS_CONCURRENCY_LOCK: "0" # Remove when the pinned Elixir includes the build-lock port fix (elixir-lang/elixir#15765).
