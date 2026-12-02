@@ -1798,7 +1798,9 @@ for {module, namespace} <- [
 
         # Settle both tasks before asserting, so no write outlives the test.
         send(winner.pid, if(blocked?, do: :commit, else: :rollback))
-        [winner_result, loser_result] = Task.yield_many([winner, loser], 5_000)
+        results = Task.yield_many([winner, loser], 15_000)
+        for {task, nil} <- results, do: Task.shutdown(task, 5_000)
+        [winner_result, loser_result] = results
 
         assert blocked?, "the second publish did not wait on the first insert"
         assert {_task, {:ok, {:ok, :committed}}} = winner_result

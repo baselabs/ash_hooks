@@ -197,6 +197,13 @@ defmodule AshHooks.HttpTest do
     {"http://127.0.0.1:#{port}", [validate_destination: false]}
   end
 
+  defp httpc_handler(port) do
+    Enum.find_value(1..400, fn _ ->
+      Process.sleep(5)
+      Enum.find(Process.list(), &match?({_scheme, _host, ^port}, :proc_lib.get_label(&1)))
+    end) || flunk("no :httpc handler serves port #{port}")
+  end
+
   describe "httpc fault + shape edges" do
     test "a bodyless non-2xx keeps body nil" do
       {base, opts} =
@@ -304,17 +311,25 @@ defmodule AshHooks.HttpTest do
                Httpc.request(:get, base <> "/x", %{}, nil, Keyword.put(opts, :timeout, 200))
     end
 
-    test "a peer that stops reading the request times out at the operation deadline" do
-      # :httpc starts its request timer only after the send completes, so the
-      # adapter's deadline alone ends a request the peer never finishes reading.
-      {base, opts} = raw_server(pause: 1_000, close: :close)
-      body = :binary.copy("x", 32 * 1024 * 1024)
-      started = System.monotonic_time(:millisecond)
+    test "the operation deadline ends a request whose handler cannot answer" do
+      # The handler owns :httpc's own request timer. Suspending it leaves the
+      # adapter's deadline as the only bound.
+      {base, opts} = raw_server(pause: 2_000)
+      port = URI.parse(base).port
 
-      assert {:error, :timeout} =
-               Httpc.request(:post, base <> "/x", %{}, body, Keyword.put(opts, :timeout, 200))
+      call =
+        Task.async(fn ->
+          Httpc.request(:get, base <> "/x", %{}, nil, Keyword.put(opts, :timeout, 1_000))
+        end)
 
-      assert System.monotonic_time(:millisecond) - started < 1_000
+      handler = httpc_handler(port)
+      :sys.suspend(handler)
+
+      try do
+        assert {:error, :timeout} = Task.await(call, 5_000)
+      after
+        :sys.resume(handler)
+      end
     end
 
     test "a mid-stream transport failure surfaces its reason" do

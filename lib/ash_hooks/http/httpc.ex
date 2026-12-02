@@ -164,9 +164,9 @@ defmodule AshHooks.Http.Httpc do
   # recorded as 200 (classification is unaffected; both are 2xx).
   #
   # One receive loop serves the buffered and the streamed response, so a
-  # single deadline clause bounds both. :httpc starts its own request timer
-  # only after the request is sent; a peer that stops reading the request
-  # leaves this clause as the only bound.
+  # single deadline clause bounds both. :httpc restarts its own request
+  # timer when it retries a request, so this clause is the bound that
+  # holds for the whole operation.
   defp collect(req_id, max_body, deadline, stream \\ nil) do
     receive do
       {:http, {^req_id, :stream_start, headers}} ->
@@ -188,7 +188,9 @@ defmodule AshHooks.Http.Httpc do
         {headers, acc} = stream
         {:ok, response(200, headers, acc)}
 
-      {:http, {^req_id, {{_version, status, _phrase}, headers, body}}} ->
+      # A streamed response never ends as a buffered one: a retried request
+      # that answers again after streaming began is left to the deadline.
+      {:http, {^req_id, {{_version, status, _phrase}, headers, body}}} when is_nil(stream) ->
         # the transparent path assembles inside :httpc before delivery
         # (no earlier cut exists in the client API); truncate OUR
         # retention at the bound; the transient allocation is the
