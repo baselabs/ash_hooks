@@ -1208,7 +1208,11 @@ defmodule AshHooks.Delivery do
 
           :deferred ->
             hint =
-              Notification.new(nil, data: row, for: [TestNotifier], metadata: %{worker: worker})
+              Notification.new(row.__struct__,
+                data: row,
+                for: [TestNotifier],
+                metadata: %{worker: worker}
+              )
 
             {:ok, hint}
 
