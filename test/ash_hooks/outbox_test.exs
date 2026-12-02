@@ -1748,6 +1748,56 @@ for {module, namespace} <- [
           send(locked.pid, :release)
         end
       end
+
+      test "A6 a publish that waits on a concurrent insert reads the winner as a duplicate",
+           f do
+        event = Cases.event()
+        parent = self()
+
+        winner =
+          Task.async(fn ->
+            Cases.transaction(f, fn ->
+              assert {:ok, :accepted} = Cases.publish(f, event)
+              send(parent, :inserted)
+
+              receive do
+                :commit -> :ok
+              end
+            end)
+          end)
+
+        assert_receive :inserted, 5_000
+
+        try do
+          # The uncommitted row is invisible to the second publish's read, so
+          # its insert waits on the first transaction and then meets its row.
+          loser = Task.async(fn -> Cases.publish(f, event) end)
+
+          blocked? =
+            Enum.any?(1..200, fn _ ->
+              Process.sleep(5)
+
+              %{rows: [[waiting?]]} =
+                f.owner.query!("""
+                SELECT EXISTS (
+                  SELECT 1 FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted
+                )
+                """)
+
+              waiting?
+            end)
+
+          assert blocked?, "the second publish did not wait on the first insert"
+          send(winner.pid, :commit)
+          assert {:ok, :duplicate} = Task.await(loser, 5_000)
+        after
+          send(winner.pid, :commit)
+        end
+
+        assert {:ok, :ok} = Task.await(winner, 5_000)
+        assert [%{event_uuid: id}] = Cases.rows(f, :outbox)
+        assert id == event.id
+      end
     end
 
     if Code.ensure_loaded?(Oban) do
