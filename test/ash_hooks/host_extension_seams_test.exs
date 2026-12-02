@@ -8,6 +8,7 @@ defmodule AshHooks.HostExtensionSeamsTest do
   @moduletag capture_log: true
   alias Ash.Resource.Info, as: ResourceInfo
   alias Ash.Type
+  alias AshHooks.OutboundBinding
   alias AshHooks.Delivery, as: Runtime
   alias AshHooks.Endpoint, as: EndpointAPI
   alias AshHooks.Http.{Bounded, Httpc}
@@ -1348,7 +1349,14 @@ defmodule AshHooks.HostExtensionSeamsTest do
 
     event_id = Ash.UUID.generate()
 
-    Ash.create!(EventLog, %{event_uuid: event_id, event_type: "event", payload: "雪"},
+    event = %{
+      event_uuid: event_id,
+      event_type: "event",
+      payload: "雪",
+      dispatch_source: OutboundBinding.source(Emitter, :event, Endpoint)
+    }
+
+    Ash.create!(EventLog, event,
       action: :record,
       tenant: "tenant-a",
       authorize?: false
@@ -1387,7 +1395,14 @@ defmodule AshHooks.HostExtensionSeamsTest do
 
     uuid = unique()
 
-    Ash.create!(EventLog, %{event_uuid: uuid, event_type: "event", payload: "bytes"},
+    event = %{
+      event_uuid: uuid,
+      event_type: "event",
+      payload: "bytes",
+      dispatch_source: OutboundBinding.source(Emitter, :event, Endpoint)
+    }
+
+    Ash.create!(EventLog, event,
       action: :record,
       tenant: "tenant-a",
       authorize?: false
@@ -1433,7 +1448,14 @@ defmodule AshHooks.HostExtensionSeamsTest do
 
       event_id = unique()
 
-      Ash.create!(EventLog, %{event_uuid: event_id, event_type: "event", payload: "bytes"},
+      event = %{
+        event_uuid: event_id,
+        event_type: "event",
+        payload: "bytes",
+        dispatch_source: OutboundBinding.source(Emitter, :event, Endpoint)
+      }
+
+      Ash.create!(EventLog, event,
         action: :record,
         tenant: "tenant-a",
         authorize?: false

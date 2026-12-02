@@ -577,6 +577,7 @@ for {test_module, namespace} <- [
         values = [
           if(atoms?, do: [:changed], else: ["changed"]),
           if(atoms?, do: [:other], else: ["other"]),
+          if(atoms?, do: [:*], else: ["*"]),
           nil
         ]
 
@@ -595,27 +596,38 @@ for {test_module, namespace} <- [
 
         event = Cases.event()
 
-        expected =
-          rows
-          |> Enum.filter(&Subscription.matches?(&1, event.type))
-          |> Enum.map(& &1.id)
+        for policy <- [:include, :exclude] do
+          expected =
+            rows
+            |> Enum.filter(&Subscription.matches?(&1, event.type, policy))
+            |> Enum.map(& &1.id)
+            |> Enum.sort()
 
-        refute List.last(rows).id in expected
-        query = resource |> Query.select(event)
+          assert length(expected) == if(policy == :include, do: 2, else: 1)
+          query = Query.select(resource, event, policy)
 
-        query =
-          if variant.layer == Simple,
-            do: Simple.set_data(query, rows),
-            else: query
+          query =
+            if variant.layer == Simple,
+              do: Simple.set_data(query, rows),
+              else: query
 
-        assert {:ok, selected} =
-                 Phase.run(resource, "tenant-a", fn ->
-                   Ash.read(query, tenant: "tenant-a", authorize?: false)
-                 end)
+          assert {:ok, selected} =
+                   Phase.run(resource, "tenant-a", fn ->
+                     Ash.read(query, tenant: "tenant-a", authorize?: false)
+                   end)
 
-        refute List.last(rows).id in Enum.map(selected, & &1.id)
-        guarded = Enum.filter(selected, &Subscription.matches?(&1, event.type))
-        assert Enum.sort(Enum.map(guarded, & &1.id)) == Enum.sort(expected)
+          refute List.last(rows).id in Enum.map(selected, & &1.id)
+
+          guarded =
+            selected
+            |> Enum.filter(&Subscription.matches?(&1, event.type, policy))
+            |> Enum.map(& &1.id)
+            |> Enum.sort()
+
+          assert guarded == expected
+        end
+
+        expected = for row <- rows, Subscription.matches?(row, event.type), do: row.id
 
         assert {:ok, [%{status: :deferred}]} =
                  AshHooks.dispatch(variant.emitter, :changed, event, tenant: "tenant-a")

@@ -26,6 +26,8 @@ defmodule AshHooks.OutboxProcess do
     end
   end
 
+  def variant(%{payload: "catalog sample"}), do: {:error, :required_input_missing}
+
   def variant(event) do
     count = Process.get(:outbox_builder_calls, 0) + 1
     Process.put(:outbox_builder_calls, count)
@@ -43,10 +45,10 @@ defmodule AshHooks.OutboxProcess do
     marker = Application.get_env(:ash_hooks, :outbox_admission_marker)
 
     cond do
-      marker && event.metadata["admission"] != "fail" ->
-        {:error, :metadata_missing}
+      marker && (event.payload != row.payload or event.version != row.payload_version) ->
+        {:error, :unexpected_admission}
 
-      (event.metadata["admission"] == "fail" and marker) && not File.exists?(marker) ->
+      marker && not File.exists?(marker) ->
         File.write!(marker, "refused")
         {:error, :closed}
 
@@ -92,6 +94,10 @@ defmodule AshHooks.OutboxProcess do
 
   def secret(_reference), do: {:ok, Base.encode64(:crypto.strong_rand_bytes(32))}
 
+  def loopback_policy(url, _context) do
+    if URI.parse(url).host == "localhost", do: :allow, else: :deny
+  end
+
   def deliver(namespace, args) do
     AshHooks.Delivery.run(args,
       deliveries: Module.concat(namespace, :Delivery),
@@ -102,6 +108,15 @@ defmodule AshHooks.OutboxProcess do
       attempt_timeout: 2_000,
       finalization_allowance: 1_000
     )
+  end
+
+  def build_representations(record, context) do
+    emitter = record.__struct__
+
+    with {:ok, event} <- build_revision(record, context) do
+      typed = %{event | type: "changed_v2", payload: "typed " <> event.payload}
+      {:ok, [{{emitter, :changed}, event}, {{emitter, :changed_v2}, typed}]}
+    end
   end
 
   def build_revision(record, _context) do
@@ -172,7 +187,7 @@ defmodule AshHooks.OutboxProcess do
 
   defp bind(_repo), do: :ok
 
-  defp deploy_version_one(emitter) do
+  defp redeploy(emitter, rewrite) do
     source = File.read!(Path.expand("test/ash_hooks/outbox_resources.exs"))
     {:__block__, _, modules} = Code.string_to_quoted!(source)
 
@@ -182,13 +197,7 @@ defmodule AshHooks.OutboxProcess do
         _ -> false
       end)
 
-    definition =
-      Macro.prewalk(definition, fn
-        {:version, meta, [2]} -> {:version, meta, [1]}
-        node -> node
-      end)
-
-    Code.compile_quoted(definition)
+    definition |> Macro.prewalk(rewrite) |> Code.compile_quoted()
   end
 
   def execute(namespace, stage, event, path, marker) do
@@ -227,17 +236,31 @@ defmodule AshHooks.OutboxProcess do
 
         checkpoint(stage)
 
-      version when version in [:version_one, :version_one_partial] ->
-        deploy_version_one(emitter)
+      version when version in [:version_one, :version_one_partial, :version_one_unpinned] ->
+        redeploy(emitter, fn
+          {:version, meta, [2]} -> {:version, meta, [1]}
+          node -> node
+        end)
+
+        name = if version == :version_one_unpinned, do: :changed_v2, else: :changed
 
         {:ok, :accepted} =
-          AshHooks.publish(outbox, {emitter, :changed}, event, tenant: "tenant-a")
+          AshHooks.publish(outbox, {emitter, name}, event, tenant: "tenant-a")
 
         if version == :version_one_partial do
           {:pending, :unknown_pinned_version} =
             AshHooks.fanout(outbox, event.id, tenant: "tenant-a")
         end
 
+        checkpoint(stage)
+
+      :builder_removed ->
+        redeploy(emitter, fn
+          {:payload_versions, meta, [_builders]} -> {:payload_versions, meta, [{:%{}, [], []}]}
+          node -> node
+        end)
+
+        :done = AshHooks.fanout(outbox, event.id, tenant: "tenant-a")
         checkpoint(stage)
 
       :admission_failure ->

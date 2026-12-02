@@ -201,7 +201,8 @@ if Code.ensure_loaded?(Oban) do
       Repo.query!("""
       CREATE TABLE tenant_worker_qualification_deliveries (
         id UUID PRIMARY KEY, org_id TEXT NOT NULL,
-        event_uuid TEXT NOT NULL, event_type TEXT NOT NULL, payload BYTEA NOT NULL,
+        event_uuid TEXT NOT NULL,
+        fact_id TEXT, payload_version INTEGER, event_type TEXT NOT NULL, payload BYTEA NOT NULL,
         endpoint_id UUID NOT NULL, subscription_id UUID, signing_mode TEXT,
         status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
         attempt_token UUID, send_lease_expires_at TIMESTAMP,

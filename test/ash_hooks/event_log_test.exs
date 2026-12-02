@@ -229,7 +229,8 @@ defmodule AshHooks.EventLogTest do
 
     Repo.query!("""
     CREATE TABLE IF NOT EXISTS #{@deliveries} (
-      id TEXT PRIMARY KEY, event_uuid TEXT NOT NULL, event_type TEXT NOT NULL,
+      id TEXT PRIMARY KEY, event_uuid TEXT NOT NULL,
+      fact_id TEXT, payload_version INTEGER, event_type TEXT NOT NULL,
       payload BLOB NOT NULL, endpoint_id TEXT NOT NULL, subscription_id TEXT,
       signing_mode TEXT, status TEXT NOT NULL DEFAULT 'pending',
       attempts INTEGER NOT NULL DEFAULT 0, response_status INTEGER,
@@ -253,6 +254,7 @@ defmodule AshHooks.EventLogTest do
     Repo.query!("""
     CREATE TABLE IF NOT EXISTS #{@events} (
       id TEXT PRIMARY KEY, event_uuid TEXT NOT NULL, event_type TEXT NOT NULL,
+      fact_id TEXT, dispatch_source TEXT NOT NULL,
       version INTEGER, payload BLOB NOT NULL, replay_context TEXT,
       inserted_at TEXT NOT NULL, updated_at TEXT NOT NULL
     )
@@ -266,7 +268,8 @@ defmodule AshHooks.EventLogTest do
 
     Repo.query!("""
     CREATE TABLE IF NOT EXISTS #{@plain_deliveries} (
-      id TEXT PRIMARY KEY, event_uuid TEXT NOT NULL, event_type TEXT NOT NULL,
+      id TEXT PRIMARY KEY, event_uuid TEXT NOT NULL,
+      fact_id TEXT, payload_version INTEGER, event_type TEXT NOT NULL,
       payload BLOB NOT NULL, endpoint_id TEXT NOT NULL, subscription_id TEXT,
       signing_mode TEXT, status TEXT NOT NULL DEFAULT 'pending',
       attempts INTEGER NOT NULL DEFAULT 0, response_status INTEGER,
@@ -509,7 +512,13 @@ defmodule AshHooks.EventLogTest do
 
       Ash.create!(
         EventLog,
-        %{event_uuid: uuid, event_type: "order_canceled", version: 3, payload: @payload},
+        %{
+          event_uuid: uuid,
+          event_type: "order_canceled",
+          dispatch_source: AshHooks.OutboundBinding.source(Emitter, :order_canceled, Endpoint),
+          version: 3,
+          payload: @payload
+        },
         action: :record,
         authorize?: false
       )
@@ -534,6 +543,7 @@ defmodule AshHooks.EventLogTest do
             %{
               event_uuid: uuid,
               event_type: "order_paid",
+              dispatch_source: AshHooks.OutboundBinding.source(Emitter, :order_paid, Endpoint),
               version: 3,
               payload: @payload,
               replay_context: %{metadata_json: encoded, captured_keys: ["store"], complete: true}
@@ -556,7 +566,13 @@ defmodule AshHooks.EventLogTest do
       old =
         Ash.create!(
           EventLog,
-          %{event_uuid: "pre-capture", event_type: "order_paid", version: 3, payload: @payload},
+          %{
+            event_uuid: "pre-capture",
+            event_type: "order_paid",
+            dispatch_source: AshHooks.OutboundBinding.source(Emitter, :order_paid, Endpoint),
+            version: 3,
+            payload: @payload
+          },
           action: :record,
           authorize?: false
         )
@@ -583,7 +599,7 @@ defmodule AshHooks.EventLogTest do
              end)
     end
 
-    test "a filter declared after an incomplete capture returns a per-row error" do
+    test "replay refuses a different emitter with the same event name" do
       uuid = "expanded-filters"
       assert {:ok, []} = dispatch!(uuid, %{"store" => "s1", "tier" => "gold"})
 
@@ -603,7 +619,7 @@ defmodule AshHooks.EventLogTest do
         authorize?: false
       )
 
-      assert {:ok, %{created: 0, re_sent: 0, skipped: 0, errors: [:replay_metadata_unavailable]}} =
+      assert {:ok, %{created: 0, re_sent: 0, skipped: 0, errors: [:declaration_mismatch]}} =
                replay(endpoint, event_uuid: uuid, declaration: {ExpandedEmitter, :order_paid})
 
       assert logged.replay_context.captured_keys == ["store"]
@@ -690,10 +706,16 @@ defmodule AshHooks.EventLogTest do
       assert payload == logged.payload
     end
 
-    test "a pre-capture row refuses a pin even when the logged version equals it" do
+    test "a pre-capture row reuses logged bytes when the pin equals the logged version" do
       Ash.create!(
         EventLog,
-        %{event_uuid: "pre-capture-pin", event_type: "order_paid", version: 3, payload: @payload},
+        %{
+          event_uuid: "pre-capture-pin",
+          event_type: "order_paid",
+          dispatch_source: AshHooks.OutboundBinding.source(Emitter, :order_paid, Endpoint),
+          version: 3,
+          payload: @payload
+        },
         action: :record,
         authorize?: false
       )
@@ -702,12 +724,12 @@ defmodule AshHooks.EventLogTest do
       Ash.update!(endpoint, %{pinned_payload_version: 3}, authorize?: false)
       subscribe!(endpoint)
 
-      assert {:ok, %{count: 0}} = replay(endpoint, dry_run: true)
+      assert {:ok, %{count: 1}} = replay(endpoint, dry_run: true)
 
-      assert {:ok, %{created: 0, re_sent: 0, skipped: 0, errors: [:replay_payload_unavailable]}} =
+      assert {:ok, %{created: 1, re_sent: 0, skipped: 0, errors: []}} =
                replay(endpoint, [])
 
-      assert Ash.read!(Delivery, authorize?: false) == []
+      assert [%{payload: @payload, payload_version: 3}] = Ash.read!(Delivery, authorize?: false)
     end
 
     test "a delivery read storage error is reported without attempting a replay insert" do
@@ -1204,7 +1226,8 @@ defmodule AshHooks.EventLogTest do
   defp recreate_deliveries! do
     Repo.query!("""
     CREATE TABLE IF NOT EXISTS #{@deliveries} (
-      id TEXT PRIMARY KEY, event_uuid TEXT NOT NULL, event_type TEXT NOT NULL,
+      id TEXT PRIMARY KEY, event_uuid TEXT NOT NULL,
+      fact_id TEXT, payload_version INTEGER, event_type TEXT NOT NULL,
       payload BLOB NOT NULL, endpoint_id TEXT NOT NULL, subscription_id TEXT,
       signing_mode TEXT, status TEXT NOT NULL DEFAULT 'pending',
       attempts INTEGER NOT NULL DEFAULT 0, response_status INTEGER,
@@ -1230,6 +1253,7 @@ defmodule AshHooks.EventLogTest do
     Repo.query!("""
     CREATE TABLE IF NOT EXISTS #{@events} (
       id TEXT PRIMARY KEY, event_uuid TEXT NOT NULL, event_type TEXT NOT NULL,
+      fact_id TEXT, dispatch_source TEXT NOT NULL,
       version INTEGER, payload BLOB NOT NULL, replay_context TEXT,
       inserted_at TEXT NOT NULL, updated_at TEXT NOT NULL
     )

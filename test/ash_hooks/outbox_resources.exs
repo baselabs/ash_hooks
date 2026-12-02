@@ -77,6 +77,11 @@ defmodule AshHooks.OutboxFixtures.SQLiteRepo do
   def min_sqlite_version, do: %Version{major: 3, minor: 54, patch: 1}
 end
 
+defmodule AshHooks.OutboxFixtures.SQLite.QueueRepo do
+  use AshSqlite.Repo, otp_app: :ash_hooks
+  def min_sqlite_version, do: %Version{major: 3, minor: 54, patch: 1}
+end
+
 defmodule AshHooks.OutboxFixtures.SQLite.Runtime do
   def build(record, _context) do
     AshHooks.Event.new(id: "msg_record_" <> record.id, type: :changed, payload: record.value)
@@ -198,6 +203,7 @@ defmodule AshHooks.OutboxFixtures.SQLite.Subscription do
     endpoint_resource AshHooks.OutboxFixtures.SQLite.Endpoint
     filter_attributes [:region, :flag, :disabled, :nullable, :count, :nested, :__invalid__]
     pausable :on
+    version_pinning :on
   end
 end
 
@@ -241,6 +247,43 @@ if Code.ensure_loaded?(Oban) do
       oban: AshHooks.OutboxFixtures.SQLite.Oban,
       queue: :outbox_acceptance
   end
+
+  defmodule AshHooks.OutboxFixtures.SQLite.SplitWorker do
+    use AshHooks.Worker,
+      deliveries: AshHooks.OutboxFixtures.SQLite.Delivery,
+      endpoints: AshHooks.OutboxFixtures.SQLite.Endpoint,
+      oban: AshHooks.OutboxFixtures.SQLite.SplitOban,
+      secret_resolver: {AshHooks.OutboxProcess, :secret},
+      http_opts: [validate_destination: false, timeout: 2_000],
+      destination_policy: {AshHooks.OutboxProcess, :loopback_policy},
+      queue: :outbox_acceptance
+  end
+end
+
+defmodule AshHooks.OutboxFixtures.SQLite.EventLog do
+  use Ash.Resource,
+    domain: AshHooks.OutboxFixtures.SQLite.Domain,
+    data_layer: AshSqlite.DataLayer,
+    extensions: [AshHooks.OutboundEvent]
+
+  sqlite do
+    table "outbox_sqlite_events"
+    repo(AshHooks.OutboxFixtures.SQLiteRepo)
+  end
+
+  attributes do
+    attribute :org_id, :string, allow_nil?: false
+    timestamps()
+  end
+
+  multitenancy do
+    strategy :attribute
+    attribute :org_id
+  end
+
+  actions do
+    defaults [:read]
+  end
 end
 
 defmodule AshHooks.OutboxFixtures.SQLite.Outbox do
@@ -277,7 +320,9 @@ defmodule AshHooks.OutboxFixtures.SQLite.Outbox do
   outbox do
     declarations [
       {AshHooks.OutboxFixtures.SQLite.Emitter, :removed},
-      {AshHooks.OutboxFixtures.SQLite.Emitter, :changed}
+      {AshHooks.OutboxFixtures.SQLite.Emitter, :changed},
+      {AshHooks.OutboxFixtures.SQLite.Emitter, :changed_v2},
+      {AshHooks.OutboxFixtures.SQLite.Emitter, :changed_alt}
     ]
 
     delivery_routes default: nil, queued: {AshHooks.OutboxFixtures.SQLite.Runtime, :enqueue}
@@ -346,6 +391,12 @@ defmodule AshHooks.OutboxFixtures.SQLite.Emitter do
               build: {AshHooks.OutboxProcess, :build_revision}}
     end
 
+    create :publish_both do
+      change {AshHooks.Changes.Publish,
+              outbox: AshHooks.OutboxFixtures.SQLite.Outbox,
+              build: {AshHooks.OutboxProcess, :build_representations}}
+    end
+
     create :outer do
       argument :inner_kind, :atom, constraints: [one_of: [:normal, :bulk, :atomic]]
       argument :inner_id, :uuid
@@ -358,12 +409,28 @@ defmodule AshHooks.OutboxFixtures.SQLite.Emitter do
     outbound :changed do
       subscriptions AshHooks.OutboxFixtures.SQLite.Subscription
       deliveries AshHooks.OutboxFixtures.SQLite.Delivery
+      events AshHooks.OutboxFixtures.SQLite.EventLog
       version 2
+      example "catalog sample"
 
       payload_versions %{
         1 => {AshHooks.OutboxFixtures.SQLite.Runtime, :variant},
         2 => {AshHooks.OutboxFixtures.SQLite.Runtime, :variant}
       }
+    end
+
+    outbound :changed_v2 do
+      subscriptions AshHooks.OutboxFixtures.SQLite.Subscription
+      deliveries AshHooks.OutboxFixtures.SQLite.Delivery
+      events AshHooks.OutboxFixtures.SQLite.EventLog
+      wire_id :derived
+      wildcard :exclude
+      version 2
+    end
+
+    outbound :changed_alt do
+      subscriptions AshHooks.OutboxFixtures.SQLite.Subscription
+      deliveries AshHooks.OutboxFixtures.SQLite.Delivery
     end
   end
 end
@@ -377,6 +444,7 @@ defmodule AshHooks.OutboxFixtures.SQLite.Domain do
     resource AshHooks.OutboxFixtures.SQLite.Delivery
     resource AshHooks.OutboxFixtures.SQLite.Outbox
     resource AshHooks.OutboxFixtures.SQLite.Emitter
+    resource AshHooks.OutboxFixtures.SQLite.EventLog
   end
 end
 
@@ -501,6 +569,7 @@ defmodule AshHooks.OutboxFixtures.Postgres.Subscription do
     endpoint_resource AshHooks.OutboxFixtures.Postgres.Endpoint
     filter_attributes [:region, :flag, :disabled, :nullable, :count, :nested, :__invalid__]
     pausable :on
+    version_pinning :on
   end
 end
 
@@ -545,6 +614,43 @@ if Code.ensure_loaded?(Oban) do
       oban: AshHooks.OutboxFixtures.Postgres.Oban,
       queue: :outbox_acceptance
   end
+
+  defmodule AshHooks.OutboxFixtures.Postgres.SplitWorker do
+    use AshHooks.Worker,
+      deliveries: AshHooks.OutboxFixtures.Postgres.Delivery,
+      endpoints: AshHooks.OutboxFixtures.Postgres.Endpoint,
+      oban: AshHooks.OutboxFixtures.Postgres.EngineOban,
+      secret_resolver: {AshHooks.OutboxProcess, :secret},
+      http_opts: [validate_destination: false, timeout: 2_000],
+      destination_policy: {AshHooks.OutboxProcess, :loopback_policy},
+      queue: :outbox_acceptance
+  end
+end
+
+defmodule AshHooks.OutboxFixtures.Postgres.EventLog do
+  use Ash.Resource,
+    domain: AshHooks.OutboxFixtures.Postgres.Domain,
+    data_layer: AshPostgres.DataLayer,
+    extensions: [AshHooks.OutboundEvent]
+
+  postgres do
+    table "outbox_postgres_events"
+    repo(AshHooks.OutboxFixtures.Postgres.Repo)
+  end
+
+  attributes do
+    attribute :org_id, :string, allow_nil?: false
+    timestamps()
+  end
+
+  multitenancy do
+    strategy :attribute
+    attribute :org_id
+  end
+
+  actions do
+    defaults [:read]
+  end
 end
 
 defmodule AshHooks.OutboxFixtures.Postgres.Outbox do
@@ -581,7 +687,9 @@ defmodule AshHooks.OutboxFixtures.Postgres.Outbox do
   outbox do
     declarations [
       {AshHooks.OutboxFixtures.Postgres.Emitter, :removed},
-      {AshHooks.OutboxFixtures.Postgres.Emitter, :changed}
+      {AshHooks.OutboxFixtures.Postgres.Emitter, :changed},
+      {AshHooks.OutboxFixtures.Postgres.Emitter, :changed_v2},
+      {AshHooks.OutboxFixtures.Postgres.Emitter, :changed_alt}
     ]
 
     delivery_routes default: nil, queued: {AshHooks.OutboxFixtures.Postgres.Runtime, :enqueue}
@@ -650,6 +758,12 @@ defmodule AshHooks.OutboxFixtures.Postgres.Emitter do
               build: {AshHooks.OutboxProcess, :build_revision}}
     end
 
+    create :publish_both do
+      change {AshHooks.Changes.Publish,
+              outbox: AshHooks.OutboxFixtures.Postgres.Outbox,
+              build: {AshHooks.OutboxProcess, :build_representations}}
+    end
+
     create :outer do
       argument :inner_kind, :atom, constraints: [one_of: [:normal, :bulk, :atomic]]
       argument :inner_id, :uuid
@@ -662,12 +776,28 @@ defmodule AshHooks.OutboxFixtures.Postgres.Emitter do
     outbound :changed do
       subscriptions AshHooks.OutboxFixtures.Postgres.Subscription
       deliveries AshHooks.OutboxFixtures.Postgres.Delivery
+      events AshHooks.OutboxFixtures.Postgres.EventLog
       version 2
+      example "catalog sample"
 
       payload_versions %{
         1 => {AshHooks.OutboxFixtures.Postgres.Runtime, :variant},
         2 => {AshHooks.OutboxFixtures.Postgres.Runtime, :variant}
       }
+    end
+
+    outbound :changed_v2 do
+      subscriptions AshHooks.OutboxFixtures.Postgres.Subscription
+      deliveries AshHooks.OutboxFixtures.Postgres.Delivery
+      events AshHooks.OutboxFixtures.Postgres.EventLog
+      wire_id :derived
+      wildcard :exclude
+      version 2
+    end
+
+    outbound :changed_alt do
+      subscriptions AshHooks.OutboxFixtures.Postgres.Subscription
+      deliveries AshHooks.OutboxFixtures.Postgres.Delivery
     end
   end
 end
@@ -681,5 +811,6 @@ defmodule AshHooks.OutboxFixtures.Postgres.Domain do
     resource AshHooks.OutboxFixtures.Postgres.Delivery
     resource AshHooks.OutboxFixtures.Postgres.Outbox
     resource AshHooks.OutboxFixtures.Postgres.Emitter
+    resource AshHooks.OutboxFixtures.Postgres.EventLog
   end
 end

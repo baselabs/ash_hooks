@@ -262,7 +262,7 @@ defmodule AshHooks.PostgresConsumerTest do
     Repo.query!("""
     CREATE TABLE IF NOT EXISTS #{@deliveries} (
       id UUID PRIMARY KEY,
-      event_uuid TEXT NOT NULL,
+      event_uuid TEXT NOT NULL, fact_id TEXT, payload_version INTEGER,
       event_type TEXT NOT NULL,
       event_bytes BYTEA NOT NULL,
       endpoint_id UUID NOT NULL,

@@ -1109,7 +1109,7 @@ if Code.ensure_loaded?(Oban) do
       Repo.query!("""
       CREATE TABLE IF NOT EXISTS outbound_readiness_deliveries (
         id UUID PRIMARY KEY,
-        event_uuid TEXT NOT NULL,
+        event_uuid TEXT NOT NULL, fact_id TEXT, payload_version INTEGER,
         event_type TEXT NOT NULL,
         payload BYTEA NOT NULL,
         endpoint_id UUID NOT NULL,

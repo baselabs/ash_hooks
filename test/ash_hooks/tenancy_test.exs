@@ -746,7 +746,7 @@ defmodule AshHooks.TenancyTest do
     Repo.query!("""
     CREATE TABLE IF NOT EXISTS #{@deliveries} (
       id TEXT PRIMARY KEY,
-      event_uuid TEXT NOT NULL,
+      event_uuid TEXT NOT NULL, fact_id TEXT, payload_version INTEGER,
       event_type TEXT NOT NULL,
       payload BLOB NOT NULL,
       endpoint_id TEXT NOT NULL,
@@ -812,7 +812,7 @@ defmodule AshHooks.TenancyTest do
     Repo.query!("""
     CREATE TABLE IF NOT EXISTS #{@plain_deliveries} (
       id TEXT PRIMARY KEY,
-      event_uuid TEXT NOT NULL,
+      event_uuid TEXT NOT NULL, fact_id TEXT, payload_version INTEGER,
       event_type TEXT NOT NULL,
       payload BLOB NOT NULL,
       endpoint_id TEXT NOT NULL,
@@ -837,7 +837,7 @@ defmodule AshHooks.TenancyTest do
     Repo.query!("""
     CREATE TABLE IF NOT EXISTS #{@mismatch_deliveries} (
       id TEXT PRIMARY KEY,
-      event_uuid TEXT NOT NULL,
+      event_uuid TEXT NOT NULL, fact_id TEXT, payload_version INTEGER,
       event_type TEXT NOT NULL,
       payload BLOB NOT NULL,
       endpoint_id TEXT NOT NULL,

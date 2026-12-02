@@ -86,6 +86,68 @@ defmodule AshHooksTest do
              end)
     end
 
+    test "outbound declarations reserve the wildcard name" do
+      module = Module.concat(__MODULE__, InvalidOutboundDeclarations)
+
+      errors =
+        Dsl.errors(fn ->
+          Module.create(
+            module,
+            quote do
+              use Ash.Resource,
+                domain: nil,
+                data_layer: Ash.DataLayer.Simple,
+                extensions: [AshHooks]
+
+              attributes do
+                uuid_primary_key :id
+              end
+
+              webhooks do
+                outbound :* do
+                  wildcard :exclude
+                end
+              end
+            end,
+            Macro.Env.location(__ENV__)
+          )
+        end)
+
+      assert [{^module, [error]}] = errors
+      assert Exception.message(error) =~ "outbound event name * is reserved"
+    end
+
+    test "derived IDs require the wildcard policy to be written explicitly" do
+      module = Module.concat(__MODULE__, MissingWildcardPolicy)
+
+      errors =
+        Dsl.errors(fn ->
+          Module.create(
+            module,
+            quote do
+              use Ash.Resource,
+                domain: nil,
+                data_layer: Ash.DataLayer.Simple,
+                extensions: [AshHooks]
+
+              attributes do
+                uuid_primary_key :id
+              end
+
+              webhooks do
+                outbound :changed do
+                  wire_id :derived
+                end
+              end
+            end,
+            Macro.Env.location(__ENV__)
+          )
+        end)
+
+      assert [{^module, [error]}] = errors
+      assert Exception.message(error) =~ "derived wire IDs require an explicit wildcard policy"
+    end
+
     test "an explicit provider option parses onto the entity" do
       defmodule ExplicitProvider do
         use Ash.Resource,

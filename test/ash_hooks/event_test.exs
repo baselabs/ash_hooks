@@ -13,10 +13,77 @@ defmodule AshHooks.EventTest do
 
   use ExUnit.Case, async: true
 
-  alias AshHooks.Event
+  alias AshHooks.{Event, Outbound}
   alias AshHooks.Type.EventType
 
+  defmodule Global do
+    use Ash.Resource, domain: nil, data_layer: Ash.DataLayer.Simple
+
+    attributes do
+      uuid_primary_key :id
+    end
+  end
+
+  defmodule StringTenant do
+    use Ash.Resource, domain: nil, data_layer: Ash.DataLayer.Simple
+
+    attributes do
+      uuid_primary_key :id
+      attribute :tenant_id, :string, allow_nil?: false
+    end
+
+    multitenancy do
+      strategy :attribute
+      attribute :tenant_id
+    end
+  end
+
+  defmodule IntegerTenant do
+    use Ash.Resource, domain: nil, data_layer: Ash.DataLayer.Simple
+
+    attributes do
+      uuid_primary_key :id
+      attribute :tenant_id, :integer, allow_nil?: false
+    end
+
+    multitenancy do
+      strategy :attribute
+      attribute :tenant_id
+    end
+  end
+
   @payload Jason.encode!(%{"order" => 1, "total" => 42})
+
+  test "representation IDs use stable and typed tenant scopes" do
+    assert {:ok, event} =
+             Event.new(id: "fact_42", type: "order.paid_v2", payload: @payload)
+
+    vectors = [
+      {Global, nil, "msg_vb6ogylkivmd2d5otbmdjsdy42bbk22zpnvfxo5crfnqpwmsnufq"},
+      {StringTenant, "7", "msg_5ay3zatthobhbf3jtcykoi3eb3inxv5ekjv5k333mcc2lld42brq"},
+      {IntegerTenant, 7, "msg_xepl6d37h2nxc72t55d4fvncrrqdkb5nmiwbokggco2yev6zutsa"}
+    ]
+
+    outbound = %Outbound{wire_id: :derived, version: 2}
+
+    for {resource, tenant, id} <- vectors do
+      assert {:ok, %Event{id: ^id, fact_id: "fact_42", version: 2}} =
+               Event.representation(event, outbound, resource, tenant)
+    end
+
+    assert {:ok, %Event{id: "fact_42", fact_id: "fact_42", version: 2}} =
+             Event.representation(event, %Outbound{wire_id: :fact, version: 2}, Global, nil)
+
+    assert {:error, :invalid_tenant} =
+             Event.representation(event, %Outbound{wire_id: :derived}, IntegerTenant, "invalid")
+  end
+
+  test "explicit base versions must be positive integers" do
+    assert {:ok, %Event{version: 3}} = Event.new(type: :changed, payload: @payload, version: 3)
+
+    assert {:error, "event version must be a positive integer"} =
+             Event.new(type: :changed, payload: @payload, version: 0)
+  end
 
   describe "new/1 id generation" do
     test "generates a msg_-prefixed id when absent" do

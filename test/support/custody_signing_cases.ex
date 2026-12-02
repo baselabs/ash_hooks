@@ -991,7 +991,7 @@ defmodule AshHooks.Test.CustodySigningCases do
     lt = tables[ledger]
 
     ctx.repo.query!(
-      "CREATE TABLE #{dt} (id #{id} PRIMARY KEY, tenant_id bigint NOT NULL, event_uuid TEXT NOT NULL, event_type TEXT NOT NULL, payload #{bytes} NOT NULL, endpoint_id #{id} NOT NULL, subscription_id #{id}, signing_mode TEXT, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, response_status INTEGER, response_snippet TEXT, last_error TEXT, next_attempt_at #{time}, dispatch_source TEXT NOT NULL DEFAULT 'v1:direct:unbound', dispatch_route TEXT NOT NULL DEFAULT 'v1:route:unbound', attempt_token #{id}, send_lease_expires_at #{time}, enqueue_token #{id}, enqueue_lease_expires_at #{time}, endpoint_snapshot #{json})",
+      "CREATE TABLE #{dt} (id #{id} PRIMARY KEY, tenant_id bigint NOT NULL, event_uuid TEXT NOT NULL, fact_id TEXT, payload_version INTEGER, event_type TEXT NOT NULL, payload #{bytes} NOT NULL, endpoint_id #{id} NOT NULL, subscription_id #{id}, signing_mode TEXT, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, response_status INTEGER, response_snippet TEXT, last_error TEXT, next_attempt_at #{time}, dispatch_source TEXT NOT NULL DEFAULT 'v1:direct:unbound', dispatch_route TEXT NOT NULL DEFAULT 'v1:route:unbound', attempt_token #{id}, send_lease_expires_at #{time}, enqueue_token #{id}, enqueue_lease_expires_at #{time}, endpoint_snapshot #{json})",
       [],
       log: false
     )

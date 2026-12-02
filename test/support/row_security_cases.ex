@@ -87,6 +87,7 @@ defmodule AshHooks.Test.RowSecurityCases do
 
   alias AshHooks.KeyRegistry.Transitions
   alias AshHooks.Test.Documentation, as: Docs
+  alias AshHooks.OutboundBinding
   alias AshHooks.Test.RealReceiver
   alias AshHooks.Test.RowSecurityTracer
   alias Spark.Dsl.Transformer
@@ -826,7 +827,12 @@ defmodule AshHooks.Test.RowSecurityCases do
              AshHooks.Phase.run(ctx.event_log, tenant, fn ->
                Ash.create(
                  ctx.event_log,
-                 %{event_uuid: "legacy-replay", event_type: "event", payload: "base"},
+                 %{
+                   event_uuid: "legacy-replay",
+                   event_type: "event",
+                   payload: "base",
+                   dispatch_source: OutboundBinding.source(ctx.emitter, :event, ctx.endpoint)
+                 },
                  action: :record,
                  tenant: tenant,
                  authorize?: false
@@ -1264,7 +1270,13 @@ defmodule AshHooks.Test.RowSecurityCases do
     event_type = if rem(second, 2) == 1, do: "selected-history", else: "event"
     attrs = %{reader_id: reader_id, inserted_at: history_time(second)}
 
-    event = %{event_uuid: event_uuid, event_type: event_type, payload: "{}"}
+    event = %{
+      event_uuid: event_uuid,
+      event_type: event_type,
+      payload: "{}",
+      dispatch_source: OutboundBinding.source(ctx.emitter, :event, ctx.endpoint)
+    }
+
     insert_history_row(ctx.event_log, tenant, :record, event, attrs)
 
     receipt = %{

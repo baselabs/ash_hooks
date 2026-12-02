@@ -320,7 +320,7 @@ defmodule AshHooks.DispatcherTest do
     Repo.query!("""
     CREATE TABLE IF NOT EXISTS #{@deliveries} (
       id TEXT PRIMARY KEY,
-      event_uuid TEXT NOT NULL,
+      event_uuid TEXT NOT NULL, fact_id TEXT, payload_version INTEGER,
       event_type TEXT NOT NULL,
       payload BLOB NOT NULL,
       endpoint_id TEXT NOT NULL,
@@ -834,15 +834,23 @@ defmodule AshHooks.DispatcherTest do
   end
 
   describe "conflict validation (before any row write)" do
-    test "divergent effective signing modes for one endpoint → global error, ZERO rows" do
+    test "divergent signing modes refuse only the affected endpoint" do
       ep = endpoint!()
       subscription!(ep.id, event_types: ["order_paid"], signing_mode: :standard)
       subscription!(ep.id, event_types: ["*"], signing_mode: :dual)
 
-      assert {:error, :conflicting_subscriptions} =
+      other = endpoint!()
+      subscription!(other.id)
+      endpoint_id = ep.id
+      other_id = other.id
+
+      assert {:ok, results} =
                Dispatcher.dispatch(Emitter, :order_paid, event!(), enqueue: &enqueue_ok/2)
 
-      assert delivery_rows() == []
+      assert %{status: :endpoint_error, error: :conflicting_subscriptions} =
+               Enum.find(results, &(&1.endpoint_id == endpoint_id))
+
+      assert [%{endpoint_id: ^other_id}] = delivery_rows()
     end
 
     test "two subscriptions agreeing on the mode are fine" do

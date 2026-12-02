@@ -37,6 +37,7 @@ defmodule AshHooks.OutboxAcceptance do
       Map.new([:endpoint, :subscription, :delivery, :outbox, :emitter], fn name ->
         {name, Module.concat(namespace, name |> Atom.to_string() |> Macro.camelize())}
       end)
+      |> Map.put(:event_log, Module.concat(namespace, :EventLog))
 
     # One transaction: a pooled SQLite connection that loads the schema between
     # a table and its unique index keeps that stale schema, and an upsert then
@@ -83,6 +84,13 @@ defmodule AshHooks.OutboxAcceptance do
       "CREATE UNIQUE INDEX #{table(resources.delivery)}_unique_delivery_index ON #{table(resources.delivery)} (org_id, endpoint_id, event_uuid)"
     )
 
+    event_table = table(resources.event_log)
+
+    owner.query!("""
+    CREATE UNIQUE INDEX #{event_table}_unique_event_index
+    ON #{event_table} (org_id, event_uuid)
+    """)
+
     info = if sqlite?, do: AshSqlite.DataLayer.Info, else: AshPostgres.DataLayer.Info
 
     for index <- info.custom_indexes(resources.outbox) do
@@ -118,7 +126,8 @@ defmodule AshHooks.OutboxAcceptance do
       database: database
     } = fixture
 
-    resources = Map.take(fixture, [:endpoint, :subscription, :delivery, :outbox, :emitter])
+    resources =
+      Map.take(fixture, [:endpoint, :subscription, :delivery, :outbox, :emitter, :event_log])
 
     if oban_options do
       name = Keyword.fetch!(oban_options, :name)
@@ -152,7 +161,7 @@ defmodule AshHooks.OutboxAcceptance do
   end
 
   def clean(fixture) do
-    for key <- [:outbox, :delivery, :subscription, :endpoint, :emitter] do
+    for key <- [:outbox, :delivery, :subscription, :endpoint, :emitter, :event_log] do
       fixture.owner.query!("DELETE FROM #{table(fixture[key])}")
     end
 
@@ -168,28 +177,7 @@ defmodule AshHooks.OutboxAcceptance do
   defp setup_oban(namespace, repo, owner, roles, sqlite?) do
     if Code.ensure_loaded?(Oban) do
       if sqlite? do
-        repo.query!("""
-        CREATE TABLE oban_jobs (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        state TEXT NOT NULL DEFAULT 'available',
-        queue TEXT NOT NULL DEFAULT 'default',
-        worker TEXT NOT NULL,
-        args TEXT NOT NULL DEFAULT '{}',
-        meta TEXT NOT NULL DEFAULT '{}',
-        tags TEXT NOT NULL DEFAULT '[]',
-        errors TEXT NOT NULL DEFAULT '[]',
-        attempt INTEGER NOT NULL DEFAULT 0,
-        max_attempts INTEGER NOT NULL DEFAULT 20,
-        priority INTEGER NOT NULL DEFAULT 0,
-        inserted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-        scheduled_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-        attempted_at TEXT,
-        attempted_by TEXT NOT NULL DEFAULT '[]',
-        cancelled_at TEXT,
-        completed_at TEXT,
-        discarded_at TEXT
-        )
-        """)
+        sqlite_jobs!(repo)
       else
         owner.query!("CREATE SCHEMA outbox_acceptance_oban")
 
@@ -235,6 +223,51 @@ defmodule AshHooks.OutboxAcceptance do
 
       options
     end
+  end
+
+  def split_queue(%{sqlite?: false} = fixture) do
+    {Module.concat(fixture.namespace, :EngineOban), fixture.owner, "outbox_acceptance_oban."}
+  end
+
+  def split_queue(fixture) do
+    repo = AshHooks.OutboxFixtures.SQLite.QueueRepo
+    database = Path.join(System.tmp_dir!(), "outbox_queue_#{Ash.UUID.generate()}.sqlite3")
+    name = Module.concat(fixture.namespace, :SplitOban)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      Enum.each(["", "-shm", "-wal"], &File.rm(database <> &1))
+    end)
+
+    ExUnit.Callbacks.start_supervised!({repo, database: database})
+    sqlite_jobs!(repo)
+    options = Keyword.merge(fixture.oban_options, name: name, repo: repo)
+    Supervisor.child_spec({Oban, options}, id: name) |> ExUnit.Callbacks.start_supervised!()
+    {name, repo, ""}
+  end
+
+  defp sqlite_jobs!(repo) do
+    repo.query!("""
+    CREATE TABLE oban_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    state TEXT NOT NULL DEFAULT 'available',
+    queue TEXT NOT NULL DEFAULT 'default',
+    worker TEXT NOT NULL,
+    args TEXT NOT NULL DEFAULT '{}',
+    meta TEXT NOT NULL DEFAULT '{}',
+    tags TEXT NOT NULL DEFAULT '[]',
+    errors TEXT NOT NULL DEFAULT '[]',
+    attempt INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 20,
+    priority INTEGER NOT NULL DEFAULT 0,
+    inserted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    scheduled_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    attempted_at TEXT,
+    attempted_by TEXT NOT NULL DEFAULT '[]',
+    cancelled_at TEXT,
+    completed_at TEXT,
+    discarded_at TEXT
+    )
+    """)
   end
 
   defp setup_oban_roles(owner, roles) do
@@ -436,6 +469,7 @@ defmodule AshHooks.OutboxAcceptance do
   end
 
   defp sql_type({:array, _}, true), do: "TEXT"
+  defp sql_type({:array, :map}, false), do: "JSONB[]"
   defp sql_type({:array, _}, false), do: "TEXT[]"
   defp sql_type(:uuid, true), do: "TEXT"
   defp sql_type(:uuid, false), do: "UUID"
@@ -602,6 +636,7 @@ for {module, namespace} <- [
     ] do
   defmodule module do
     use ExUnit.Case, async: false
+    alias AshHooks.{Delivery, OutboundBinding, OutboundEvent, PrimaryKey}
     alias AshHooks.OutboundOutbox.Notifier, as: OutboxNotifier
     alias AshHooks.OutboxAcceptance, as: Cases
     alias AshHooks.Test.HttpReceiver
@@ -836,6 +871,229 @@ for {module, namespace} <- [
     end
 
     if Code.ensure_loaded?(Oban) do
+      test "one fact keeps the old queued wire ID and sends a distinct typed representation", f do
+        {server, port} = HttpReceiver.start()
+        on_exit(fn -> :inets.stop(:httpd, server) end)
+        endpoint = Cases.endpoint(f, url: "http://localhost:#{port}/200")
+        tenant = "tenant-a"
+        opts = [authorize?: false, tenant: tenant]
+        old = Cases.event()
+        modern = %{old | type: "changed_v2", payload: "modern bytes"}
+        old_id = old.id
+        wildcard = Cases.endpoint(f, url: "http://localhost:#{port}/201")
+        [subscription] =
+          Enum.filter(Cases.rows(f, :subscription), &(&1.endpoint_id == wildcard.id))
+
+        Ash.update!(subscription, %{event_types: ["*"]}, opts)
+
+        Ash.create!(
+          f.subscription,
+          %{endpoint_id: endpoint.id, event_types: ["changed_v2"]},
+          opts
+        )
+
+        assert {:ok, :accepted} = Cases.publish(f, old, route: :queued)
+        Cases.set(f, old.id, fact_id: nil)
+        assert %{dispatch_source: source, dispatch_route: route} = Cases.publication(f, old.id)
+        worker = Module.concat(f.namespace, :Worker)
+
+        assert {:ok, [:duplicate, :accepted]} =
+                 AshHooks.publish(
+                   f.outbox,
+                   [{{f.emitter, :changed}, old}, {{f.emitter, :changed_v2}, modern}],
+                   tenant: tenant,
+                   route: :queued
+                 )
+
+        assert :ok =
+                 worker.perform(%Oban.Job{
+                   args: %{
+                     "kind" => "fanout",
+                     "outbox_resource" => Atom.to_string(f.outbox),
+                     "event_uuid" => old.id,
+                     "dispatch_source" => source,
+                     "dispatch_route" => route,
+                     "tenant" => tenant
+                   }
+                 })
+
+        assert %{event_uuid: modern_id, fact_id: ^old_id} =
+                 Enum.find(Cases.rows(f, :outbox), &(&1.event_type == "changed_v2"))
+
+        refute modern_id == old_id
+        assert :done = Cases.fanout(f, modern_id)
+
+        # Re-run a persisted delivery job after a process upgrade, with the 3.18 argument shape.
+        [old_delivery] =
+          Enum.filter(Cases.rows(f, :delivery), fn row ->
+            row.endpoint_id == endpoint.id and row.event_uuid == old.id
+          end)
+
+        route_worker = Module.concat(f.namespace, :RouteWorker)
+
+        assert :ok =
+                 route_worker.perform(%Oban.Job{
+                   args: %{
+                     "delivery_pk" => PrimaryKey.encode(old_delivery),
+                     "delivery_resource" => Atom.to_string(f.delivery),
+                     "endpoint_resource" => Atom.to_string(f.endpoint),
+                     "endpoint_id" => endpoint.id,
+                     "event_uuid" => old.id,
+                     "dispatch_source" => source,
+                     "dispatch_route" => route,
+                     "tenant" => tenant
+                   }
+                 })
+
+        assert %{success: 3} = Cases.drain(f)
+        assert_receive {:http_received, first}, 5_000
+        assert_receive {:http_received, second}, 5_000
+        assert_receive {:http_received, third}, 5_000
+        refute_receive {:http_received, _}
+
+        main_requests = Enum.filter([first, second, third], &(&1.path == "/200"))
+        assert length(main_requests) == 2
+
+        assert Map.new(main_requests, &{&1.headers["webhook-id"], &1.body}) ==
+                 %{old_id => "body", modern_id => "modern bytes"}
+
+        assert Map.new(Cases.rows(f, :event_log), &{&1.event_uuid, &1.fact_id}) ==
+                 %{old_id => nil, modern_id => old_id}
+
+        deliveries = Cases.rows(f, :delivery)
+        assert length(deliveries) == 3
+        assert Map.new(deliveries, &{&1.event_uuid, &1.payload_version}) ==
+                 %{old_id => 2, modern_id => 2}
+
+        wildcard_id = wildcard.id
+
+        assert [%{event_uuid: ^old_id, endpoint_id: ^wildcard_id}] =
+                 Enum.filter(deliveries, &(&1.endpoint_id == wildcard_id))
+      end
+
+      test "a test row and same-repo Oban job roll back together without a request", f do
+        {server, port} = HttpReceiver.start()
+        on_exit(fn -> :inets.stop(:httpd, server) end)
+        endpoint = Cases.endpoint(f, url: "http://localhost:#{port}/200")
+        worker = Module.concat(f.namespace, :Worker)
+        prefix = if f.sqlite?, do: "", else: "outbox_acceptance_oban."
+        tenant = "tenant-a"
+
+        assert {:error, :undo} =
+                 Cases.transaction(f, fn ->
+                   assert {:ok, row} =
+                            Delivery.enqueue_test(endpoint, {f.emitter, :changed},
+                              tenant: tenant,
+                              enqueue: {worker, :enqueue}
+                            )
+
+                   assert row.test
+                   assert is_nil(row.subscription_id)
+                   assert row.payload == "catalog sample"
+                   assert row.payload_version == 2
+                   assert String.starts_with?(row.event_uuid, "msg_")
+
+                   assert %{rows: [[1]]} =
+                            f.repo.query!("SELECT count(*) FROM #{prefix}oban_jobs")
+
+                   f.repo.rollback(:undo)
+                 end)
+
+        assert Cases.rows(f, :delivery) == []
+        assert Cases.rows(f, :event_log) == []
+        assert %{rows: [[0]]} = f.owner.query!("SELECT count(*) FROM #{prefix}oban_jobs")
+        refute_receive {:http_received, _}
+      end
+
+      test "a committed split-repo test row survives a publisher crash before its hint", f do
+        {oban, queue_repo, prefix} = Cases.split_queue(f)
+        {server, port} = HttpReceiver.start()
+        on_exit(fn -> :inets.stop(:httpd, server) end)
+        endpoint = Cases.endpoint(f, url: "http://localhost:#{port}/200")
+        worker = Module.concat(f.namespace, :SplitWorker)
+        tenant = "tenant-a"
+        caller = self()
+        enqueue = {worker, :enqueue}
+
+        {publisher, monitor} =
+          spawn_monitor(fn ->
+            result =
+              Cases.transaction(f, fn ->
+                Delivery.enqueue_test(endpoint, {f.emitter, :changed},
+                  tenant: tenant,
+                  enqueue: enqueue,
+                  payload: "test bytes"
+                )
+              end)
+
+            send(caller, {:test_row_committed, result})
+            Process.sleep(:infinity)
+          end)
+
+        assert_receive {:test_row_committed, {:ok, {:ok, row}}}, 5_000
+        Process.exit(publisher, :kill)
+        assert_receive {:DOWN, ^monitor, :process, ^publisher, :killed}
+        assert %{rows: [[0]]} = queue_repo.query!("SELECT count(*) FROM #{prefix}oban_jobs")
+        assert row.test
+        assert row.dispatch_source == OutboundBinding.source(f.emitter, :changed, f.endpoint)
+        assert Cases.rows(f, :event_log) == []
+        refute_receive {:http_received, _}
+
+        assert {:ok, [%{status: :reconciled}]} =
+                 AshHooks.reconcile_pending(f.emitter, :changed,
+                   enqueue: enqueue,
+                   older_than: DateTime.add(DateTime.utc_now(), 1, :second),
+                   tenant: tenant
+                 )
+
+        assert %{success: 1} = Oban.drain_queue(oban, queue: :outbox_acceptance)
+        assert_receive {:http_received, %{headers: headers, body: "test bytes"}}, 5_000
+        assert headers["webhook-id"] == row.event_uuid
+        assert [%{status: :succeeded, payload_version: 2}] = Cases.rows(f, :delivery)
+      end
+
+      test "replay after pruning admits the current pin with the original wire ID", f do
+        {server, port} = HttpReceiver.start()
+        on_exit(fn -> :inets.stop(:httpd, server) end)
+        endpoint =
+          Cases.endpoint(f, url: "http://localhost:#{port}/200", pinned_payload_version: 1)
+
+        event = Cases.event()
+        event_id = event.id
+        tenant = "tenant-a"
+        assert {:ok, :accepted} = Cases.publish(f, event, route: :queued)
+        assert :done = Cases.fanout(f, event.id)
+        assert %{success: 1} = Cases.drain(f)
+        assert_receive {:http_received, %{headers: headers, body: "v2:body"}}, 5_000
+        assert headers["webhook-id"] == event_id
+        assert [%{payload_version: 1}] = Cases.rows(f, :delivery)
+
+        assert {:ok, 1} =
+                 Delivery.prune(f.delivery,
+                   tenant: tenant,
+                   older_than: DateTime.add(DateTime.utc_now(), 1, :second)
+                 )
+
+        endpoint =
+          Ash.update!(endpoint, %{pinned_payload_version: nil},
+            tenant: tenant,
+            authorize?: false
+          )
+
+        assert {:ok, %{created: 1, errors: []}} =
+                 OutboundEvent.replay(f.event_log, endpoint,
+                   declaration: {f.emitter, :changed},
+                   deliveries: f.delivery,
+                   endpoints: f.endpoint,
+                   event_uuid: event.id,
+                   requested_by: "operator",
+                   tenant: tenant
+                 )
+
+        assert [%{event_uuid: ^event_id, payload: "body", payload_version: 2}] =
+                 Cases.rows(f, :delivery)
+      end
+
       test "A3 OS death around durable admission recovers without a second surviving send", f do
         {server, port} = HttpReceiver.start()
         on_exit(fn -> :inets.stop(:httpd, server) end)
@@ -928,7 +1186,7 @@ for {module, namespace} <- [
                  Cases.transaction(f, fn -> worker.perform(job) end)
       end
 
-      test "A14 a restarted process re-admits the original metadata to a named route", f do
+      test "A14 a restarted process re-admits the stored delivery to a named route", f do
         {server, port} = HttpReceiver.start()
         on_exit(fn -> :inets.stop(:httpd, server) end)
         Cases.endpoint(f, url: "http://localhost:#{port}/200")
@@ -936,7 +1194,7 @@ for {module, namespace} <- [
         on_exit(fn -> File.rm(marker) end)
         Application.put_env(:ash_hooks, :outbox_admission_marker, marker)
         on_exit(fn -> Application.delete_env(:ash_hooks, :outbox_admission_marker) end)
-        event = Cases.event(Ash.UUID.generate(), %{"admission" => "fail", "region" => "west"})
+        event = Cases.event(Ash.UUID.generate(), %{"region" => "west"})
         assert {:ok, :accepted} = Cases.publish(f, event, route: :queued)
         Cases.crash(f, :admission_failure, event, marker)
 
@@ -1396,11 +1654,171 @@ for {module, namespace} <- [
         rows = Cases.rows(f, :delivery)
 
         for {endpoint, expected} <- Enum.zip(endpoints, ["body", "body", "v2:body"]) do
-          assert Enum.find(rows, &(&1.endpoint_id == endpoint.id)).payload == expected
+          row = Enum.find(rows, &(&1.endpoint_id == endpoint.id))
+          assert row.payload == expected
+          assert row.payload_version == if(expected == "body", do: 1, else: 2)
         end
 
         assert Enum.all?(surviving, fn row -> Enum.any?(rows, &(&1.id == row.id)) end)
         Cases.clean(f)
+      end
+    end
+
+    test "an implicit version retry after redeploy keeps the accepted bytes and version", f do
+      event = %{Cases.event() | type: "changed_v2"}
+      endpoint = Cases.endpoint(f)
+      opts = [authorize?: false, tenant: "tenant-a"]
+
+      Ash.create!(f.subscription, %{endpoint_id: endpoint.id, event_types: ["changed_v2"]}, opts)
+      Cases.crash(f, :version_one_unpinned, event)
+      assert [%{event_uuid: wire_id, version: 1}] = Cases.rows(f, :outbox)
+      assert %{version: 2, payload_versions: nil} = AshHooks.Info.outbound(f.emitter, :changed_v2)
+
+      publish = fn event ->
+        AshHooks.publish(f.outbox, {f.emitter, :changed_v2}, event, tenant: "tenant-a")
+      end
+
+      assert {:ok, :duplicate} = publish.(event)
+      assert {:error, :publication_conflict} = publish.(%{event | version: 2})
+      assert {:ok, :duplicate} = publish.(%{event | version: 1})
+      assert :done = Cases.fanout(f, wire_id)
+
+      assert [%{event_uuid: ^wire_id, payload: "body", payload_version: 1}] =
+               Cases.rows(f, :delivery)
+    end
+
+    test "fanout recovery reads admitted bytes when the variant builder is removed", f do
+      good = Cases.endpoint(f, pinned_payload_version: 1)
+      bad = Cases.endpoint(f, pinned_payload_version: 99)
+      event = Cases.event()
+      assert {:ok, :accepted} = Cases.publish(f, event)
+      assert {:pending, :unknown_pinned_version} = Cases.fanout(f, event.id)
+
+      assert [%{payload: "v2:body", payload_version: 1} = saved] = Cases.rows(f, :delivery)
+
+      Ash.update!(bad, %{pinned_payload_version: nil}, authorize?: false, tenant: "tenant-a")
+      Cases.expire(f, event)
+      Cases.crash(f, :builder_removed, event)
+
+      assert [%{state: :done}] = Cases.rows(f, :outbox)
+      rows = Cases.rows(f, :delivery)
+      assert Enum.find(rows, &(&1.endpoint_id == good.id)) == saved
+      assert %{payload: "body", payload_version: 2} = Enum.find(rows, &(&1.endpoint_id == bad.id))
+    end
+
+    test "a batch refuses colliding wire IDs and accepts an action builder's complete batch", f do
+      event = Cases.event()
+      alternative = %{event | type: "changed_alt"}
+      entries = [{{f.emitter, :changed}, event}, {{f.emitter, :changed_alt}, alternative}]
+
+      assert {:error, :publication_id_collision} =
+               AshHooks.publish(f.outbox, entries, tenant: "tenant-a")
+
+      assert Cases.rows(f, :outbox) == []
+
+      assert {:ok, result} =
+               Ash.create(
+                 f.emitter,
+                 %{value: "business fact"},
+                 action: :publish_both,
+                 authorize?: false,
+                 tenant: "tenant-a"
+               )
+
+      fact_id = "msg_revision_" <> result.id
+      assert [%{fact_id: ^fact_id}, %{fact_id: ^fact_id}] = Cases.rows(f, :outbox)
+
+      assert Map.new(Cases.rows(f, :outbox), &{&1.event_type, &1.payload}) ==
+               %{"changed" => "business fact", "changed_v2" => "typed business fact"}
+    end
+
+    test "catalog test admission checks the subscription and variant before any write", f do
+      endpoint = Cases.endpoint(f, pinned_payload_version: 1)
+      wrong_endpoint = Cases.endpoint(f)
+      tenant = "tenant-a"
+      [sub] = Enum.filter(Cases.rows(f, :subscription), &(&1.endpoint_id == wrong_endpoint.id))
+      callback = fn _row, _event -> flunk("test admission must not call a queue inline") end
+      opts = [tenant: tenant, enqueue: callback, enqueue_key: :catalog_test]
+
+      assert {:error, :subscription_mismatch} =
+               Delivery.enqueue_test(endpoint, {f.emitter, :changed},
+                 Keyword.put(opts, :subscription, sub)
+               )
+
+      assert {:error, :variant_failed} =
+               Delivery.enqueue_test(endpoint, {f.emitter, :changed}, opts)
+
+      assert Cases.rows(f, :delivery) == []
+
+      assert {:ok, %{test: true, payload_version: 1, payload: "v2:inputs"}} =
+               Delivery.enqueue_test(endpoint, {f.emitter, :changed},
+                 Keyword.put(opts, :payload, "inputs")
+               )
+    end
+
+    test "a batch conflict rolls back earlier rows inside and outside transactions", f do
+      old = Cases.event()
+      modern = %{old | type: "changed_v2", payload: "new bytes"}
+      entries = [{{f.emitter, :changed_v2}, modern}, {{f.emitter, :changed}, old}]
+      assert {:ok, :accepted} = Cases.publish(f, %{old | payload: "existing"})
+
+      assert {:error, :publication_conflict} =
+               AshHooks.publish(f.outbox, entries, tenant: "tenant-a")
+
+      assert [%{payload: "existing"}] = Cases.rows(f, :outbox)
+
+      assert {:error, :publication_conflict} =
+               Cases.transaction(f, fn ->
+                 AshHooks.publish(f.outbox, entries, tenant: "tenant-a")
+                 flunk("batch conflict must roll back the caller transaction")
+               end)
+
+      assert [%{payload: "existing"}] = Cases.rows(f, :outbox)
+
+      assert {:error, :invalid_publication_batch} =
+               AshHooks.publish(f.outbox, entries ++ entries, tenant: "tenant-a")
+    end
+
+    test "per-type, subscription and endpoint pins rank independently for each endpoint", f do
+      endpoint = Cases.endpoint(f, pinned_payload_version: 99)
+      other = Cases.endpoint(f, pinned_payload_version: 1)
+      event = Cases.event()
+      opts = [authorize?: false, tenant: "tenant-a"]
+
+      subscribe = fn endpoint, pin, pins ->
+        Ash.create!(f.subscription, %{
+          endpoint_id: endpoint.id,
+          event_types: ["changed"],
+          pinned_payload_version: pin,
+          payload_pins: pins
+        }, opts)
+      end
+
+      subscribe.(endpoint, 99, [])
+      winner = subscribe.(endpoint, 99, [%{event_type: "changed", version: 1}])
+      assert {:ok, :accepted} = Cases.publish(f, event)
+      assert :done = Cases.fanout(f, event.id)
+
+      assert Enum.any?(Cases.rows(f, :delivery), fn row ->
+               row.endpoint_id == endpoint.id and row.subscription_id == winner.id and
+                 row.payload == "v2:body" and row.payload_version == 1
+             end)
+
+      subscribe.(endpoint, nil, [%{event_type: "changed", version: 2}])
+      later = Cases.event()
+      assert {:ok, :accepted} = Cases.publish(f, later)
+      assert {:pending, :conflicting_subscriptions} = Cases.fanout(f, later.id)
+
+      assert [%{endpoint_id: other_id, payload_version: 1}] =
+               Enum.filter(Cases.rows(f, :delivery), &(&1.event_uuid == later.id))
+
+      assert other_id == other.id
+
+      assert_raise Ash.Error.Invalid, fn ->
+        subscribe.(other, nil, [
+          %{event_type: "changed", version: 1},
+          %{event_type: "changed", version: 2}
+        ])
       end
     end
 

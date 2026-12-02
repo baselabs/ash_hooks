@@ -651,7 +651,8 @@ defmodule AshHooks.Test.LegacyKeyLifecycleCases do
 
     repo.query!("""
     CREATE TABLE #{deliveries} (
-      id #{id} PRIMARY KEY, event_uuid TEXT NOT NULL, event_type TEXT NOT NULL,
+      id #{id} PRIMARY KEY, event_uuid TEXT NOT NULL,
+      fact_id TEXT, payload_version INTEGER, event_type TEXT NOT NULL,
       payload #{bytes} NOT NULL, endpoint_id #{id} NOT NULL, subscription_id #{id},
       signing_mode TEXT, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
       response_status INTEGER, response_snippet TEXT, last_error TEXT, next_attempt_at #{time},
