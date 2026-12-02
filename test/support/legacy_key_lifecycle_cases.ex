@@ -167,7 +167,10 @@ defmodule AshHooks.Test.LegacyKeyLifecycleCases do
     for task <- tasks, do: send(task.pid, :roll)
     results = Task.await_many(tasks)
     assert [{:ok, rolled}] = Enum.filter(results, &match?({:ok, _}, &1))
-    assert [{:error, :rolled_underneath}] = Enum.filter(results, &match?({:error, _}, &1))
+
+    assert [{:error, %AshHooks.Errors.Invalid.RolledUnderneath{}}] =
+             Enum.filter(results, &match?({:error, _}, &1))
+
     assert stored(endpoint).legacy_secret_ref == rolled.legacy_secret_ref
   end
 

@@ -6,6 +6,13 @@ defmodule AshHooks.Test.RegistryRepo do
   @moduledoc false
   use AshSqlite.Repo, otp_app: :ash_hooks
 
+  defoverridable transaction: 2
+
+  def transaction(fun, opts) do
+    result = super(fun, opts)
+    AshHooks.Test.KeyLifecycleHookCases.commit_reply(result)
+  end
+
   @impl AshSqlite.Repo
   def write_transactions?, do: true
 

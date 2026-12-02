@@ -57,6 +57,21 @@ defmodule AshHooks.KeyLifecycle.Transaction do
     Phase.run(query, tenant, &Ash.read_one(&1, authorize?: false, tenant: tenant))
   end
 
+  def authorize_noop(%resource{} = record, action, params, opts) do
+    changeset = Ash.Changeset.for_update(record, action, params, access(resource, opts))
+    private = changeset.context[:private]
+
+    if private[:authorize?] do
+      case Ash.can(changeset, private[:actor], return_forbidden_error?: true, maybe_is: false) do
+        {:ok, true} -> :ok
+        {:ok, false, error} -> {:error, Ash.Error.to_error_class(error)}
+        {:error, error} -> {:error, error}
+      end
+    else
+      :ok
+    end
+  end
+
   def run(owner, operation, opts, issued_ref, body) do
     {resource, record} = owner_resource(owner)
 

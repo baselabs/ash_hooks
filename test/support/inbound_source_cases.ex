@@ -229,6 +229,7 @@ defmodule AshHooks.Test.InboundSourceCases do
 
   def cases do
     [
+      :key_lifecycle_hooks,
       :parsed_attach,
       :parsed_delivery,
       :parsed_source,
@@ -936,6 +937,13 @@ defmodule AshHooks.Test.InboundSourceCases do
     if String.contains?(query, table), do: send(sink, {:source_query, query})
   end
 
+  def key_lifecycle_hooks(ctx) do
+    resource = Module.concat(ctx.source, KeyLifecycleHooks)
+    configured = AshHooks.Test.KeyLifecycleHookCases.configure(ctx, :source_table)
+    compile_source(configured, resource, [])
+    AshHooks.Test.KeyLifecycleHookCases.exercise(configured, resource, InboundSource)
+  end
+
   def two_tenants(ctx) do
     {:ok, first, disclosure} = create(ctx, tenant: "017")
     {:ok, second, _} = create(ctx, tenant: 18)
@@ -943,7 +951,7 @@ defmodule AshHooks.Test.InboundSourceCases do
     assert {:error, %AshHooks.Errors.Invalid.InvalidSignature{}} =
              ingest(ctx, disclosure, tenant: 18)
 
-    assert {:error, :rolled_underneath} =
+    assert {:error, %AshHooks.Errors.Invalid.RolledUnderneath{}} =
              InboundSource.roll_secret(first, tenant: 18, generate: @kind)
 
     assert {:error, :unknown_ref} =
@@ -964,7 +972,10 @@ defmodule AshHooks.Test.InboundSourceCases do
       assert {:error, %AshHooks.Errors.Invalid.InvalidSignature{}} =
                ingest(ctx, generated, tenant: other, id: "foreign-roll")
 
-      assert {:error, :rolled_underneath} = InboundSource.reissue_secret(rolled, tenant: other)
+      assert {:error, %AshHooks.Errors.Invalid.RolledUnderneath{}} =
+               InboundSource.reissue_secret(rolled, tenant: other)
+
+
       assert {:ok, _, reissued} = InboundSource.reissue_secret(rolled, tenant: tenant)
 
       assert {:ok, _, %{status: :processed}} =
@@ -1704,7 +1715,7 @@ defmodule AshHooks.Test.InboundSourceCases do
   defp race(operations) do
     results = operations |> Enum.map(&Task.async/1) |> Enum.map(&Task.await(&1, 15_000))
     assert Enum.count(results, &match?({:ok, _, _}, &1)) == 1
-    assert Enum.count(results, &(&1 == {:error, :rolled_underneath})) == 1
+    assert Enum.count(results, &match?({:error, %AshHooks.Errors.Invalid.RolledUnderneath{}}, &1)) == 1
   end
 
   defp plug(ctx, body, opts \\ []) do
@@ -1765,9 +1776,12 @@ defmodule AshHooks.Test.InboundSourceCases do
         use Ash.Resource,
           domain: unquote(ctx.domain),
           data_layer: unquote(ctx.layer),
-          extensions: [AshHooks.InboundSource]
+          extensions: [AshHooks.InboundSource],
+          authorizers: unquote(ctx[:owner_authorizers] || [])
 
         unquote(storage)
+        unquote(ctx[:owner_lifecycle])
+        unquote(ctx[:owner_policies])
 
         attributes do
           unquote(tenant_attribute)
@@ -1800,6 +1814,7 @@ defmodule AshHooks.Test.InboundSourceCases do
 
         actions do
           defaults([:read, :destroy, create: :*, update: :*])
+          unquote(ctx[:owner_actions])
         end
 
         unquote(ctx[:endpoint_changes])

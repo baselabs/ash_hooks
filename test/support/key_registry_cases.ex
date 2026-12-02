@@ -1111,13 +1111,18 @@ defmodule AshHooks.Test.KeyRegistryCases do
 
     assert {:ok, :continued} =
              transaction(ctx, fn ->
-               assert {:error, ^reason} = roll_for_review(owner, slot)
+               assert_refusal(roll_for_review(owner, slot), reason)
                update!(owner, %{url: "https://hooks.example.test/" <> marker})
                :continued
              end)
 
     assert Ash.get!(ctx.endpoint, owner.id, authorize?: false, tenant: 17).url =~ marker
   end
+
+  defp assert_refusal(result, :rolled_underneath),
+    do: assert({:error, %AshHooks.Errors.Invalid.RolledUnderneath{}} = result)
+
+  defp assert_refusal(result, reason), do: assert({:error, ^reason} = result)
 
   defp refused_owner(ctx, false, _slot), do: endpoint!(ctx, [])
 
@@ -1588,9 +1593,12 @@ defmodule AshHooks.Test.KeyRegistryCases do
           domain: unquote(ctx.domain),
           data_layer: unquote(ctx.layer),
           primary_read_warning?: false,
-          extensions: [AshHooks.Endpoint]
+          extensions: [AshHooks.Endpoint],
+          authorizers: unquote(ctx[:owner_authorizers] || [])
 
         unquote(storage)
+        unquote(ctx[:owner_policies])
+        unquote(ctx[:owner_lifecycle])
 
         endpoint do
           (unquote_splicing(options))
@@ -1609,6 +1617,7 @@ defmodule AshHooks.Test.KeyRegistryCases do
         actions do
           defaults unquote(defaults)
           unquote(primary_read)
+          unquote(ctx[:owner_actions])
         end
       end,
       Macro.Env.location(__ENV__)

@@ -13,7 +13,7 @@ defmodule AshHooks.KeyLifecycle do
 
   alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.Errors.Unknown.UnknownError
-  alias AshHooks.KeyLifecycle.Transaction
+  alias AshHooks.KeyLifecycle.{Hooks, Transaction}
   alias AshHooks.KeyRegistry.{Storage, Transitions}
   alias AshHooks.{Keys, PrimaryKey, Tenancy}
 
@@ -283,18 +283,36 @@ defmodule AshHooks.KeyLifecycle do
     end
   end
 
+  defp expire_unchanged(nil, _endpoint, _opts, _fields),
+    do: {:error, :previous_secret_changed}
+
   defp expire_unchanged(current, endpoint, opts, fields) do
     previous = Map.fetch!(endpoint, fields.previous_ref)
 
-    if current && Map.fetch!(current, fields.previous_ref) == previous,
-      do: expire_previous_secret_gated(current, opts, fields),
-      else: {:ok, current || endpoint, []}
+    current_previous = Map.fetch!(current, fields.previous_ref)
+    hooked? = Hooks.configured?(endpoint.__struct__)
+
+    cond do
+      current_previous == previous and (previous || hooked?) ->
+        expire_previous_secret_gated(current, opts, fields)
+
+      current_previous != previous and hooked? ->
+        {:error, :previous_secret_changed}
+
+      true ->
+        with :ok <- Transaction.authorize_noop(current, fields.retire, %{}, opts),
+             do: {:ok, endpoint, []}
+    end
   end
 
   defp expire_previous_secret_gated(endpoint, opts, fields) do
     case Map.fetch!(endpoint, fields.previous_ref) do
-      nil -> {:ok, endpoint, []}
-      ref -> expire_reference(endpoint, ref, opts, fields)
+      nil ->
+        with :ok <- Transaction.authorize_noop(endpoint, fields.retire, %{}, opts),
+             do: {:ok, endpoint, []}
+
+      ref ->
+        expire_reference(endpoint, ref, opts, fields)
     end
   end
 

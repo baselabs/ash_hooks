@@ -1,0 +1,457 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
+defmodule AshHooks.Test.KeyLifecycleHookCases do
+  @moduledoc false
+  import ExUnit.Assertions
+  import ExUnit.Callbacks, only: [on_exit: 1]
+
+  alias AshHooks.Errors.Invalid.RolledUnderneath
+  alias AshHooks.Errors.Unknown.CommitUnknown
+  alias AshHooks.Test.KeyLifecycleHook
+
+  @kind {:standard_webhooks, :v1}
+  @clock ~U[2026-11-14 12:00:00.000000Z]
+  @operations [
+    :create_with_key,
+    :create_source,
+    :roll_secret,
+    :reissue_secret,
+    :recover_secret,
+    :enable_native_signing,
+    :disable_native_signing,
+    :adopt_keys,
+    :schedule_previous_retirement,
+    :expire_previous_secret
+  ]
+
+  def configure(ctx, table_key) do
+    Map.merge(ctx, %{
+      lifecycle_table: Map.fetch!(ctx, table_key),
+      owner_lifecycle: lifecycle(),
+      owner_actions: actions(),
+      owner_authorizers: [Ash.Policy.Authorizer],
+      owner_policies: policies(table_key)
+    })
+  end
+
+  defp lifecycle do
+    quote do
+      key_lifecycle do
+        before_attach(:host_before)
+        after_attach(:host_after)
+      end
+    end
+  end
+
+  defp actions do
+    quote do
+      action :host_before do
+        unquote(arguments())
+        run({KeyLifecycleHook, stage: :before})
+      end
+
+      action :host_after do
+        unquote(arguments())
+        argument(:record, :struct, constraints: [instance_of: __MODULE__], allow_nil?: false)
+        argument(:facts, :map, allow_nil?: false)
+        run({KeyLifecycleHook, stage: :after})
+      end
+    end
+  end
+
+  defp arguments do
+    quote do
+      argument(:operation, :atom, constraints: [one_of: unquote(@operations)], allow_nil?: false)
+      argument(:tenant, :string)
+      argument(:identity, :map)
+      argument(:context, :map, allow_nil?: false)
+    end
+  end
+
+  defp policies(table_key) do
+    retirement =
+      if table_key == :source_table, do: :expire_previous_secret, else: :retire_previous_secret
+
+    actions = [
+      :create,
+      :roll_secret,
+      :recover_secret,
+      retirement,
+      :schedule_previous_retirement,
+      :set_custody_keys
+    ]
+
+    quote do
+      policies do
+        policy action(unquote(actions)) do
+          forbid_unless(AshHooks.Test.KeyLifecyclePolicy)
+          authorize_if(always())
+        end
+
+        policy always() do
+          authorize_if(always())
+        end
+      end
+    end
+  end
+
+  def exercise(ctx, owner_resource, api) do
+    host = create_host(ctx)
+    owner = create_owner(api, owner_resource, host)
+    opts = access(host, 17)
+    assert host_count(host) == 2
+    assert_receive {:store, ref, _, _}
+    assert ref == owner.secret_ref
+    assert_receive {:lifecycle, :before, operation, %{key_admin?: true}, nil, nil, nil, "17"}
+    assert_receive {:lifecycle, :after, ^operation, %{key_admin?: true}, nil, record, facts, "17"}
+    assert operation in [:create_with_key, :create_source]
+    assert record.id == owner.id
+    assert facts.current_ref == owner.secret_ref
+
+    aborts(ctx, api, owner, host)
+    owner = commit_unknown(ctx, api, owner, host)
+    owner = recovery(ctx, api, owner, opts)
+    authorization(ctx, api, owner, owner_resource, host)
+    assert {:ok, expired} = api.expire_previous_secret(owner, opts)
+    assert {:ok, unchanged} = api.expire_previous_secret(expired, opts)
+    assert unchanged.id == expired.id
+    assert unchanged.previous_secret_ref == nil
+
+    if api == AshHooks.Endpoint do
+      endpoint_modes(ctx, expired, opts)
+    end
+  end
+
+  defp create_host(ctx) do
+    resource = Module.concat(ctx.endpoint, LifecycleHost)
+    table = ctx.lifecycle_table <> "_host"
+
+    Module.create(
+      resource,
+      quote do
+        use Ash.Resource, domain: unquote(ctx.domain), data_layer: unquote(ctx.layer)
+
+        unquote(ctx.storage) do
+          table(unquote(table))
+          repo(unquote(ctx.repo))
+        end
+
+        attributes do
+          integer_primary_key(:id, generated?: false)
+          attribute(:count, :integer, public?: true, allow_nil?: false)
+          attribute(:tenant_id, :integer, public?: true, allow_nil?: false)
+        end
+
+        multitenancy do
+          strategy(:attribute)
+          attribute(:tenant_id)
+        end
+
+        actions do
+          defaults([:read, create: :*, update: :*])
+        end
+      end,
+      Macro.Env.location(__ENV__)
+    )
+
+    ctx.repo.query!(
+      "CREATE TABLE #{table} (id INTEGER PRIMARY KEY, count INTEGER, tenant_id INTEGER)"
+    )
+
+    on_exit(fn ->
+      ctx.repo.query!("DROP TABLE #{table}")
+      :code.purge(resource)
+      :code.delete(resource)
+    end)
+
+    for tenant <- [17, 18] do
+      resource
+      |> Ash.Changeset.for_create(:create, %{id: tenant, count: 0, tenant_id: tenant},
+        tenant: tenant
+      )
+      |> Ash.create!()
+    end
+
+    resource
+  end
+
+  defp host_count(host), do: Ash.get!(host, 17, tenant: 17).count
+
+  defp access(host, tenant) do
+    [tenant: tenant, actor: %{key_admin?: true}, context: %{host: host}, now: @clock]
+  end
+
+  defp create_owner(api, resource, host, opts \\ []) do
+    opts = access(host, Keyword.get(opts, :tenant, 17)) |> Keyword.merge(opts)
+    assert {:ok, owner, _} = create(api, resource, Keyword.put(opts, :generate, @kind))
+    owner
+  end
+
+  defp create(AshHooks.Endpoint, resource, opts),
+    do: AshHooks.Endpoint.create_with_key(resource, %{url: "https://hooks.example.test"}, opts)
+
+  defp create(AshHooks.InboundSource, resource, opts) do
+    attrs = %{source: :checked, account_id: "account", provider: :first}
+    AshHooks.InboundSource.create_source(resource, attrs, opts)
+  end
+
+  defp reload(owner), do: Ash.get!(owner.__struct__, owner.id, tenant: owner.tenant_id)
+
+  defp registry(ctx, ref), do: Ash.get!(ctx.registry, ref, tenant: 17)
+
+  defp aborts(ctx, api, owner, host) do
+    before = host_count(host)
+
+    for stage <- [:before, :after], failure <- [:returned, :raised, :thrown, :exited] do
+      opts =
+        access(host, 17)
+        |> Keyword.merge(
+          generate: @kind,
+          context: %{host: host, failure: {stage, failure}, registry: ctx.registry}
+        )
+
+      assert {:error, %Ash.Error.Unknown{}} = api.roll_secret(owner, opts)
+      assert_receive {:store, issued_ref, _, _}
+      assert registry(ctx, issued_ref).state == :retired
+
+      if stage == :after do
+        assert_receive {:lifecycle_registry, ^issued_ref, :attached}
+      end
+
+      assert host_count(host) == before
+      assert reload(owner).secret_ref == owner.secret_ref
+      assert reload(owner).previous_secret_ref == nil
+      assert registry(ctx, owner.secret_ref).state == :attached
+    end
+  end
+
+  defp commit_unknown(ctx, api, owner, host) do
+    before = host_count(host)
+    observe_lock_order(ctx)
+
+    opts =
+      access(host, 17)
+      |> Keyword.merge(generate: @kind, context: %{host: host, commit_unknown: true})
+
+    assert {:error, %CommitUnknown{operation: :roll_secret, issued_ref: ref}} =
+             api.roll_secret(owner, opts)
+
+    assert_receive {:lock_order, first}
+    assert first == :host
+
+    if ctx.storage == :postgres do
+      assert_receive {:lock_order, second}
+      assert second == :owner
+    end
+
+    assert host_count(host) == before + 2
+    assert registry(ctx, ref).state == :attached
+    updated = reload(owner)
+    assert updated.secret_ref == ref
+    assert updated.previous_secret_ref == owner.secret_ref
+    updated
+  end
+
+  defp observe_lock_order(ctx) do
+    handler = {__MODULE__, make_ref()}
+    table = ctx.lifecycle_table
+    event = ctx.repo.config()[:telemetry_prefix] ++ [:query]
+    :ok = :telemetry.attach(handler, event, &observe_query/4, {self(), table})
+    on_exit(fn -> :telemetry.detach(handler) end)
+  end
+
+  def observe_query(_, _, %{query: query}, {sink, table}) when sink == self() do
+    cond do
+      String.contains?(query, table <> "_host") and String.starts_with?(query, "SELECT") ->
+        send(sink, {:lock_order, :host})
+
+      String.contains?(query, table) and String.contains?(query, "FOR UPDATE") ->
+        send(sink, {:lock_order, :owner})
+
+      true ->
+        :ok
+    end
+  end
+
+  def observe_query(_, _, _, _), do: :ok
+
+  defp recovery(ctx, api, owner, opts) do
+    assert {:error, :overlap_active} = api.roll_secret(owner, opts ++ [generate: @kind])
+
+    assert {:error, %RolledUnderneath{}} =
+             api.roll_secret(owner, opts ++ [generate: @kind, expected_ref: "stale"])
+
+    assert {:error, %RolledUnderneath{}} =
+             api.reissue_secret(owner, opts ++ [expected_ref: "stale"])
+
+    assert {:error, %RolledUnderneath{}} =
+             api.recover_secret(owner, opts ++ [kind: @kind, expected_ref: "stale"])
+
+    assert {:error, :incumbent_usable} = api.recover_secret(owner, opts ++ [kind: @kind])
+    assert :ok = ctx.custodian.destroy(owner.secret_ref, "17")
+    assert {:ok, recovered, _} = api.recover_secret(owner, opts ++ [kind: @kind])
+    assert recovered.previous_secret_ref == owner.previous_secret_ref
+    assert recovered.previous_secret_retired_at == owner.previous_secret_retired_at
+    assert recovered.secret_ref != owner.secret_ref
+    assert registry(ctx, owner.secret_ref).state == :retired
+
+    options = Keyword.put(opts, :expected_ref, recovered.secret_ref)
+    assert {:ok, reissued, _} = api.reissue_secret(owner, options)
+    assert reissued.previous_secret_ref == recovered.previous_secret_ref
+    reissued
+  end
+
+  defp authorization(ctx, api, owner, resource, host) do
+    other = create_owner(api, resource, host, tenant: 18, authorize?: false)
+    other_options = access(host, 18) ++ [authorize?: false, generate: @kind]
+    assert {:ok, other, _} = api.roll_secret(other, other_options)
+
+    for {row, opts} <- [
+          {owner, Keyword.put(access(host, 17), :actor, %{key_admin?: false})},
+          {other, access(host, 18)}
+        ] do
+      tenant = row.tenant_id
+      before = Ash.get!(host, tenant, tenant: tenant).count
+
+      assert {:error, %Ash.Error.Forbidden{}} = create(api, resource, opts ++ [generate: @kind])
+      assert {:error, %Ash.Error.Forbidden{}} = api.reissue_secret(row, opts)
+
+      assert {:error, %Ash.Error.Forbidden{}} =
+               api.roll_secret(row, opts ++ [generate: @kind, now: DateTime.add(@clock, 86_401)])
+
+      assert {:error, %Ash.Error.Forbidden{}} =
+               api.schedule_previous_retirement(row, DateTime.add(@clock, 45), opts)
+
+      assert {:error, %Ash.Error.Forbidden{}} = api.expire_previous_secret(row, opts)
+      assert :ok = ctx.custodian.destroy(row.secret_ref, Integer.to_string(tenant))
+      assert {:error, %Ash.Error.Forbidden{}} = api.recover_secret(row, opts ++ [kind: @kind])
+      assert reload(row).secret_ref == row.secret_ref
+      assert Ash.get!(host, tenant, tenant: tenant).count == before
+    end
+  end
+
+  defp endpoint_modes(ctx, owner, opts) do
+    alias AshHooks.Endpoint
+
+    denied = Keyword.put(opts, :actor, %{key_admin?: false})
+    assert {:error, %Ash.Error.Forbidden{}} = Endpoint.disable_native_signing(owner, denied)
+    assert {:ok, disabled} = Endpoint.disable_native_signing(owner, opts)
+    assert disabled.secret_ref == nil
+    assert {:error, :no_current_secret} = Endpoint.recover_secret(disabled, opts ++ [kind: @kind])
+
+    assert {:error, %Ash.Error.Forbidden{}} =
+             Endpoint.enable_native_signing(disabled, denied ++ [generate: @kind])
+
+    assert {:ok, enabled, _} = Endpoint.enable_native_signing(disabled, opts ++ [generate: @kind])
+    assert {:ok, _} = Endpoint.adopt_keys(enabled, opts)
+    assert {:error, %Ash.Error.Forbidden{}} = Endpoint.adopt_keys(enabled, denied)
+
+    assert {:ok, byte_owner} =
+             Endpoint.roll_secret(enabled,
+               opts ++ [new_secret_ref: "missing-byte-ref", overlap_seconds: 0]
+             )
+
+    assert {:ok, repaired, _} = Endpoint.recover_secret(byte_owner, opts ++ [kind: @kind])
+    assert repaired.previous_secret_ref == enabled.secret_ref
+
+    before = host_count(opts[:context].host)
+    assert {:ok, 1} = Endpoint.expire_previous_secrets(owner.__struct__, tenant: 17, now: @clock)
+    assert host_count(opts[:context].host) == before
+    assert registry(ctx, enabled.secret_ref).state == :retired
+  end
+
+  def commit_reply({:ok, _} = result) do
+    if Process.delete({__MODULE__, :commit_unknown}) do
+      raise DBConnection.ConnectionError, message: "lost commit reply"
+    end
+
+    result
+  end
+
+  def commit_reply(result), do: result
+end
+
+defmodule AshHooks.Test.KeyLifecycleHook do
+  @moduledoc false
+  use Ash.Resource.Actions.Implementation
+
+  alias AshHooks.Test.KeyLifecycleHookCases
+
+  @impl true
+  def run(input, opts, context) do
+    args = input.arguments
+    config = args.context
+    stage = opts[:stage]
+    tenant = context.tenant
+
+    host =
+      config.host
+      |> Ash.Query.do_filter(id: tenant)
+      |> lock()
+      |> Ash.read_one!(tenant: tenant)
+
+    host
+    |> Ash.Changeset.for_update(:update, %{count: host.count + 1}, tenant: tenant)
+    |> Ash.update!()
+
+    event =
+      {:lifecycle, stage, args.operation, context.actor, args[:identity], args[:record],
+       args[:facts], args.tenant}
+
+    send(self(), event)
+
+    if registry = config[:registry] do
+      observe_registry(stage, registry, args[:facts], tenant)
+    end
+
+    if stage == :after and config[:commit_unknown] do
+      Process.put({KeyLifecycleHookCases, :commit_unknown}, true)
+    end
+
+    finish(stage, config[:failure])
+  end
+
+  defp observe_registry(:after, registry, %{current_ref: ref}, tenant) do
+    row = Ash.get!(registry, ref, tenant: tenant)
+    send(self(), {:lifecycle_registry, ref, row.state})
+  end
+
+  defp observe_registry(:before, _registry, _facts, _tenant), do: :ok
+
+  defp lock(query) do
+    if Ash.DataLayer.data_layer(query.resource) == AshPostgres.DataLayer,
+      do: Ash.Query.lock(query, :for_update),
+      else: query
+  end
+
+  defp finish(stage, {stage, :returned}), do: {:error, "host hook refused the write"}
+  defp finish(stage, {stage, :raised}), do: raise("host hook aborted")
+  defp finish(stage, {stage, :thrown}), do: throw(:hook_abort)
+  defp finish(stage, {stage, :exited}), do: exit(:hook_abort)
+  defp finish(_stage, _failure), do: :ok
+end
+
+defmodule AshHooks.Test.KeyLifecyclePolicy do
+  @moduledoc false
+  use Ash.Policy.SimpleCheck
+
+  @impl true
+  def describe(_opts), do: "tenant key administrator"
+
+  @impl true
+  def match?(%{key_admin?: true}, %{subject: %{tenant: tenant}}, _opts)
+      when tenant in [17, "17"],
+      do: true
+
+  def match?(_actor, _context, _opts), do: false
+end
+
+defmodule AshHooks.Test.LifecycleSigner do
+  @moduledoc false
+  @behaviour AshHooks.Signer
+
+  @impl true
+  def sign(_request, _context), do: :skip
+end

@@ -197,9 +197,15 @@ defmodule AshHooks.Keys do
   defp adopt_specs(owner, [], opts) do
     Transaction.run(owner, :adopt_keys, opts, nil, fn ->
       case Transaction.read_owner(owner, opts[:tenant], true) do
-        {:ok, nil} -> {:error, RolledUnderneath.exception([])}
-        {:ok, current} -> {:ok, current, []}
-        error -> error
+        {:ok, nil} ->
+          {:error, RolledUnderneath.exception([])}
+
+        {:ok, current} ->
+          with :ok <- Transaction.authorize_noop(current, :set_custody_keys, %{}, opts),
+               do: {:ok, current, []}
+
+        error ->
+          error
       end
     end)
   end
