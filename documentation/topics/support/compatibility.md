@@ -31,6 +31,5 @@ a vulnerability and [Upgrading](../../../UPGRADING.md) for migration steps.
 
 | Release line | Support |
 | --- | --- |
-| 4.0.x | Starts when 4.0.0 is released |
-| 3.18.x | Ends when 4.0.0 is released |
-| Earlier than 3.18.0 | Ended |
+| 4.0.x | Supported |
+| Earlier than 4.0.0 | Ended |

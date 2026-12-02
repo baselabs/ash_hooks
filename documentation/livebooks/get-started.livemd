@@ -63,7 +63,7 @@ application supplies its senders, queue, and HTTP endpoint.
 Mix.install(
   [
     {:ash, ">= 3.38.1 and < 4.0.0-0"},
-    {:ash_hooks, ">= 3.18.0 and < 5.0.0-0"},
+    {:ash_hooks, "~> 4.0"},
     {:ash_sqlite, "~> 0.3.1"},
     {:jason, "~> 1.2"}
   ],

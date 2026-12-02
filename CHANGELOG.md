@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-02
+
 ### Added
 
 - Declare `before_key_attach` and `after_key_attach` in the endpoint or inbound
@@ -1876,7 +1878,8 @@ see migration notes in [UPGRADING.md](UPGRADING.md).
   either ledger at all, no response-body persistence by default,
   classified-only error strings.
 
-[Unreleased]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.18.0...HEAD
+[Unreleased]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.0.0...HEAD
+[4.0.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.18.0...baselabs_ash_hooks-v4.0.0
 [3.18.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.17.0...baselabs_ash_hooks-v3.18.0
 [3.17.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.16.0...baselabs_ash_hooks-v3.17.0
 [3.16.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.15.0...baselabs_ash_hooks-v3.16.0
