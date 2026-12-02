@@ -118,6 +118,17 @@ defmodule AshHooks.CoveringTestsTest do
     assert selection(root, ~w(base --with-postgres)) == "true\nall\n"
   end
 
+  test "runs both lanes for a changed shared test file", %{root: root} do
+    write!(root, "test/nested/shared_support.exs", "# required by tests\n")
+    write!(root, "test/nested/user_test.exs", "# user\n")
+    base = commit!(root)
+    write!(root, "test/nested/shared_support.exs", "# edited\n")
+    commit!(root)
+
+    assert selection(root, [base]) == "all\n"
+    assert selection(root, [base, "--with-postgres"]) == "true\nall\n"
+  end
+
   test "uses the merge base and returns none for unrelated changes", %{root: root} do
     write!(root, "README.md", "# Fixture\n")
     commit!(root)

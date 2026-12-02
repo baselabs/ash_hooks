@@ -19,7 +19,9 @@ defmodule Mix.Tasks.CoveringTests do
     scripts/toolchain.sh scripts/postgres-lanes.py)
   @suite_directories ~w(config/ ci/ test/support/ test/fixtures/
     .github/actions/beam/ .github/actions/toolchain/ .github/actions/postgres/)
-  @shared_test ~r{\Atest/ash_hooks/outbox_(process|resources|type_resources)\.exs\z}
+  # Any `.exs` under test/ that is not itself a test is loaded by other tests
+  # with Code.require_file, so a change to it reaches every test.
+  @shared_test ~r{\Atest/.+(?<!_test)\.exs\z}
   @postgres_path ~r{(?:^|[/_])(?:postgres|tenancy|worker|storage|repo_binding)(?:[/_.]|$)}
   @postgres_source ~r{\b(?:AshPostgres|Postgrex|TestPostgres|ASH_HOOKS_POSTGRES|RealReceiver)\b|\b(?:postgres|real_receiver)\s*:|:(?:postgres|real_receiver)\b}
 
