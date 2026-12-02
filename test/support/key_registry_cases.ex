@@ -1215,7 +1215,15 @@ defmodule AshHooks.Test.KeyRegistryCases do
       Map.merge(ctx, %{owner_authorizers: [Ash.Policy.Authorizer], owner_policies: policies})
 
     compile_endpoint(policy_ctx, resource, custodian: nil, key_registry: nil)
-    owner = endpoint!(%{ctx | endpoint: resource}, [])
+
+    owner =
+      Ash.create!(
+        resource,
+        %{url: "https://hooks.example.test/registry", tenant_id: 17, secret_ref: "host-current"},
+        action: :create,
+        tenant: 17,
+        authorize?: false
+      )
 
     assert {:ok, rolled} =
              AshHooks.Endpoint.roll_secret(owner,
