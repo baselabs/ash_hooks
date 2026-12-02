@@ -82,3 +82,11 @@ and live result ownership.
 ## Amendment: November 17, 2026
 
 The 410 recovery snapshot now includes the endpoint's declared signer attributes, compared through their Ash types. A nil native secret reference is a value in the disable fence, and a snapshot missing a declared signer attribute cannot disable an endpoint. See [ADR 0028](0028-host-extension-seams.md).
+
+## Amendment: Event representations
+
+The declaration selects the wire ID. The delivery row is the admission record
+for an endpoint and freezes its payload version, bytes and signing mode.
+Enqueue callbacks rebuild the event from that row. Reconciliation includes
+source-bound catalog test deliveries.
+See [ADR 0034](0034-event-representations-and-declaration-migration.md).

@@ -55,6 +55,8 @@ Add these statements to a new `Ecto.Migration`'s `change/0`:
 create table(:outbound_events, primary_key: false) do
   add :id, :uuid, primary_key: true
   add :event_uuid, :text, null: false
+  add :fact_id, :text
+  add :dispatch_source, :text, null: false
   add :event_type, :text, null: false
   add :version, :integer
   add :payload, :binary, null: false
@@ -109,9 +111,10 @@ replay_options = [
 ```
 
 Replay creates a missing delivery when the endpoint is enabled and an active
-subscription matches the event's type and filters. It preserves the event ID
-and uses the endpoint's pinned payload when it can establish the bytes. An
-existing terminal delivery is rearmed. Nonterminal deliveries and missing
+subscription matches the event's type, wildcard policy and filters. Replay
+checks the logged declaration source. A missing row keeps the wire ID and
+selects its version under the current pins. An existing terminal delivery is
+rearmed with its saved bytes and version. Nonterminal deliveries and missing
 deliveries without an eligible endpoint or subscription count as `skipped`.
 Dry-run `count` reports eligible new deliveries.
 
@@ -121,8 +124,8 @@ fail before replay.
 
 To allow replay through filters and payload pins, migrate the event table with a
 nullable `:replay_context` map column and set `replay_context(:on)` in the
-`outbound_event` block. When the context is unavailable, filtered or pinned rows
-return a per-event error. See `AshHooks.OutboundEvent`
+`outbound_event` block. With missing context, a filter or payload builder that
+needs uncaptured inputs returns a per-event error. See `AshHooks.OutboundEvent`
 for the capture limits and error terms.
 
 For a queued application, pass the same `enqueue: {MyApp.WebhookDeliveryWorker,

@@ -119,7 +119,9 @@ spark_locals_without_parens = [
   version_pinning: 1,
   warning_interval_seconds: 1,
   warning_min_attempts: 1,
-  warning_share: 1
+  warning_share: 1,
+  wildcard: 1,
+  wire_id: 1
 ]
 
 [

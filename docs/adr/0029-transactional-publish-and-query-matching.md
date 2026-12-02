@@ -40,3 +40,10 @@ matching read every tenant subscription and matched in memory (ADR 0021).
 Hosts that opt in add the outbox resource, its migration and grants, a trigger route and a
 per-tenant sweep schedule. Hosts that do not opt in see no change except the matching
 correction. The event log is unchanged. A GIN index on event_types is recommended.
+
+## Amendment: Event representations
+
+Batch publish upserts each representation in one transaction. An implicit
+version is excluded from retry comparison. Subscription queries and the final
+row check both carry the declaration's wildcard policy.
+See [ADR 0034](0034-event-representations-and-declaration-migration.md).

@@ -104,6 +104,15 @@ AshHooks.Ingress.ingest(MyApp.WebhookLedger, :orders, Jason.encode!(conn.body_pa
 
 ## Write literal filters and use Ash read policies
 
+- Supply the same fact ID in each event when publishing a batch of declaration
+  and event pairs. Keep the existing declaration on `wire_id :fact`. Choose an
+  explicit wildcard policy for every derived declaration.
+- Enable subscription `version_pinning :on` to store per-type and default pins.
+  Enqueue from the durable delivery row's bytes and version. Outbox replays of
+  already admitted rows do not need a builder.
+- Use `AshHooks.Delivery.enqueue_test/3` for a catalog example or explicit
+  payload in an action transaction. Give it a recoverable enqueue route and
+  schedule declaration and tenant reconciliation.
 - Write literal subscription filter maps and event types. Compute values in
   a non-atomic action when they depend on the current row. Avoid the
   `{:atomic, value}` form of a bulk query update, which bypasses Ash type checks.

@@ -62,6 +62,34 @@ enclosing transaction on another resource, supply `:caller_resource` and
 the `:dynamic_repo` when selecting a dynamic instance. The outbox and
 producer must share the connection, repository, and instance.
 
+## Publish two representations during a declaration migration
+
+Keep the existing declaration on `wire_id :fact` so accepted events keep their
+original wire IDs. Add a distinct successor with `wire_id :derived` and
+`wildcard :exclude`. Include both declarations in the outbox. Existing wildcard
+subscriptions continue to receive the old type. Subscribers opt in to the new
+type by name.
+
+Build an event for each declaration with its own payload and the same fact ID.
+Pass the pairs together. Keep event type names unique per subscription resource
+within the outbox catalog.
+
+<!-- not-run: This batch needs a migrated outbox and both host declarations. -->
+```elixir
+{:ok, dispositions} =
+  AshHooks.publish(
+    MyApp.WebhookPublication,
+    [{{MyApp.Order, :order_paid}, old_event}, {{MyApp.Order, :order_paid_v2}, new_event}],
+    tenant: tenant
+  )
+```
+
+Dispositions follow input order. A stored-content conflict rolls back all new
+entries and the enclosing transaction, if present. A builder for
+`AshHooks.Changes.Publish` can return `{:ok, entries}` using the same pairs.
+An implicit version uses the declaration version on first acceptance. A retry
+compares a version only when the caller supplied one.
+
 ## Schedule fanout and retention
 
 Schedule `AshHooks.fanout_pending/3` for each tenant even if a trigger

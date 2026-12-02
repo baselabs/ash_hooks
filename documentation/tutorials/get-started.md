@@ -74,6 +74,8 @@ create unique_index(:webhook_ledgers, [:provider, :external_event_id, :account_i
 create table(:outbound_deliveries, primary_key: false) do
   add :id, :uuid, primary_key: true
   add :event_uuid, :text, null: false
+  add :fact_id, :text
+  add :payload_version, :integer
   add :event_type, :text, null: false
   add :payload, :binary, null: false
   add :endpoint_id, :uuid, null: false

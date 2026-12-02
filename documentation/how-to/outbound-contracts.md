@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT
 Continue the application from [get started](../tutorials/get-started.md) and
 [event recovery](outbound-recovery.md). Catalog metadata describes events;
 version pins select exact bytes; filters choose which subscriptions participate.
-None of these features changes the event's stable identity.
+Use a new declaration when a migration needs two wire identities.
 
 ## Declare versions and filterable metadata
 
@@ -152,6 +152,52 @@ that endpoint with `:unknown_pinned_version` before a delivery is written. A
 builder error, exception, or nonbinary result fails with `:variant_failed`.
 Repair the pin or builder and dispatch the same event ID again; existing rows
 keep their original bytes. Do not delete delivery history to negotiate a version.
+
+## Pin a subscription
+
+Set `version_pinning :on` in the subscription DSL. Generate the migration for
+its nullable `pinned_payload_version` and embedded `payload_pins` array.
+Accept the attributes in the host's subscription write actions. Each list
+contains up to 64 entries with a distinct `event_type` and positive `version`.
+
+<!-- not-run: These attributes belong in the host subscription action input. -->
+```elixir
+%{
+  pinned_payload_version: 2,
+  payload_pins: [%{event_type: "order_paid", version: 1}]
+}
+```
+
+Across matching subscriptions for an endpoint, a per-type pin outranks a
+subscription-wide pin, then the endpoint pin, then the accepted base version.
+An unpinned subscription gets the original bytes of the accepted version
+even after a new declaration default deploys. If the winning candidates
+disagree on version or signing mode, only that endpoint fails. Otherwise the
+lowest subscription ID wins the tie. Recovery uses the selected version and
+bytes after the delivery row exists.
+
+## Queue a catalog test
+
+Enable `test_tracking :on` on the delivery resource and migrate its `test`
+column if it is absent. Call `AshHooks.Delivery.enqueue_test/3` with an endpoint,
+declaration and a named or keyed recovery route. The payload comes from the
+declaration example or explicit `:payload` bytes. The endpoint pin applies by
+default. With `:subscription`, pass the caller's `:actor` or `:scope`. The
+subscription must be readable in the same tenant and belong to the endpoint.
+
+<!-- not-run: This call needs the host delivery worker, endpoint and declaration. -->
+```elixir
+{:ok, row} =
+  AshHooks.Delivery.enqueue_test(endpoint, {MyApp.Order, :order_paid},
+    enqueue: {MyApp.WebhookDeliveryWorker, :enqueue}
+  )
+```
+
+The call returns a pending row. A builder that cannot render the selected
+variant returns `:variant_failed`. Where the queue shares the delivery
+transaction, the job commits with the row. Schedule
+`AshHooks.reconcile_pending/3` for each declaration and tenant to recover rows
+that commit without a job. The separate `test_send/2` call sends synchronously.
 
 ## Next steps
 

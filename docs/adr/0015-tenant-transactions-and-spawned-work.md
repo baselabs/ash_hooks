@@ -117,3 +117,11 @@ order, each with its source revision guard in the same repository transaction.
 The request budget bounds callbacks and storage waits. An interrupted or
 unconfirmed group is retryable, and a previously committed group remains
 durable. The host reaps receipts in separate explicit tenant phases.
+
+## Amendment: Event representations
+
+Catalog test admission writes a row in the caller's delivery transaction.
+A generated Oban worker may insert the job there when its configured
+repository and selected binding share the physical repository instance.
+A post-commit hint and per-tenant reconciliation cover split repositories.
+See [ADR 0034](0034-event-representations-and-declaration-migration.md).

@@ -72,6 +72,50 @@ options for `AshHooks.Changes.Publish`. Match
 `:reason` field for known outbox refusals. Direct publish calls still return
 their documented refusal atoms.
 
+### Outbound representation storage
+
+Generate and apply migrations for the outbound resources your host uses before
+deploying 4.0.0 resource code.
+
+| Resource extension | Migration |
+| --- | --- |
+| `AshHooks.OutboundOutbox` | Add nullable text `fact_id` (up to 255 bytes). |
+| `AshHooks.OutboundDelivery` | Add nullable text `fact_id` and nullable integer `payload_version`. |
+| `AshHooks.OutboundEvent` | Add nullable text `fact_id` and non-null text `dispatch_source`. |
+| `AshHooks.Subscription` with `version_pinning :on` | Add nullable integer `pinned_payload_version` and the data layer's embedded array column for `payload_pins`. Generate the column from the Ash resource. |
+
+Keep `fact_id` and delivery `payload_version` null on existing rows. Their
+saved payload bytes remain authoritative. Keep all current event IDs, unique
+indexes and queued arguments.
+
+For the event log, first add `dispatch_source` as nullable. Backfill each row
+using the declaration and endpoint resource that originally emitted it.
+
+<!-- not-run: The backfill needs the host's audited event-to-declaration mapping. -->
+```elixir
+AshHooks.OutboundBinding.source(MyApp.Order, :order_paid, MyApp.WebhookEndpoint)
+```
+
+If a log was shared by emitters with the same event type, use historical
+producer evidence or the source of a retained delivery with the same tenant
+and event ID. A type name alone cannot establish provenance in a shared log.
+Resolve unmapped rows under the host's retention policy before requiring
+`NOT NULL`. Stop outbound writers during the backfill and resume them after
+the constraint is in place.
+
+For a declaration migration, keep the original declaration on `wire_id :fact`.
+Publish the successor with `wire_id :derived` and explicit `wildcard :exclude`
+when subscriptions must opt in. Each outbox catalog requires distinct event
+type names per subscription resource. A configured ambiguity returns
+`:duplicate_subscription_event_type` when the runtime catalog is built.
+
+Enqueue callbacks now receive the persisted wire ID, bytes, payload version
+and an empty metadata map. Move any enqueue decisions that depend on publication
+metadata to the declaration, the payload or the admission path. Conflicting
+subscriptions at the winning pin rank now produce `:endpoint_error` with
+`:conflicting_subscriptions` for that endpoint. Replay refuses an event whose
+stored source disagrees with its requested declaration.
+
 ### Outbound event types
 
 Send nonempty UTF-8 event types of at most 255 bytes without leading or

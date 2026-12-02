@@ -102,3 +102,11 @@ selection, destination policy, and the packaged SSRF gate. A disallowed
 scheme dead-letters as `destination_denied` without a send or retry,
 including URLs registered before the declaration changed. Adapter-side
 address resolution and pinning still apply to admitted destinations.
+
+## Amendment: Event representations
+
+Eligible subscriptions resolve per-type, subscription-wide, endpoint and
+base-version defaults in that order. Conflicts in version or signing mode
+at the winning rank fail the affected endpoint alone. Equal matches use the
+lowest subscription ID.
+See [ADR 0034](0034-event-representations-and-declaration-migration.md).

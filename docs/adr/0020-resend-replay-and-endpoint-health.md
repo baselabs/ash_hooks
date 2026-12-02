@@ -71,3 +71,10 @@ and schedule per-tenant health sweeps. Retention affects both replay availabilit
 and the evidence behind health statistics. Resend may immediately use a large
 lifetime-based backoff, even with renewed allowance. Receivers must deduplicate
 the preserved webhook ID across retries and operator-triggered repeats.
+
+## Amendment: Event representations
+
+Replay checks declaration provenance recorded on the event. A missing
+delivery is a new admission under the current subscription and pin. Existing
+deliveries retain their saved bytes and version.
+See [ADR 0034](0034-event-representations-and-declaration-migration.md).
