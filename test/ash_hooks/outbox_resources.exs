@@ -35,15 +35,15 @@ defmodule AshHooks.OutboxFixtures.HostNotifications do
   end
 end
 
-defmodule AshHooks.OutboxFixtures.PublicationVersion do
+defmodule AshHooks.OutboxFixtures.PublicationMetadata do
   use Ash.Resource.Validation
 
   alias Ash.Error.Changes.InvalidAttribute
 
   @impl true
   def validate(changeset, _opts, _context) do
-    if Ash.Changeset.get_attribute(changeset, :version) == 1_000_007 do
-      {:error, InvalidAttribute.exception(field: :version, message: "version is retired")}
+    if match?(%{"host_refused" => true}, Ash.Changeset.get_attribute(changeset, :metadata)) do
+      {:error, InvalidAttribute.exception(field: :metadata, message: "host refused metadata")}
     else
       :ok
     end
@@ -366,7 +366,7 @@ defmodule AshHooks.OutboxFixtures.SQLite.Outbox do
   end
 
   validations do
-    validate AshHooks.OutboxFixtures.PublicationVersion, on: [:create]
+    validate AshHooks.OutboxFixtures.PublicationMetadata, on: [:create]
   end
 
   outbox do
@@ -759,7 +759,7 @@ defmodule AshHooks.OutboxFixtures.Postgres.Outbox do
   end
 
   validations do
-    validate AshHooks.OutboxFixtures.PublicationVersion, on: [:create]
+    validate AshHooks.OutboxFixtures.PublicationMetadata, on: [:create]
   end
 
   outbox do

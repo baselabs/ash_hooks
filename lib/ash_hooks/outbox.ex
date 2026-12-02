@@ -153,13 +153,13 @@ defmodule AshHooks.Outbox do
 
   defp prepare_version(entry, nil, version) do
     with {:ok, input} <- encode_input(entry, version) do
-      {:ok, Map.merge(entry, %{input: input, duplicate?: false})}
+      {:ok, %{entry | input: input}}
     end
   end
 
   defp prepare_version(entry, existing, _default) do
     with :ok <- compare_publication(entry, existing) do
-      {:ok, Map.put(entry, :duplicate?, true)}
+      {:ok, Map.put(entry, :duplicate, existing)}
     end
   end
 
@@ -198,7 +198,8 @@ defmodule AshHooks.Outbox do
   defp catalog_entry(catalog, declaration),
     do: Map.get(catalog, declaration, {:error, :unknown_declaration})
 
-  defp persist(_resource, %{duplicate?: true}, _opts), do: {:ok, :duplicate, []}
+  defp persist(_resource, %{duplicate: row, tenant: tenant}, _opts),
+    do: {:ok, :duplicate, [Notifier.duplicate(row, tenant)]}
 
   defp persist(resource, entry, opts) do
     context = Map.merge(opts[:context] || %{}, Phase.context(resource))
@@ -219,7 +220,9 @@ defmodule AshHooks.Outbox do
         {:ok, :accepted, notifications}
 
       {:ok, row, _notifications} ->
-        with :ok <- compare_publication(entry, row), do: {:ok, :duplicate, []}
+        with :ok <- compare_publication(entry, row) do
+          {:ok, :duplicate, [Notifier.duplicate(row, entry.tenant)]}
+        end
 
       {:error, _reason} = error ->
         error

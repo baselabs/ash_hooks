@@ -61,6 +61,11 @@ enclosing transaction on another resource, supply `:caller_resource` and
 the `:dynamic_repo` when selecting a dynamic instance. The outbox and
 producer must share the connection, repository, and instance.
 
+When opening a SQLite write transaction directly with the repository,
+pass `mode: :immediate`. Publication reads the accepted version before its
+first write. The immediate transaction reserves the write lock before
+that read, as AshSqlite does for Ash actions.
+
 ## Publish two representations during a declaration migration
 
 Keep the existing declaration on `wire_id :fact` so accepted events keep their

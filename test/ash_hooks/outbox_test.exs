@@ -456,16 +456,19 @@ defmodule AshHooks.OutboxAcceptance do
     roles
   end
 
-  def transaction(f, operation) do
-    f.repo.transaction(fn ->
-      unless f.sqlite?,
-        do:
-          f.repo.query!("SELECT set_config('outbox_acceptance.tenant', $1, true)", ["tenant-a"],
-            log: false
-          )
+  def transaction(f, operation, opts \\ []) do
+    f.repo.transaction(
+      fn ->
+        unless f.sqlite?,
+          do:
+            f.repo.query!("SELECT set_config('outbox_acceptance.tenant', $1, true)", ["tenant-a"],
+              log: false
+            )
 
-      operation.()
-    end)
+        operation.()
+      end,
+      opts
+    )
   end
 
   def ash_transact(f, operation), do: Ash.transact(f.outbox, operation, tenant: "tenant-a")
@@ -1732,20 +1735,30 @@ for {module, namespace} <- [
 
     test "A6 tenant, route and content ownership remain distinct", f do
       event = Cases.event()
+      transaction_opts = if f.sqlite?, do: [mode: :immediate], else: []
 
       results =
         1..2
         |> Task.async_stream(
           fn _ ->
-            Cases.transaction(f, fn ->
-              Cases.count_queries(f, fn -> Cases.publish(f, event) end)
-            end)
+            Cases.transaction(
+              f,
+              fn -> Cases.count_queries(f, fn -> Cases.publish(f, event) end) end,
+              transaction_opts
+            )
           end,
           max_concurrency: 2
         )
         |> Enum.map(fn {:ok, {:ok, {result, queries}}} ->
-          assert length(queries) == 1
-          assert hd(queries) =~ "ON CONFLICT"
+          writes = Enum.count(queries, &String.contains?(&1, "ON CONFLICT"))
+          assert length(queries) == 1 + writes
+
+          if f.sqlite? or result == {:ok, :accepted} do
+            assert writes == if(result == {:ok, :accepted}, do: 1, else: 0)
+          else
+            assert writes in [0, 1]
+          end
+
           result
         end)
 
@@ -2063,7 +2076,7 @@ for {module, namespace} <- [
 
     test "a batch rolls back on a host validation error and preserves that error", f do
       old = Cases.event()
-      typed = %{old | type: "changed_v2", version: 1_000_007}
+      typed = %{old | type: "changed_v2", metadata: %{"host_refused" => true}}
       entries = [{{f.emitter, :changed}, old}, {{f.emitter, :changed_v2}, typed}]
 
       assert {:error, %Ash.Error.Invalid{} = error} =
@@ -2071,7 +2084,7 @@ for {module, namespace} <- [
                  AshHooks.publish(f.outbox, entries, tenant: "tenant-a")
                end)
 
-      assert Exception.message(error) =~ "retired_payload_version"
+      assert Exception.message(error) =~ "host refused metadata"
       assert Cases.rows(f, :outbox) == []
     end
 
