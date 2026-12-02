@@ -21,11 +21,17 @@ defmodule AshHooks.Outbound do
     :version,
     :payload_versions,
     :events,
+    :wildcard,
     wire_id: :fact,
-    wildcard: :include,
     entities: [],
     __spark_metadata__: nil
   ]
+
+  @doc false
+  def default_wildcard(%__MODULE__{wire_id: :fact, wildcard: nil} = declaration),
+    do: {:ok, %{declaration | wildcard: :include}}
+
+  def default_wildcard(declaration), do: {:ok, declaration}
 
   @type t :: %__MODULE__{
           name: atom(),

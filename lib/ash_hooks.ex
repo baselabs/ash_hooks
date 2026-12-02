@@ -232,6 +232,7 @@ defmodule AshHooks do
     identifier: :name,
     args: [:name],
     target: AshHooks.Outbound,
+    transform: {AshHooks.Outbound, :default_wildcard, []},
     describe: """
     Declares an outbound webhook event this resource emits to subscribed
     endpoints. The event is signed with Standard Webhooks headers by default and
@@ -309,8 +310,10 @@ defmodule AshHooks do
       ],
       wildcard: [
         type: {:in, [:include, :exclude]},
-        default: :include,
-        doc: "Whether a wildcard subscription receives this type. Required with derived wire IDs."
+        doc: """
+        Whether a wildcard subscription receives this type. Defaults to
+        `:include` for fact IDs. Derived wire IDs require an explicit policy.
+        """
       ],
       events: [
         type: :atom,

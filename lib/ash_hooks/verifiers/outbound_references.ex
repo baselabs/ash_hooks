@@ -9,7 +9,7 @@ defmodule AshHooks.Verifiers.OutboundReferences do
 
   alias Ash.Resource.Info, as: ResourceInfo
   alias AshHooks.Changes.Publish
-  alias Spark.Dsl.{Entity, Extension, Verifier}
+  alias Spark.Dsl.{Extension, Verifier}
   alias Spark.Error.DslError
 
   @uuid_storage :uuid
@@ -174,7 +174,7 @@ defmodule AshHooks.Verifiers.OutboundReferences do
       declaration.name == :* ->
         raise DslError, module: owner, path: path, message: "outbound event name * is reserved"
 
-      declaration.wire_id == :derived and is_nil(Entity.property_anno(declaration, :wildcard)) ->
+      declaration.wire_id == :derived and is_nil(declaration.wildcard) ->
         raise DslError,
           module: owner,
           path: path,
