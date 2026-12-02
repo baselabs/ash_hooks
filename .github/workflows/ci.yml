@@ -34,12 +34,8 @@ jobs:
   # derives its OTP allowlist from the same files.
   gate:
     runs-on: ubuntu-24.04
-    # Measure on first green. Twice the inherited upper bound: 12s for the
-    # toolchain job (46829454917), 249s for the old confidentiality scan
-    # including its build (46857633682), 147s for security including analysis
-    # tool setup (46883313482), and 57s for other checks (46857633682, 46889039865,
-    # 46757868848) and setup.
-    timeout-minutes: 16
+    # Slowest green 146s on run 46940521554 (no cache step); under 2.5 minutes gets 5.
+    timeout-minutes: 5
     outputs:
       elixir: ${{ steps.toolchain.outputs.elixir }}
       otp: ${{ steps.toolchain.outputs.otp }}
@@ -149,9 +145,9 @@ jobs:
     name: postgres (${{ matrix.lane }}, shard ${{ matrix.partition }})
     needs: gate
     runs-on: ubuntu-24.04
-    # Measure on first green. Twice the sum of 902s for the whole cover step
-    # (46857633682) and 215s for setup, teardown and upload.
-    timeout-minutes: 38
+    # Twice the slowest shard, 450s on run 46940521554 with the test cache restored,
+    # plus the 143s cold test build (run 46857633682, postgres (engine) compile).
+    timeout-minutes: 20
     strategy: &postgres_shards
       fail-fast: false
       max-parallel: 9
@@ -229,9 +225,9 @@ jobs:
     name: postgres floor (${{ matrix.lane }}, shard ${{ matrix.partition }})
     needs: gate
     runs-on: ubuntu-24.04
-    # Measure on first green. Twice the sum of 1086s for the whole floor step
-    # (46857633682) and 215s for setup and teardown.
-    timeout-minutes: 44
+    # Twice the slowest shard, 640s on run 46940521554 with the test cache restored,
+    # plus the 143s cold test build (run 46857633682). The floor graph always builds cold.
+    timeout-minutes: 27
     strategy: *postgres_shards
     env: *postgres_env
     services: *postgres_services
@@ -251,9 +247,9 @@ jobs:
     name: postgres docs and package checks (${{ matrix.lane }})
     needs: gate
     runs-on: ubuntu-24.04
-    # Measure on first green. Twice 281s for required docs (46857633682),
-    # 46s for contributor checks (46829454917) and 215s for inherited setup.
-    timeout-minutes: 19
+    # Twice the slowest lane, 251s on run 46940521554 with the test cache restored,
+    # plus the 143s cold test build (run 46857633682).
+    timeout-minutes: 14
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -280,9 +276,9 @@ jobs:
   coverage:
     needs: postgres
     runs-on: ubuntu-24.04
-    # Measure on first green. Twice the 151s cold compile (46857633682)
-    # plus 149s for setup, download and three imports and reports.
-    timeout-minutes: 10
+    # Twice 46s on run 46940521554 with the test cache restored, plus the 143s cold
+    # test build (run 46857633682).
+    timeout-minutes: 7
     env:
       MIX_OS_CONCURRENCY_LOCK: "0" # Remove when the pinned Elixir includes the build-lock port fix (elixir-lang/elixir#15765).
       MIX_ENV: test
@@ -457,9 +453,9 @@ jobs:
   confidentiality:
     needs: gate
     runs-on: ubuntu-24.04
-    # Measure on first green. Keep the existing 7m bound now that tracked-file
-    # scanning is in gate. The combined scan took 264s on run 46857633682.
-    timeout-minutes: 7
+    # Twice 264s, the cold green on run 46857633682 (no dev cache), which also
+    # scanned tracked files; 84s warm on run 46940521554.
+    timeout-minutes: 9
     env:
       MIX_OS_CONCURRENCY_LOCK: "0" # Remove when the pinned Elixir includes the build-lock port fix (elixir-lang/elixir#15765).
     steps:
