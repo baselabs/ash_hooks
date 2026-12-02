@@ -115,6 +115,7 @@
       "lib/ash_hooks/http/engine.ex",
       "lib/ash_hooks/http/headers.ex",
       "lib/ash_hooks/http/httpc.ex",
+      "lib/ash_hooks/http/isolated.ex",
       "lib/ash_hooks/http/request.ex",
       "lib/ash_hooks/http/target.ex",
       "lib/ash_hooks/inbound.ex",
