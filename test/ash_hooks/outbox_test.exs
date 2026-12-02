@@ -2042,6 +2042,8 @@ for {module, namespace} <- [
       unknown_binding = ["source", 1, unknown_module, "changed", Atom.to_string(f.endpoint)]
       encoded_binding = Base.url_encode64(Jason.encode!(unknown_binding), padding: false)
       unknown_source = "ash_hooks:" <> encoded_binding
+      direct_shape = Jason.encode!(["direct", 1, unknown_module, Atom.to_string(f.endpoint)])
+      direct_source = "ash_hooks:" <> Base.url_encode64(direct_shape, padding: false)
       key = ~s("body":"body")
       duplicate_key = String.replace(canonical, key, key <> "," <> key)
       deep = String.replace(canonical, ~s({"body":"body"}), too_deep)
@@ -2052,6 +2054,7 @@ for {module, namespace} <- [
             {deep, 2, source, :invalid_payload_data},
             {canonical <> String.duplicate(" ", 1_048_576), 2, source, :invalid_payload_data},
             {canonical, 2, unknown_source, :invalid_payload_data},
+            {canonical, 2, direct_source, :invalid_payload_data},
             {canonical, 2, String.duplicate("x", 4097), :invalid_payload_data},
             {TestPayload.wire(:changed, "body", 99), 99, source, :retired_payload_version}
           ] do
@@ -2088,13 +2091,20 @@ for {module, namespace} <- [
                      tenant: "tenant-a"
                    )
 
-          assert Enum.any?(
-                   errors,
-                   &match?(
-                     %AshHooks.Errors.Invalid.Publication{reason: ^reason},
-                     &1
+          if resource == f.delivery and byte_size(binding) > 1024 do
+            assert Enum.any?(
+                     errors,
+                     &match?(%Ash.Error.Changes.InvalidAttribute{field: :dispatch_source}, &1)
                    )
-                 )
+          else
+            assert Enum.any?(
+                     errors,
+                     &match?(
+                       %AshHooks.Errors.Invalid.Publication{reason: ^reason},
+                       &1
+                     )
+                   )
+          end
         end
       end
 

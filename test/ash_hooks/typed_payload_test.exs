@@ -674,9 +674,14 @@ defmodule AshHooks.TypedPayloadTest do
   end
 
   test "Spark requires the payload version and transform options" do
-    for {block, option} <- [
-          {quote(do: payload_version(1)), :data},
-          {quote(do: transform()), :from}
+    for {block, options} <- [
+          {quote(do: payload_version(1)), [:data, :example]},
+          {quote(do: payload_version(1, example: %{body: "sample"})), [:data]},
+          {quote(do: payload_version(1, data: TestPayload)), [:example]},
+          {quote(do: transform()), [:from, :to, :via]},
+          {quote(do: transform(to: 2, via: {TestPayload, :transform})), [:from]},
+          {quote(do: transform(from: 1, via: {TestPayload, :transform})), [:to]},
+          {quote(do: transform(from: 1, to: 2)), [:via]}
         ] do
       emitter = Module.concat(__MODULE__, "MissingOptions#{System.unique_integer([:positive])}")
 
@@ -685,7 +690,8 @@ defmodule AshHooks.TypedPayloadTest do
           compile_payload_declarations(emitter, block)
         end
 
-      assert Exception.message(error) =~ inspect(option)
+      message = Exception.message(error)
+      assert Enum.any?(options, &(message =~ "required #{inspect(&1)} option not found"))
     end
   end
 
