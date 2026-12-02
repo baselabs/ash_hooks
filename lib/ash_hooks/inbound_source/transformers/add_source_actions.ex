@@ -63,6 +63,16 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceActions do
         Actions.build_retire_previous_secret(fields, true),
         read,
         replace,
+        Actions.build_recover_secret([
+          fields.ref,
+          fields.kind,
+          fields.created_at,
+          fields.first_used_at,
+          fields.previous_ref,
+          fields.previous_kind,
+          fields.previous_created_at,
+          fields.previous_first_used_at
+        ]),
         register
       ] ++ Actions.build_first_used_actions(fields)
 

@@ -40,13 +40,14 @@ defmodule AshHooks.Errors do
     KeyKindMismatch,
     MalformedPayload,
     NoWebhookSecret,
+    RolledUnderneath,
     StaleTimestamp,
     UnknownEventType,
     UnknownKey,
     UnknownSource
   }
 
-  alias AshHooks.Errors.Unknown.{KeyUnavailable, UnknownError}
+  alias AshHooks.Errors.Unknown.{CommitUnknown, KeyUnavailable, UnknownError}
 
   @doc """
   Maps a provider callback's reason (the `{:error, reason}` shape the
@@ -83,10 +84,12 @@ defmodule AshHooks.Errors do
              KeyKindMismatch,
              MalformedPayload,
              NoWebhookSecret,
+             RolledUnderneath,
              StaleTimestamp,
              UnknownEventType,
              UnknownKey,
              UnknownSource,
+             CommitUnknown,
              KeyUnavailable,
              UnknownError,
              AshHooks.Errors.Invalid,

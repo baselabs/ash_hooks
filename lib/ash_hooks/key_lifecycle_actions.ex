@@ -122,6 +122,11 @@ defmodule AshHooks.KeyLifecycle.Actions do
     action
   end
 
+  def build_recover_secret(attributes) do
+    {:ok, action} = Builder.build_action(:update, :recover_secret, accept: attributes)
+    action
+  end
+
   def build_first_used_actions(fields) do
     for {action_name, attribute} <- [
           {fields.mark_current, fields.first_used_at},

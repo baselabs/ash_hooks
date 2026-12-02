@@ -6,42 +6,46 @@ defmodule AshHooks.KeyIssuing do
   @moduledoc false
 
   alias AshHooks.KeyRegistry.{Storage, Transitions}
-  alias AshHooks.{Phase, Tenancy}
+  alias AshHooks.Errors.Unknown.CommitUnknown
+  alias AshHooks.KeyLifecycle.Transaction
+  alias AshHooks.Phase
   require Ash.Query
   require Ash.Expr
 
   # Specs name the owner's ref and kind attributes. Issuance and storage finish
   # before the owner write starts; only attach and retirement share its phase.
-  def run(owner, specs, opts, write) do
-    with :ok <- Phase.outside_transaction(owner),
-         :ok <- Storage.check(Storage.registry(owner), owner),
-         {:ok, tenant} <- Tenancy.resolve([owner, Storage.registry(owner)], opts[:tenant]) do
-      issue_and_store(owner, specs, Keyword.put(opts, :tenant, tenant), [], write)
+  def run(owner, operation, specs, opts, write) do
+    resource = if is_struct(owner), do: owner.__struct__, else: owner
+
+    with :ok <- Phase.outside_transaction(resource),
+         :ok <- Storage.check(Storage.registry(resource), resource) do
+      issue_and_store(owner, resource, operation, specs, opts, [], write)
     end
   end
 
-  defp issue_and_store(owner, [], opts, issued, write) do
+  defp issue_and_store(owner, resource, operation, [], opts, issued, write) do
     issued = Enum.reverse(issued)
+    issued_ref = if first = List.first(issued), do: first.ref
 
-    Storage.phase(Storage.registry(owner), owner, opts[:tenant], fn ->
-      with {:ok, _result} <- write.(issued),
-           {:ok, persisted} <- persisted_owner(owner, issued, opts[:tenant]),
-           :ok <- attach(owner, issued, opts),
-           :ok <- retire_replaced(owner, persisted, Keyword.get(opts, :retire, []), opts) do
-        {:ok, persisted}
+    Transaction.run(owner, operation, opts, issued_ref, fn ->
+      with {:ok, result, retired, replaced} <- write.(issued),
+           {:ok, persisted} <- persisted_owner(resource, result, issued, opts[:tenant]),
+           :ok <- attach(resource, issued, opts),
+           {:ok, retired} <- retire_replaced(persisted, replaced, retired, operation, opts) do
+        {:ok, persisted, retired}
       end
     end)
   end
 
-  defp issue_and_store(owner, [spec | rest], opts, issued, write) do
-    with {:ok, row} <- Transitions.issue(owner, spec.kind, opts) do
+  defp issue_and_store(owner, resource, operation, [spec | rest], opts, issued, write) do
+    with {:ok, row} <- Transitions.issue(resource, spec.kind, opts) do
       entry = %{ref: row.ref, kind: spec.kind, field: spec.field, kind_field: spec.kind_field}
 
       result =
-        with :ok <- store(Storage.custodian(owner), row, spec.material),
-             do: issue_and_store(owner, rest, opts, [entry | issued], write)
+        with :ok <- store(Storage.custodian(resource), row, spec.material),
+             do: issue_and_store(owner, resource, operation, rest, opts, [entry | issued], write)
 
-      finish(result, owner, row.ref, opts)
+      finish(result, resource, row.ref, opts)
     end
   end
 
@@ -63,18 +67,28 @@ defmodule AshHooks.KeyIssuing do
     end
   end
 
-  defp retire_replaced(_owner, _persisted, [], _opts), do: :ok
+  defp retire_replaced(_owner, [], retired, _operation, _opts), do: {:ok, Enum.reverse(retired)}
 
-  defp retire_replaced(owner, persisted, [ref | rest], opts) do
-    if Transitions.holds_ref?(persisted, ref) do
-      retire_replaced(owner, persisted, rest, opts)
+  defp retire_replaced(owner, [ref | rest], retired, operation, opts) do
+    if Transitions.holds_ref?(owner, ref) do
+      retire_replaced(owner, rest, retired, operation, opts)
     else
-      with :ok <- Transitions.retire(owner, ref, Transitions.now(opts), opts),
-           do: retire_replaced(owner, persisted, rest, opts)
+      with {:ok, refs} <- retire_reference(owner, ref, operation, opts),
+           do: retire_replaced(owner, rest, refs ++ retired, operation, opts)
     end
   end
 
-  defp persisted_owner(owner, [first | _] = issued, tenant) do
+  defp retire_reference(owner, ref, :recover_secret, opts),
+    do: Transitions.retire_replaced(owner, ref, opts)
+
+  defp retire_reference(owner, ref, :reissue_secret, opts) do
+    with :ok <- Transitions.retire(owner.__struct__, ref, Transitions.now(opts), opts),
+         do: {:ok, [ref]}
+  end
+
+  defp persisted_owner(_owner, result, [], _tenant), do: {:ok, result}
+
+  defp persisted_owner(owner, _result, [first | _] = issued, tenant) do
     query =
       owner
       |> Storage.owner_query(tenant)
@@ -102,6 +116,8 @@ defmodule AshHooks.KeyIssuing do
       end
     end)
   end
+
+  defp finish({:error, %CommitUnknown{}} = result, _owner, _ref, _opts), do: result
 
   defp finish({:error, _} = result, owner, ref, opts) do
     Transitions.cleanup(owner, ref, opts)

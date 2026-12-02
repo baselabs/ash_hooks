@@ -6,25 +6,25 @@ defmodule AshHooks.Keys do
   @moduledoc false
   alias Ash.Resource.Info
   alias AshHooks.Custody.PublicKey
-  alias AshHooks.{KeyIssuing, KeyLifecycle, Phase, PrimaryKey, Tenancy}
+  alias AshHooks.Errors.Invalid.RolledUnderneath
+  alias AshHooks.KeyLifecycle.{Recovery, Transaction}
+  alias AshHooks.{KeyIssuing, KeyLifecycle, Phase, PrimaryKey}
   alias AshHooks.KeyRegistry.{Storage, Transitions}
   alias Spark.Dsl.Extension
 
   def roll(%resource{} = owner, opts) do
-    slot = Keyword.get(opts, :slot, :standard)
-
     with :ok <- Phase.outside_transaction(resource),
+         {:ok, opts} <- Transaction.options(resource, opts),
          :ok <- require_custody(resource),
          :ok <- KeyLifecycle.validate_roll(resource, opts),
-         {:ok, spec, disclosure} <- input(opts, slot, resource) do
+         {:ok, spec, disclosure} <- input(opts, Keyword.get(opts, :slot, :standard), resource) do
       result =
-        KeyIssuing.run(resource, [spec], opts, fn [issued] ->
-          KeyLifecycle.roll_reference(
-            owner,
-            opts
-            |> Keyword.put(:new_secret_ref, issued.ref)
-            |> Keyword.put(:new_secret_kind, issued.kind)
-          )
+        KeyIssuing.run(owner, :roll_secret, [spec], opts, fn [issued] ->
+          opts =
+            Keyword.merge(opts, new_secret_ref: issued.ref, new_secret_kind: issued.kind)
+
+          with {:ok, rolled, retired} <- KeyLifecycle.roll_in_transaction(owner, opts),
+               do: {:ok, rolled, retired, []}
         end)
 
       disclose(result, disclosure)
@@ -32,22 +32,17 @@ defmodule AshHooks.Keys do
   end
 
   def enable_native(%resource{} = owner, opts) do
-    slot = Keyword.get(opts, :slot, :standard)
-
-    with :ok <- optional_native(resource),
+    with {:ok, opts} <- Transaction.options(resource, opts),
+         :ok <- optional_native(resource),
          :ok <- require_custody(resource),
+         slot = Keyword.get(opts, :slot, :standard),
          fields = KeyLifecycle.fields(slot),
          nil <- Map.get(owner, fields.ref),
          {:ok, spec, disclosure} <- input(opts, slot, resource) do
       result =
-        KeyIssuing.run(resource, [spec], opts, fn issued ->
-          values =
-            issued
-            |> KeyIssuing.attributes()
-            |> Map.put(fields.created_at, Transitions.now(opts))
-            |> Map.put(fields.first_used_at, nil)
-
-          replace(owner, [{fields.ref, [is_nil: true]}], values, opts[:tenant])
+        KeyIssuing.run(owner, :enable_native_signing, [spec], opts, fn issued ->
+          values = current_values(issued, fields, opts)
+          write_custody(owner, [{fields.ref, [is_nil: true]}], values, opts)
         end)
 
       disclose(result, disclosure)
@@ -58,15 +53,17 @@ defmodule AshHooks.Keys do
   end
 
   def disable_native(%resource{} = owner, opts) do
-    with :ok <- optional_native(resource),
+    with {:ok, opts} <- Transaction.options(resource, opts),
+         :ok <- optional_native(resource),
          :ok <- require_custody(resource),
-         :ok <- Phase.outside_transaction(resource),
-         {:ok, tenant} <- Tenancy.resolve([resource, Storage.registry(resource)], opts[:tenant]) do
-      disable_native_in_tenant(owner, opts, tenant)
+         :ok <- Phase.outside_transaction(resource) do
+      Transaction.run(owner, :disable_native_signing, opts, nil, fn ->
+        disable_native_in_transaction(owner, opts)
+      end)
     end
   end
 
-  defp disable_native_in_tenant(%resource{} = owner, opts, tenant) do
+  defp disable_native_in_transaction(%resource{} = owner, opts) do
     slots = [:secret_ref, :previous_secret_ref, :legacy_secret_ref, :legacy_previous_secret_ref]
 
     fence =
@@ -80,29 +77,30 @@ defmodule AshHooks.Keys do
       |> Map.merge(Map.new(Transitions.slots(resource), fn {_ref, kind} -> {kind, nil} end))
       |> Map.merge(Map.new(slots, &{&1, nil}))
 
-    Storage.phase(Storage.registry(resource), resource, tenant, fn ->
-      with {:ok, updated} <- replace(owner, fence, values, tenant),
-           :ok <- retire_native(owner, Keyword.put(opts, :tenant, tenant)) do
-        {:ok, updated}
-      end
-    end)
+    with {:ok, updated} <- replace(owner, fence, values, opts),
+         {:ok, retired} <- retire_native(owner, opts) do
+      {:ok, updated, retired}
+    end
   end
 
   defp retire_native(owner, opts) do
-    Enum.reduce_while(Transitions.slots(owner.__struct__), :ok, fn {field, kind}, :ok ->
-      case retire_native_slot(owner, field, kind, opts) do
-        :ok -> {:cont, :ok}
+    resource = owner.__struct__
+
+    refs =
+      resource
+      |> Transitions.slots()
+      |> Enum.flat_map(fn {field, kind} ->
+        ref = Map.get(owner, field)
+        if ref && Map.get(owner, kind), do: [ref], else: []
+      end)
+      |> Enum.uniq()
+
+    Enum.reduce_while(refs, {:ok, []}, fn ref, {:ok, retired} ->
+      case Transitions.retire(resource, ref, Transitions.now(opts), opts) do
+        :ok -> {:cont, {:ok, [ref | retired]}}
         error -> {:halt, error}
       end
     end)
-  end
-
-  defp retire_native_slot(owner, field, kind, opts) do
-    if Map.get(owner, kind) && Map.get(owner, field) do
-      Transitions.retire(owner.__struct__, Map.get(owner, field), Transitions.now(opts), opts)
-    else
-      :ok
-    end
   end
 
   defp optional_native(resource) do
@@ -112,27 +110,35 @@ defmodule AshHooks.Keys do
   end
 
   def reissue(%resource{} = owner, opts) do
-    slot = Keyword.get(opts, :slot, :standard)
-    fields = KeyLifecycle.fields(slot)
-
     with :ok <- Phase.outside_transaction(resource),
+         {:ok, opts} <- Transaction.options(resource, opts),
          :ok <- require_custody(resource),
-         {:ok, kind} <- current_kind(owner, fields),
+         slot = Keyword.get(opts, :slot, :standard),
+         fields = KeyLifecycle.fields(slot),
+         expected = Transaction.expected_ref(owner, fields, opts),
+         {:ok, kind} <- reissue_kind(owner, expected, fields, opts),
          {:ok, spec, disclosure} <- generate(kind, slot, resource) do
-      opts = Keyword.put(opts, :retire, [Map.fetch!(owner, fields.ref)])
-
       result =
-        KeyIssuing.run(resource, [spec], opts, fn issued ->
-          values =
-            issued
-            |> KeyIssuing.attributes()
-            |> Map.put(fields.created_at, Transitions.now(opts))
-            |> Map.put(fields.first_used_at, nil)
-
-          replace(owner, [{fields.ref, Map.fetch!(owner, fields.ref)}], values, opts[:tenant])
+        KeyIssuing.run(owner, :reissue_secret, [spec], opts, fn issued ->
+          with {:ok, current} <- Transaction.read_owner(owner, opts[:tenant], true),
+               :ok <- Transaction.check_generation(current, expected, fields),
+               {:ok, updated} <- replace(current, [], current_values(issued, fields, opts), opts) do
+            {:ok, updated, [], [expected]}
+          end
         end)
 
       disclose(result, disclosure)
+    end
+  end
+
+  defp reissue_kind(owner, expected, fields, opts) do
+    if expected == Map.fetch!(owner, fields.ref) do
+      current_kind(owner, fields)
+    else
+      with {:ok, current} <- Transaction.read_owner(owner, opts[:tenant], false),
+           :ok <- Transaction.check_generation(current, expected, fields) do
+        current_kind(current, fields)
+      end
     end
   end
 
@@ -143,29 +149,59 @@ defmodule AshHooks.Keys do
     end
   end
 
+  def recover(%resource{} = owner, opts) do
+    with :ok <- Phase.outside_transaction(resource),
+         {:ok, opts} <- Transaction.options(resource, opts),
+         :ok <- require_custody(resource),
+         slot = Keyword.get(opts, :slot, :standard),
+         fields = KeyLifecycle.fields(slot),
+         {:ok, spec, disclosure} <- generate(opts[:kind], slot, resource) do
+      result =
+        KeyIssuing.run(owner, :recover_secret, [spec], opts, fn issued ->
+          recover_owner(owner, current_values(issued, fields, opts), fields, opts)
+        end)
+
+      disclose(result, disclosure)
+    end
+  end
+
+  defp recover_owner(owner, values, fields, opts) do
+    expected = Transaction.expected_ref(owner, fields, opts)
+
+    with {:ok, current} <- Transaction.read_owner(owner, opts[:tenant], true),
+         :ok <- Transaction.check_generation(current, expected, fields),
+         {:ok, changes, retired} <- Recovery.plan(current, fields, opts),
+         {:ok, updated} <-
+           replace(current, [], Map.merge(values, changes), opts, :recover_secret) do
+      {:ok, updated, [], retired}
+    end
+  end
+
+  defp current_values(issued, fields, opts) do
+    issued
+    |> KeyIssuing.attributes()
+    |> Map.put(fields.created_at, Transitions.now(opts))
+    |> Map.put(fields.first_used_at, nil)
+  end
+
   def adopt(%resource{} = owner, opts) do
     with :ok <- Phase.outside_transaction(resource),
+         {:ok, opts} <- Transaction.options(resource, opts),
          :ok <- require_custody(resource),
-         {:ok, tenant} <- Tenancy.resolve([resource, Storage.registry(resource)], opts[:tenant]),
          :ok <- dated_previous(owner),
          {:ok, specs} <- adoption_specs(owner, opts) do
-      adopt_specs(owner, specs, Keyword.put(opts, :tenant, tenant))
+      adopt_specs(owner, specs, opts)
     end
   end
 
   defp adopt_specs(owner, [], opts) do
-    Phase.run(
-      owner.__struct__
-      |> Storage.owner_query(opts[:tenant])
-      |> Ash.Query.do_filter(PrimaryKey.filter(owner)),
-      opts[:tenant],
-      fn query ->
-        case Ash.read_one(query, tenant: opts[:tenant], authorize?: false) do
-          {:ok, nil} -> {:error, :rolled_underneath}
-          result -> result
-        end
+    Transaction.run(owner, :adopt_keys, opts, nil, fn ->
+      case Transaction.read_owner(owner, opts[:tenant], true) do
+        {:ok, nil} -> {:error, RolledUnderneath.exception([])}
+        {:ok, current} -> {:ok, current, []}
+        error -> error
       end
-    )
+    end)
   end
 
   defp adopt_specs(owner, specs, opts) do
@@ -174,8 +210,8 @@ defmodule AshHooks.Keys do
         [{spec.field, Map.fetch!(owner, spec.field)}, {spec.kind_field, [is_nil: true]}]
       end)
 
-    KeyIssuing.run(owner.__struct__, specs, opts, fn issued ->
-      replace(owner, fence, KeyIssuing.attributes(issued), opts[:tenant])
+    KeyIssuing.run(owner, :adopt_keys, specs, opts, fn issued ->
+      write_custody(owner, fence, KeyIssuing.attributes(issued), opts)
     end)
   end
 
@@ -222,49 +258,55 @@ defmodule AshHooks.Keys do
     end
   end
 
-  defp replace(owner, fence, values, tenant) do
+  defp write_custody(owner, fence, values, opts) do
+    with {:ok, updated} <- replace(owner, fence, values, opts),
+         do: {:ok, updated, [], []}
+  end
+
+  defp replace(owner, fence, values, opts, action \\ :set_custody_keys) do
+    resource = owner.__struct__
+
+    access =
+      Transaction.access(resource, opts, %{ash_hooks_issued_attributes: values}) ++
+        [
+          read_action: :read_custody_owner,
+          authorize_query?: false,
+          strategy: [:atomic],
+          return_records?: true,
+          return_errors?: true
+        ]
+
     result =
-      owner.__struct__
-      |> Storage.owner_query(tenant)
+      resource
+      |> Storage.query()
       |> Ash.Query.do_filter(PrimaryKey.filter(owner))
       |> Ash.Query.do_filter(fence)
-      |> Ash.bulk_update(:set_custody_keys, values,
-        authorize?: false,
-        tenant: tenant,
-        strategy: [:atomic],
-        return_records?: true,
-        return_errors?: true,
-        context: %{ash_hooks_issued_attributes: values}
-      )
+      |> Ash.bulk_update(action, values, access)
 
     case result do
       %Ash.BulkResult{status: :success, records: [row]} -> {:ok, row}
-      %Ash.BulkResult{status: :success, records: []} -> {:error, :rolled_underneath}
+      %Ash.BulkResult{status: :success, records: []} -> {:error, RolledUnderneath.exception([])}
       %Ash.BulkResult{errors: [error | _]} -> {:error, error}
     end
   end
 
   def create(resource, attrs, opts) do
     with :ok <- Phase.outside_transaction(resource),
+         {:ok, opts} <- Transaction.options(resource, opts),
          :ok <- require_custody(resource),
-         {:ok, tenant} <- Tenancy.resolve([resource, Storage.registry(resource)], opts[:tenant]),
          {:ok, specs, disclosure} <- create_specs(resource, opts) do
-      opts = Keyword.put(opts, :tenant, tenant)
+      operation =
+        if Storage.section(resource) == :inbound_source, do: :create_source, else: :create_with_key
 
-      result = create_with_specs(resource, attrs, specs, opts)
+      result =
+        KeyIssuing.run(resource, operation, specs, opts, fn issued ->
+          with {:ok, row} <- create_owner(resource, attrs, issued, opts),
+               do: {:ok, row, [], []}
+        end)
 
       disclose(result, disclosure)
     end
   end
-
-  defp create_with_specs(resource, attrs, [], opts),
-    do: Phase.run(resource, opts[:tenant], fn -> create_owner(resource, attrs, [], opts) end)
-
-  defp create_with_specs(resource, attrs, specs, opts),
-    do:
-      KeyIssuing.run(resource, specs, opts, fn issued ->
-        create_owner(resource, attrs, issued, opts)
-      end)
 
   defp create_specs(resource, opts) do
     if Storage.section(resource) == :inbound_source do
@@ -307,7 +349,7 @@ defmodule AshHooks.Keys do
   defp previous_kind([]), do: nil
 
   defp create_owner(resource, attrs, issued, opts) do
-    action = Keyword.get(opts, :action, Info.primary_action!(resource, :create).name)
+    action = opts[:action] || Info.primary_action!(resource, :create).name
 
     attributes =
       issued
@@ -316,17 +358,13 @@ defmodule AshHooks.Keys do
       |> Map.put(:secret_first_used_at, nil)
       |> creation_attributes(resource, issued, opts)
 
+    access =
+      Transaction.access(resource, opts, %{ash_hooks_issued_attributes: attributes}) ++
+        [require?: Storage.section(resource) != :inbound_source]
+
     resource
-    |> Ash.Changeset.new()
-    |> Ash.Changeset.set_context(
-      Map.merge(Storage.context(resource), %{ash_hooks_issued_attributes: attributes})
-    )
-    # Ash supplies the source tenant attribute when the create action runs.
-    |> Ash.Changeset.for_create(action, attrs,
-      tenant: opts[:tenant],
-      require?: Storage.section(resource) != :inbound_source
-    )
-    |> Ash.create(authorize?: false)
+    |> Ash.Changeset.for_create(action, attrs, access)
+    |> Ash.create()
   end
 
   defp tenant_attributes(attributes, resource, tenant) do

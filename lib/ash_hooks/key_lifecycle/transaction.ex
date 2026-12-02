@@ -1,0 +1,115 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
+defmodule AshHooks.KeyLifecycle.Transaction do
+  @moduledoc false
+
+  alias AshHooks.Errors.Invalid.RolledUnderneath
+  alias AshHooks.Errors.Unknown.{CommitUnknown, UnknownError}
+  alias AshHooks.KeyLifecycle.Hooks
+  alias AshHooks.KeyRegistry.Storage
+  alias AshHooks.{Phase, PrimaryKey, Tenancy}
+
+  def options(resource, opts) do
+    with {:ok, opts} <- Phase.validate_read_options(opts),
+         {:ok, tenant} <- Phase.read_tenant(resource, opts),
+         {:ok, tenant} <- Tenancy.resolve(resources(resource), tenant) do
+      {:ok, Keyword.put(opts, :tenant, tenant)}
+    end
+  end
+
+  def access(resource, opts, context \\ %{}) do
+    context =
+      (opts[:context] || %{})
+      |> Ash.Helpers.deep_merge_maps(Phase.context(resource))
+      |> Map.merge(context)
+
+    opts
+    |> Phase.read_options(opts[:tenant])
+    |> Keyword.delete(:action)
+    |> Keyword.put(:context, context)
+  end
+
+  def expected_ref(owner, fields, opts),
+    do: Keyword.get(opts, :expected_ref, Map.fetch!(owner, fields.ref))
+
+  def check_generation(current, expected, fields) do
+    if current && Map.fetch!(current, fields.ref) == expected,
+      do: :ok,
+      else: {:error, RolledUnderneath.exception([])}
+  end
+
+  def read_owner(%resource{} = owner, tenant, lock?) do
+    query =
+      if Storage.custodian(resource),
+        do: Storage.owner_query(resource, tenant),
+        else: Storage.system_query(resource)
+
+    query = Ash.Query.do_filter(query, PrimaryKey.filter(owner))
+
+    query =
+      if lock? and Ash.DataLayer.data_layer(resource) == AshPostgres.DataLayer,
+        do: Ash.Query.lock(query, :for_update),
+        else: query
+
+    # Internal consistency read. The owner write runs under caller policy.
+    Phase.run(query, tenant, &Ash.read_one(&1, authorize?: false, tenant: tenant))
+  end
+
+  def run(owner, operation, opts, issued_ref, body) do
+    {resource, record} = owner_resource(owner)
+
+    with :ok <- own_hook_transaction(resource),
+         :ok <- check_storage(resource) do
+      transact(resource, record, operation, opts, issued_ref, body)
+    end
+  end
+
+  defp owner_resource(%resource{} = record), do: {resource, record}
+  defp owner_resource(resource), do: {resource, nil}
+
+  defp own_hook_transaction(resource) do
+    if Hooks.configured?(resource), do: Phase.outside_transaction(resource), else: :ok
+  end
+
+  defp resources(resource) do
+    if Storage.custodian(resource), do: [resource, Storage.registry(resource)], else: [resource]
+  end
+
+  defp check_storage(resource) do
+    if Storage.custodian(resource),
+      do: Storage.check(Storage.registry(resource), resource),
+      else: :ok
+  end
+
+  defp transact(resource, record, operation, opts, issued_ref, body) do
+    completed = make_ref()
+
+    try do
+      Phase.run(resources(resource), opts[:tenant], fn ->
+        with :ok <- Hooks.before(resource, record, operation, opts),
+             {:ok, updated, retired} <- body.(),
+             :ok <- Hooks.after_write(resource, record, operation, updated, retired, opts) do
+          Process.put(completed, true)
+          {:ok, updated}
+        end
+      end)
+    rescue
+      error ->
+        if Process.get(completed) do
+          {:error, CommitUnknown.exception(operation: operation, issued_ref: issued_ref)}
+        else
+          {:error, Ash.Error.to_error_class(error)}
+        end
+    catch
+      :throw, {DBConnection, _connection, _reason} = rollback ->
+        throw(rollback)
+
+      kind, _reason when kind in [:exit, :throw] ->
+        {:error, Ash.Error.to_error_class(UnknownError.exception(error: "key lifecycle aborted"))}
+    after
+      Process.delete(completed)
+    end
+  end
+end

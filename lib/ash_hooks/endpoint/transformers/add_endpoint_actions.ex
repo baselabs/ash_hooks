@@ -90,7 +90,14 @@ defmodule AshHooks.Endpoint.Transformers.AddEndpointActions do
           end)
 
         {:ok, replace} = Builder.build_action(:update, :set_custody_keys, accept: attributes)
-        [action, replace]
+        recoverable =
+          for slot <- [:standard, :legacy],
+              fields = KeyLifecycle.fields(slot),
+              field <- [fields.previous_created_at, fields.previous_first_used_at],
+              Ash.Resource.Info.attribute(dsl_state, field),
+              do: field
+
+        [action, replace, Actions.build_recover_secret(attributes ++ recoverable)]
       else
         []
       end

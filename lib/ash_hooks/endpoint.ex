@@ -97,9 +97,10 @@ defmodule AshHooks.Endpoint do
   callers to disable endpoints. See `AshHooks.OutboundDelivery` for the
   delivery ledger's action policy requirements.
 
-  The lifecycle helpers perform system writes (`authorize?: false`) after
-  checking tenancy. Authorize application callers before exposing rolling,
-  retirement scheduling, or immediate retirement to them.
+  Caller-initiated key changes run owner actions under the Ash domain's
+  authorization default. Pass `:scope` or `:actor` with the caller's tenant,
+  context, and tracer. Registry writes and scheduled sweeps run as system
+  operations. See the key custody guide for transactional host actions.
 
   With `custodian Module`, declare `key_registry Resource` and
   `key_lifecycle :on`. The registry uses `AshHooks.KeyRegistry`, the same
@@ -255,9 +256,9 @@ defmodule AshHooks.Endpoint do
   returns `{:error, {:overlap_exceeds_max, max}}`. Emits
   `[:ash_hooks, :endpoint, :roll]` with the endpoint id. The row carries
   references and lifecycle timestamps only, never secret material. The
-  gated write fences concurrent rolls
-  (`{:error, :rolled_underneath}` when the incumbent moved first); a
-  resource without `key_lifecycle :on` fails with a named error.
+  current reference is the generation fence. Pass `:expected_ref` to
+  override the reference in the owner snapshot. A mismatch returns
+  `AshHooks.Errors.Invalid.RolledUnderneath`. Requires `key_lifecycle :on`.
   """
   @spec roll_secret(struct(), keyword()) ::
           {:ok, struct()} | {:ok, struct(), binary()} | {:error, term()}
@@ -275,7 +276,7 @@ defmodule AshHooks.Endpoint do
   or the `whpk_` public half for v1a. Import returns `{:ok, endpoint}`.
   Disclosure is returned once and is never persisted or emitted as telemetry.
   Options: `:action` (the resource's primary create action by default), `:tenant`
-  and `:now`. Authorize the caller before this system operation.
+  and `:now`. Pass caller authorization options for the selected create action.
 
   Issuance refuses enclosing transactions with `:inside_transaction`. A timed
   out issue returns `:key_issue_expired`; an owner that did not persist every
@@ -299,8 +300,8 @@ defmodule AshHooks.Endpoint do
   @doc """
   Removes native keys from an optional-native custody endpoint, atomically
   retiring every custody-owned slot for durable registry disposal. Host signing
-  attributes remain on the row. Pass the explicit `:tenant`; authorize callers
-  before invoking this system operation. No key material is disclosed.
+  attributes remain on the row. Pass caller authorization options for
+  `:set_custody_keys`. No key material is disclosed.
   """
   def disable_native_signing(endpoint, opts \\ []), do: Keys.disable_native(endpoint, opts)
 
@@ -315,12 +316,23 @@ defmodule AshHooks.Endpoint do
   time stay unchanged, and only that previous key keeps working through its
   existing window. This operation ignores the overlap gate and recovers a
   committed generation whose one-time disclosure was lost. It refuses an
-  enclosing transaction with `:inside_transaction`. Authorize callers first.
+  enclosing transaction with `:inside_transaction`. Pass `:expected_ref` to
+  override the reference in the owner snapshot.
   """
   @spec reissue_secret(struct(), keyword()) :: {:ok, struct(), binary()} | {:error, term()}
   def reissue_secret(endpoint, opts \\ []) do
     Keys.reissue(endpoint, opts)
   end
+
+  @doc """
+  Replaces an unusable current key with a generated key of the requested `:kind`.
+  Returns the owner and a one-time disclosure. A usable current key returns
+  `:incumbent_usable`. Preserves the previous slot unless it is unusable and due
+  for retirement. The current reference is the generation fence. Pass
+  `:expected_ref` to override the reference in the supplied owner snapshot.
+  """
+  @spec recover_secret(struct(), keyword()) :: {:ok, struct(), binary()} | {:error, term()}
+  def recover_secret(endpoint, opts \\ []), do: Keys.recover(endpoint, opts)
 
   @doc """
   Adopts the occupied standard current and previous byte slots through the
@@ -334,9 +346,9 @@ defmodule AshHooks.Endpoint do
   Options: `:tenant`, `:now`, and `:tenant_aware_secrets` (pass the tenant as
   the resolver's second argument). An undated previous key returns
   `:previous_secret_undated`; schedule or expire it first. A concurrent roll
-  returns `:rolled_underneath` and retires this attempt's issued references.
-  Returns `{:ok, endpoint}`; refuses enclosing transactions with
-  `:inside_transaction`. Authorize callers before this system operation.
+  returns `AshHooks.Errors.Invalid.RolledUnderneath` and retires this attempt's
+  issued references. Returns `{:ok, endpoint}` and refuses enclosing
+  transactions with `:inside_transaction`.
   """
   @spec adopt_keys(struct(), keyword()) :: {:ok, struct()} | {:error, term()}
   def adopt_keys(endpoint, opts \\ []) do
@@ -362,7 +374,7 @@ defmodule AshHooks.Endpoint do
   `legacy_key_lifecycle :on`), `:now` (the application clock, default UTC now),
   and `:tenant`
   (required on multitenant resources). Requires `key_lifecycle :on`.
-  Authorize the caller before invoking this system write.
+  Pass caller authorization options for the scheduling action.
   """
   @spec schedule_previous_retirement(struct(), term(), keyword()) ::
           {:ok, struct()} | {:error, term()}
@@ -665,12 +677,13 @@ defmodule AshHooks.Endpoint do
   end
 
   use Spark.Dsl.Extension,
-    sections: [@status_section],
+    sections: [@status_section, AshHooks.KeyLifecycle.Hooks.section()],
     transformers: [
       AshHooks.Endpoint.Transformers.AddEndpointFields,
       AshHooks.Endpoint.Transformers.AddEndpointActions
     ],
     verifiers: [
+      AshHooks.KeyLifecycle.Hooks,
       AshHooks.Verifiers.InjectedAttributes,
       AshHooks.Endpoint.Verifiers.Custody,
       AshHooks.Endpoint.Verifiers.Signer,

@@ -11,7 +11,9 @@ defmodule AshHooks.KeyLifecycle do
   require Ash.Query
   require Ash.Expr
 
+  alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.Errors.Unknown.UnknownError
+  alias AshHooks.KeyLifecycle.Transaction
   alias AshHooks.KeyRegistry.{Storage, Transitions}
   alias AshHooks.{Keys, PrimaryKey, Tenancy}
 
@@ -66,24 +68,28 @@ defmodule AshHooks.KeyLifecycle do
   @spec roll_secret(struct(), keyword()) ::
           {:ok, struct()} | {:ok, struct(), binary()} | {:error, term()}
   def roll_secret(endpoint, opts) do
-    if Keyword.has_key?(opts, :material) or Keyword.has_key?(opts, :generate) or
-         (Storage.custodian(endpoint.__struct__) && not Keyword.has_key?(opts, :new_secret_ref)),
-       do: Keys.roll(endpoint, opts),
-       else: roll_reference(endpoint, Keyword.delete(opts, :new_secret_kind))
+    resource = endpoint.__struct__
+
+    with {:ok, opts} <- Transaction.options(resource, opts) do
+      if Keyword.has_key?(opts, :material) or Keyword.has_key?(opts, :generate) or
+           (Storage.custodian(resource) && not Keyword.has_key?(opts, :new_secret_ref)),
+         do: Keys.roll(endpoint, opts),
+         else: roll_reference(endpoint, Keyword.delete(opts, :new_secret_kind))
+    end
   end
 
-  def roll_reference(endpoint, opts) do
-    if Storage.custodian(endpoint.__struct__) do
-      fields = fields(Keyword.get(opts, :slot, :standard), endpoint.__struct__)
+  defp roll_reference(endpoint, opts) do
+    resource = endpoint.__struct__
 
-      if opts[:new_secret_kind] ||
-           Extension.get_opt(endpoint.__struct__, [:endpoint], :secret_resolver) do
-        custody_write(endpoint, opts, &roll_incumbent(&1, endpoint, opts, fields))
-      else
-        {:error, :secret_resolver_required}
-      end
+    if Storage.custodian(resource) &&
+         is_nil(Extension.get_opt(resource, [:endpoint], :secret_resolver)) do
+      {:error, :secret_resolver_required}
     else
-      do_roll_secret(endpoint, opts)
+      with :ok <- validate_roll(resource, opts) do
+        Transaction.run(endpoint, :roll_secret, opts, nil, fn ->
+          roll_in_transaction(endpoint, opts)
+        end)
+      end
     end
   end
 
@@ -91,75 +97,78 @@ defmodule AshHooks.KeyLifecycle do
     fields = fields(Keyword.get(opts, :slot, :standard), resource)
 
     with :ok <- require_lifecycle(resource, fields),
-         {:ok, _tenant} <- Tenancy.resolve([resource], opts[:tenant]),
          {:ok, _overlap} <- validate_overlap(resource, opts),
          do: :ok
   end
 
-  defp roll_incumbent(current, endpoint, opts, fields) do
-    if Map.fetch!(current, fields.ref) == Map.fetch!(endpoint, fields.ref) do
-      with {:ok, rolled} <- do_roll_secret(current, opts), do: {:written, rolled}
-    else
-      {:error, :rolled_underneath}
+  def roll_in_transaction(endpoint, opts) do
+    resource = endpoint.__struct__
+    fields = fields(Keyword.get(opts, :slot, :standard), resource)
+    expected = Transaction.expected_ref(endpoint, fields, opts)
+
+    with {:ok, current} <- Transaction.read_owner(endpoint, opts[:tenant], true),
+         :ok <- Transaction.check_generation(current, expected, fields),
+         {:ok, rolled} <- do_roll_secret(current, opts, fields),
+         {:ok, retired} <- retire_displaced(current, fields, opts) do
+      {:ok, rolled, retired}
     end
   end
 
-  defp do_roll_secret(endpoint, opts) do
+  defp do_roll_secret(endpoint, opts, fields) do
     resource = endpoint.__struct__
-    fields = fields(Keyword.get(opts, :slot, :standard), resource)
 
     with {:ok, new_ref} <- validate_new_secret_ref(endpoint, opts[:new_secret_ref], fields),
-         :ok <- require_lifecycle(resource, fields),
-         {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
-         {:ok, overlap} <- validate_overlap(resource, opts) do
-      rolled_at = opts[:now] || DateTime.utc_now()
-      rolled_at = DateTime.truncate(rolled_at, :microsecond)
+         {:ok, overlap} <- validate_overlap(resource, opts),
+         rolled_at = Transitions.now(opts),
+         :ok <- overlap_available(endpoint, fields, rolled_at) do
       incumbent = Map.fetch!(endpoint, fields.ref)
-      retired_at = scheduled_retirement(incumbent, rolled_at, overlap)
-
-      fence = incumbent_fence(fields, incumbent)
 
       params = %{
         new_secret_ref: new_ref,
         old_ref: incumbent,
         old_created_at: Map.fetch!(endpoint, fields.created_at),
-        retired_at: retired_at,
+        retired_at: scheduled_retirement(incumbent, rolled_at, overlap),
         rolled_at: rolled_at
       }
 
       params = roll_kind_argument(params, endpoint, fields, opts)
 
+      current_ref = Ash.Expr.ref(fields.ref)
+      previous_ref = Ash.Expr.ref(fields.previous_ref)
+      deadline = Ash.Expr.ref(fields.retired_at)
+
+      generation =
+        if is_nil(incumbent),
+          do: Ash.Expr.expr(is_nil(^current_ref)),
+          else: Ash.Expr.expr(^current_ref == ^incumbent)
+
       result =
-        AshHooks.Phase.bulk(
-          lifecycle_query(resource, tenant)
-          |> Ash.Query.do_filter(PrimaryKey.filter(endpoint))
-          |> Ash.Query.filter(
-            ^fence and
-              (is_nil(^Ash.Expr.ref(fields.previous_ref)) or
-                 ^Ash.Expr.ref(fields.retired_at) <= ^rolled_at)
-          ),
-          tenant,
-          &Ash.bulk_update(&1, fields.roll, params,
-            authorize?: false,
-            return_records?: true,
-            return_errors?: true,
-            strategy: [:atomic],
-            tenant: tenant
-          )
-        )
+        resource
+        |> Storage.query()
+        |> Ash.Query.do_filter(PrimaryKey.filter(endpoint))
+        |> Ash.Query.filter(^generation and (is_nil(^previous_ref) or ^deadline <= ^rolled_at))
+        |> atomic_write(fields.roll, params, opts)
 
       case result do
         %Ash.BulkResult{status: :success, records: [rolled]} ->
           emit_roll(resource, endpoint)
-
           {:ok, rolled}
 
         %Ash.BulkResult{status: :success, records: []} ->
-          roll_conflict(endpoint, tenant, rolled_at, fields)
+          {:error, RolledUnderneath.exception([])}
 
         %Ash.BulkResult{} = result ->
-          {:error, List.first(result.errors || []) || result}
+          bulk_error(result)
       end
+    end
+  end
+
+  defp overlap_available(endpoint, fields, now) do
+    case {Map.fetch!(endpoint, fields.previous_ref), Map.fetch!(endpoint, fields.retired_at)} do
+      {nil, _deadline} -> :ok
+      {_ref, nil} -> {:error, :previous_secret_undated}
+      {_ref, deadline} ->
+        if DateTime.compare(deadline, now) == :gt, do: {:error, :overlap_active}, else: :ok
     end
   end
 
@@ -189,11 +198,6 @@ defmodule AshHooks.KeyLifecycle do
   defp scheduled_retirement(_incumbent, rolled_at, overlap),
     do: DateTime.add(rolled_at, overlap, :second)
 
-  defp incumbent_fence(fields, nil), do: Ash.Expr.expr(is_nil(^Ash.Expr.ref(fields.ref)))
-
-  defp incumbent_fence(fields, incumbent),
-    do: Ash.Expr.expr(^Ash.Expr.ref(fields.ref) == ^incumbent)
-
   defp validate_overlap(resource, opts) do
     default = Storage.option(resource, :default_overlap_seconds, 86_400)
     # nil means "not given", as before validation existed.
@@ -212,65 +216,31 @@ defmodule AshHooks.KeyLifecycle do
     end
   end
 
-  defp roll_conflict(endpoint, tenant, now, fields) do
-    with {:ok, current} <-
-           AshHooks.Phase.run(
-             lifecycle_query(endpoint.__struct__, tenant)
-             |> Ash.Query.do_filter(PrimaryKey.filter(endpoint)),
-             tenant,
-             &Ash.read_one(&1, authorize?: false, tenant: tenant)
-           ) do
-      {:error, conflict_reason(current, {fields, Map.fetch!(endpoint, fields.ref)}, now)}
-    end
-  end
-
-  # The incumbent is unchanged and still holds a previous key: an undated
-  # one refuses until resolved, a dated one inside its window is an active
-  # overlap. Anything else means another writer rolled underneath.
-  defp conflict_reason(current, {fields, incumbent}, now) do
-    if current && Map.fetch!(current, fields.ref) == incumbent &&
-         Map.fetch!(current, fields.previous_ref) do
-      previous_conflict(Map.fetch!(current, fields.retired_at), now)
-    else
-      :rolled_underneath
-    end
-  end
-
-  defp previous_conflict(nil, _now), do: :previous_secret_undated
-
-  defp previous_conflict(at, now),
-    do: if(DateTime.compare(at, now) == :gt, do: :overlap_active, else: :rolled_underneath)
-
   @spec schedule_previous_retirement(struct(), term(), keyword()) ::
           {:ok, struct()} | {:error, term()}
   def schedule_previous_retirement(endpoint, at, opts) do
     resource = endpoint.__struct__
     fields = fields(Keyword.get(opts, :slot, :standard), resource)
 
-    with :ok <- require_lifecycle(resource, fields),
-         {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
+    with {:ok, opts} <- Transaction.options(resource, opts),
+         :ok <- require_lifecycle(resource, fields),
          :ok <- require_previous_secret(endpoint, fields),
-         {:ok, at} <- validate_retirement_time(at, opts[:now] || DateTime.utc_now(), resource) do
-      AshHooks.Phase.bulk(
-        lifecycle_query(resource, tenant)
-        |> Ash.Query.do_filter(PrimaryKey.filter(endpoint))
-        |> Ash.Query.filter(
-          ^Ash.Expr.ref(fields.previous_ref) == ^Map.fetch!(endpoint, fields.previous_ref)
-        ),
-        tenant,
-        &Ash.bulk_update(&1, fields.schedule, %{retired_at: at},
-          authorize?: false,
-          return_records?: true,
-          return_errors?: true,
-          strategy: [:atomic],
-          tenant: tenant
-        )
-      )
-      |> case do
-        %Ash.BulkResult{status: :success, records: [scheduled]} -> {:ok, scheduled}
-        %Ash.BulkResult{status: :success, records: []} -> {:error, :previous_secret_changed}
-        %Ash.BulkResult{} = result -> {:error, List.first(result.errors || []) || result}
-      end
+         {:ok, at} <- validate_retirement_time(at, Transitions.now(opts), resource) do
+      Transaction.run(endpoint, :schedule_previous_retirement, opts, nil, fn ->
+        schedule_in_transaction(endpoint, at, fields, opts)
+      end)
+    end
+  end
+
+  defp schedule_in_transaction(endpoint, at, fields, opts) do
+    Storage.query(endpoint.__struct__)
+    |> Ash.Query.do_filter(PrimaryKey.filter(endpoint))
+    |> Ash.Query.do_filter([{fields.previous_ref, Map.fetch!(endpoint, fields.previous_ref)}])
+    |> atomic_write(fields.schedule, %{retired_at: at}, opts)
+    |> case do
+      %Ash.BulkResult{status: :success, records: [scheduled]} -> {:ok, scheduled, []}
+      %Ash.BulkResult{status: :success, records: []} -> {:error, :previous_secret_changed}
+      %Ash.BulkResult{} = result -> bulk_error(result)
     end
   end
 
@@ -303,63 +273,50 @@ defmodule AshHooks.KeyLifecycle do
     resource = endpoint.__struct__
     fields = fields(Keyword.get(opts, :slot, :standard), resource)
 
-    with :ok <- require_lifecycle(resource, fields),
-         {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]) do
-      expire_selected(endpoint, tenant, opts, fields)
+    with {:ok, opts} <- Transaction.options(resource, opts),
+         :ok <- require_lifecycle(resource, fields) do
+      Transaction.run(endpoint, :expire_previous_secret, opts, nil, fn ->
+        with {:ok, current} <- Transaction.read_owner(endpoint, opts[:tenant], true) do
+          expire_unchanged(current, endpoint, opts, fields)
+        end
+      end)
     end
   end
 
-  defp expire_selected(endpoint, tenant, opts, fields) do
-    if Storage.custodian(endpoint.__struct__) do
-      custody_write(endpoint, opts, &expire_unchanged(&1, endpoint, tenant, opts, fields))
-    else
-      expire_previous_secret_gated(endpoint, tenant, opts[:now] || DateTime.utc_now(), fields)
-      |> public_write_result()
+  defp expire_unchanged(current, endpoint, opts, fields) do
+    previous = Map.fetch!(endpoint, fields.previous_ref)
+
+    if current && Map.fetch!(current, fields.previous_ref) == previous,
+      do: expire_previous_secret_gated(current, opts, fields),
+      else: {:ok, current || endpoint, []}
+  end
+
+  defp expire_previous_secret_gated(endpoint, opts, fields) do
+    case Map.fetch!(endpoint, fields.previous_ref) do
+      nil -> {:ok, endpoint, []}
+      ref -> expire_reference(endpoint, ref, opts, fields)
     end
   end
 
-  defp expire_unchanged(current, endpoint, tenant, opts, fields) do
-    if Map.fetch!(current, fields.previous_ref) == Map.fetch!(endpoint, fields.previous_ref),
-      do: expire_previous_secret_gated(current, tenant, opts[:now] || DateTime.utc_now(), fields),
-      else: {:ok, endpoint}
-  end
+  defp expire_reference(endpoint, ref, opts, fields) do
+    result =
+      Storage.query(endpoint.__struct__)
+      |> Ash.Query.do_filter(PrimaryKey.filter(endpoint))
+      |> Ash.Query.do_filter([{fields.previous_ref, ref}])
+      |> atomic_write(fields.retire, %{retired_at: Transitions.now(opts)}, opts)
 
-  defp expire_previous_secret_gated(endpoint, tenant, retired_at, fields) do
-    resource = endpoint.__struct__
+    case result do
+      %Ash.BulkResult{status: :success, records: [retired]} ->
+        with {:ok, refs} <- retire_displaced(endpoint, fields, opts),
+             do: {:ok, retired, refs}
 
-    if is_nil(Map.fetch!(endpoint, fields.previous_ref)) do
-      {:ok, endpoint}
-    else
-      result =
-        AshHooks.Phase.bulk(
-          lifecycle_query(resource, tenant)
-          |> Ash.Query.do_filter(PrimaryKey.filter(endpoint))
-          |> Ash.Query.filter(
-            ^Ash.Expr.ref(fields.previous_ref) == ^Map.fetch!(endpoint, fields.previous_ref)
-          ),
-          tenant,
-          &Ash.bulk_update(
-            &1,
-            fields.retire,
-            %{retired_at: DateTime.truncate(retired_at, :microsecond)},
-            authorize?: false,
-            return_records?: true,
-            return_errors?: true,
-            strategy: [:atomic],
-            tenant: tenant
-          )
-        )
+      %Ash.BulkResult{status: :success, records: []} ->
+        {:ok, endpoint, []}
 
-      case result do
-        %Ash.BulkResult{status: :success, records: [retired]} -> {:written, retired}
-        %Ash.BulkResult{status: :success, records: []} -> {:ok, endpoint}
-        %Ash.BulkResult{} = result -> {:error, List.first(result.errors || []) || result}
-      end
+      %Ash.BulkResult{} ->
+        bulk_error(result)
     end
   end
-
-  defp public_write_result({:written, row}), do: {:ok, row}
-  defp public_write_result(result), do: result
 
   @spec expire_previous_secrets(module(), keyword()) ::
           {:ok, non_neg_integer()} | {:error, term()}
@@ -401,69 +358,28 @@ defmodule AshHooks.KeyLifecycle do
     end
   end
 
-  defp custody_write(endpoint, opts, write) do
-    owner = endpoint.__struct__
-    fields = fields(Keyword.get(opts, :slot, :standard), owner)
-    registry = Storage.registry(owner)
-
-    with {:ok, tenant} <- Tenancy.resolve([registry], opts[:tenant]),
-         {:ok, result} <-
-           Storage.phase(registry, owner, tenant, fn ->
-             {:ok, custody_write_in_phase(endpoint, tenant, opts, fields, write)}
-           end) do
-      result
-    end
-  end
-
-  defp custody_write_in_phase(endpoint, tenant, opts, fields, write) do
-    owner = endpoint.__struct__
-
-    query =
-      owner |> Storage.owner_query(tenant) |> Ash.Query.do_filter(PrimaryKey.filter(endpoint))
-
-    query =
-      if Ash.DataLayer.data_layer(owner) == AshPostgres.DataLayer,
-        do: Ash.Query.lock(query, :for_update),
-        else: query
-
-    with {:ok, loaded} <-
-           AshHooks.Phase.run(query, tenant, &Ash.read_one(&1, authorize?: false, tenant: tenant)) do
-      current = loaded || endpoint
-      finish_custody_write(write.(current), current, fields, tenant, Transitions.now(opts))
-    end
-  end
-
-  defp finish_custody_write({:written, updated}, before, fields, tenant, now) do
-    case retire_displaced(before, fields, tenant, now) do
-      :ok -> {:ok, updated}
-      {:error, error} -> Ash.DataLayer.rollback(before.__struct__, error)
-    end
-  end
-
-  defp finish_custody_write(result, _before, _fields, _tenant, _now), do: result
-
-  defp retire_displaced(before, fields, tenant, now) do
+  defp retire_displaced(before, fields, opts) do
     ref = Map.get(before, fields.previous_ref)
 
     if ref && Map.get(before, fields.previous_kind) do
-      retire_if_absent(before, ref, tenant, now)
+      retire_if_absent(before, ref, opts)
     else
-      :ok
+      {:ok, []}
     end
   end
 
-  defp retire_if_absent(before, ref, tenant, now) do
-    with {:ok, persisted} <-
-           AshHooks.Phase.run(
-             before.__struct__
-             |> Storage.owner_query(tenant)
-             |> Ash.Query.do_filter(PrimaryKey.filter(before)),
-             tenant,
-             &Ash.read_one(&1, authorize?: false, tenant: tenant)
-           ) do
-      if Transitions.holds_ref?(persisted, ref),
-        do: :ok,
-        else: Transitions.retire(before.__struct__, ref, now, tenant: tenant)
+  defp retire_if_absent(before, ref, opts) do
+    with {:ok, persisted} <- Transaction.read_owner(before, opts[:tenant], false) do
+      if Transitions.holds_ref?(persisted, ref) do
+        {:ok, []}
+      else
+        case Transitions.retire(before.__struct__, ref, Transitions.now(opts), opts) do
+          :ok -> {:ok, [ref]}
+          {:error, error} -> Ash.DataLayer.rollback(before.__struct__, error)
+        end
+      end
+    else
+      {:error, error} -> Ash.DataLayer.rollback(before.__struct__, error)
     end
   end
 
@@ -483,36 +399,54 @@ defmodule AshHooks.KeyLifecycle do
     end
   end
 
-  defp expire_candidate(row, {:ok, count}, fields, tenant, now, opts) do
+  defp expire_candidate(row, {:ok, count}, fields, tenant, now, _opts) do
+    resource = row.__struct__
+    opts = [tenant: tenant, now: now, authorize?: false]
+
     result =
-      custody_write(
-        row,
-        Keyword.merge(opts, tenant: tenant, now: now),
-        &expire_if_due(&1, tenant, now, fields)
-      )
+      Storage.phase(Storage.registry(resource), resource, tenant, fn ->
+        with {:ok, current} <- Transaction.read_owner(row, tenant, true),
+             {:ok, updated, _retired} <- expire_if_due(current, opts, fields) do
+          {:ok, updated}
+        end
+      end)
 
     case result do
       {:ok, updated} ->
-        {:cont, {:ok, count + if(Map.get(updated, fields.previous_ref) == nil, do: 1, else: 0)}}
+        expired? = updated && is_nil(Map.get(updated, fields.previous_ref))
+        {:cont, {:ok, count + if(expired?, do: 1, else: 0)}}
 
       error ->
         {:halt, error}
     end
   end
 
-  defp expire_if_due(current, tenant, now, fields) do
+  defp expire_if_due(nil, _opts, _fields), do: {:ok, nil, []}
+
+  defp expire_if_due(current, opts, fields) do
     at = Map.get(current, fields.retired_at)
 
-    if at && DateTime.compare(at, now) != :gt,
-      do: expire_previous_secret_gated(current, tenant, now, fields),
-      else: {:ok, current}
+    if at && DateTime.compare(at, opts[:now]) != :gt,
+      do: expire_previous_secret_gated(current, opts, fields),
+      else: {:ok, current, []}
   end
 
-  defp lifecycle_query(resource, tenant) do
-    if Storage.custodian(resource),
-      do: Storage.owner_query(resource, tenant),
-      else: Ash.Query.new(resource)
+  defp atomic_write(query, action, params, opts) do
+    resource = query.resource
+
+    access =
+      Transaction.access(resource, opts) ++
+        [strategy: [:atomic], return_records?: true, return_errors?: true]
+
+    access =
+      if Storage.custodian(resource),
+        do: access ++ [read_action: :read_custody_owner, authorize_query?: false],
+        else: access
+
+    Ash.bulk_update(query, action, params, access)
   end
+
+  defp bulk_error(result), do: {:error, List.first(result.errors || []) || result}
 
   defp validate_new_secret_ref(endpoint, ref, fields) do
     cond do

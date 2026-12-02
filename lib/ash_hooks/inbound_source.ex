@@ -54,13 +54,14 @@ defmodule AshHooks.InboundSource do
   attribute and scope attributes, under the resource's tenancy. Host attributes
   with injected names must match their type, constraints and nullability.
 
-  Lifecycle functions are system writes using `authorize?: false`. Authorize
-  callers before invoking them and restrict direct access to injected machine
-  actions. Generated disclosures are returned once and must be delivered to
-  the sender securely. They are never stored on the source.
+  Caller-initiated key changes run owner actions under the Ash domain's
+  authorization default. Pass `:scope` or `:actor` with the caller's tenant,
+  context, and tracer. Registry writes and scheduled sweeps run as system
+  operations. Generated disclosures are returned once and must be delivered
+  to the sender securely.
 
   Local machine actions include `:roll_secret`, `:schedule_previous_retirement`,
-  `:expire_previous_secret`, `:register_public_key`, `:pause`, `:unpause`,
+  `:expire_previous_secret`, `:recover_secret`, `:register_public_key`, `:pause`, `:unpause`,
   `:mark_current_secret_used`, `:mark_previous_secret_used`, `:set_custody_keys`
   and `:read_custody_owner`. Secret-bearing arguments are sensitive. Direct
   kind input is refused on host create and update actions.
@@ -93,7 +94,8 @@ defmodule AshHooks.InboundSource do
   `whsec_` disclosure. Other generation kinds return `:kind_not_allowed`
   before issuance. Options: `:tenant`, `:now`, and `:overlap_seconds`.
   An active overlap refuses another roll. Expire the previous key first or
-  wait for its deadline. Issuing refuses an enclosing transaction.
+  wait for its deadline. Issuing refuses an enclosing transaction. Pass
+  `:expected_ref` to override the reference in the supplied snapshot.
   """
   @spec roll_secret(struct(), keyword()) ::
           {:ok, struct()} | {:ok, struct(), term()} | {:error, term()}
@@ -105,10 +107,21 @@ defmodule AshHooks.InboundSource do
   Only the symmetric standard v1 kind may be generated; sender-issued kinds
   return `:kind_not_allowed` before issuance. The replaced current key stops
   verifying immediately. Only the separate previous key keeps working until
-  its own deadline. Options: `:tenant` and `:now`. Refuses enclosing transactions.
+  its own deadline. Options include `:tenant`, `:now`, and `:expected_ref`.
+  Refuses enclosing transactions.
   """
   @spec reissue_secret(struct(), keyword()) :: {:ok, struct(), term()} | {:error, term()}
   def reissue_secret(source, opts \\ []), do: Keys.reissue(source, opts)
+
+  @doc """
+  Replaces an unusable current key with a generated key of the requested `:kind`.
+  Returns the owner and a one-time disclosure. A usable current key returns
+  `:incumbent_usable`. Preserves the previous slot unless it is unusable and due
+  for retirement. The current reference is the generation fence. Pass
+  `:expected_ref` to override the reference in the supplied owner snapshot.
+  """
+  @spec recover_secret(struct(), keyword()) :: {:ok, struct(), binary()} | {:error, term()}
+  def recover_secret(source, opts \\ []), do: Keys.recover(source, opts)
 
   @doc "Sets a previous key's retirement time, fenced on its reference. Options: `:tenant`, `:now`."
   @spec schedule_previous_retirement(struct(), term(), keyword()) ::
@@ -277,12 +290,13 @@ defmodule AshHooks.InboundSource do
   }
 
   use Spark.Dsl.Extension,
-    sections: [@source],
+    sections: [@source, AshHooks.KeyLifecycle.Hooks.section()],
     transformers: [
       AshHooks.InboundSource.Transformers.AddSourceFields,
       AshHooks.InboundSource.Transformers.AddSourceActions
     ],
     verifiers: [
+      AshHooks.KeyLifecycle.Hooks,
       AshHooks.Verifiers.InjectedAttributes,
       AshHooks.InboundSource.Verifiers.Source,
       AshHooks.Verifiers.MultitenancyNoBypass,
