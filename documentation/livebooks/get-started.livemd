@@ -727,7 +727,9 @@ defmodule Tour.OrderPayload do
 end
 
 defmodule Tour.CustodySubscription do
-  use Ash.Resource, domain: nil, data_layer: Ash.DataLayer.Simple,
+  use Ash.Resource,
+    domain: nil,
+    data_layer: Ash.DataLayer.Simple,
     extensions: [AshHooks.Subscription]
 
   subscription do
@@ -760,6 +762,7 @@ defmodule Tour.Order do
       subscriptions(Tour.Subscription)
       deliveries(Tour.Delivery)
     end
+
     outbound :custody_tour do
       subscriptions Tour.CustodySubscription
       deliveries Tour.Delivery

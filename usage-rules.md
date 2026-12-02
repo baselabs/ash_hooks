@@ -78,8 +78,9 @@ AshHooks.Ingress.ingest(MyApp.WebhookLedger, :orders, Jason.encode!(conn.body_pa
 ## Persist outbound work before sending
 
 - Declare payload versions as bounded `Ash.TypedStruct` types with exact
-  examples. Construct events with `AshHooks.Event.new/1`, typed `data`, and
-  the durable fact's UTC `occurred_at`. Keep the type in snake_case segments.
+  examples. Set each `transform` callback with `via: {Module, :function}`.
+  Construct events with `AshHooks.Event.new/1`, typed `data`, and the
+  durable fact's UTC `occurred_at`. Keep the type in snake_case segments.
   Use `AshHooks.Type.EventType` for host-owned outbound ledger attributes.
 - Derive the event ID from the logical event and its revision where needed.
   Reuse it on retry. Avoid dots, whitespace, and control characters in IDs.

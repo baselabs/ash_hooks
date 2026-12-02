@@ -107,8 +107,8 @@ defmodule AshHooks.EventCatalogTest do
         version(2)
         payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
         payload_version 2, data: AshHooks.TestPayload, example: %{body: "sample"}
-        transform from: 1, to: 2, with: {AshHooks.TestPayload, :transform}
-        transform from: 2, to: 1, with: {AshHooks.EventCatalogTest.Variants, :order_paid_v1}
+        transform from: 1, to: 2, via: {AshHooks.TestPayload, :transform}
+        transform from: 2, to: 1, via: {AshHooks.EventCatalogTest.Variants, :order_paid_v1}
       end
 
       outbound :order_canceled do
@@ -120,8 +120,8 @@ defmodule AshHooks.EventCatalogTest do
         version(2)
         payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
         payload_version 2, data: AshHooks.TestPayload, example: %{body: "sample"}
-        transform from: 1, to: 2, with: {AshHooks.TestPayload, :transform}
-        transform from: 2, to: 1, with: {AshHooks.EventCatalogTest.Variants, :broken}
+        transform from: 1, to: 2, via: {AshHooks.TestPayload, :transform}
+        transform from: 2, to: 1, via: {AshHooks.EventCatalogTest.Variants, :broken}
       end
     end
   end
@@ -312,7 +312,7 @@ defmodule AshHooks.EventCatalogTest do
     {:ok, message} = AshHooks.Outbound.Message.encode(event, contracts, 2, event.id)
 
     for fun <- [:not_bytes, :erroring, :crashing, :exiting, :throwing] do
-      transform = %AshHooks.Payload.Transform{from: 2, to: 1, with: {BadVariants, fun}}
+      transform = %AshHooks.Payload.Transform{from: 2, to: 1, via: {BadVariants, fun}}
 
       assert {:error, :invalid_variant} =
                AshHooks.Catalog.render(

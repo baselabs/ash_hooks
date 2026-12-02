@@ -324,6 +324,7 @@ defmodule AshHooks.TypedPayloadTest do
   test "refuses declarations with unsupported types or constraints" do
     for {type, constraints} <- [
           {:map, []},
+          {:atom, [one_of: [:known], unsafe_to_atom?: true]},
           {:term, []},
           {:float, []},
           {:ci_string, []},
@@ -397,7 +398,7 @@ defmodule AshHooks.TypedPayloadTest do
           {quote do
              payload_version 1, data: TestPayload, example: %{body: "v1"}
              payload_version 2, data: TestPayload, example: %{body: "v2"}
-             transform from: 1, to: 2, with: {TestPayload, :transform}
+             transform from: 1, to: 2, via: {TestPayload, :transform}
            end, ~r/every ordered pair/},
           {quote do
              payload_version 1, data: TestPayload, example: %{body: 1}

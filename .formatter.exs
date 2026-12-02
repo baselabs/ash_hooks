@@ -109,8 +109,8 @@ spark_locals_without_parens = [
   subscriptions: 1,
   test_tracking: 1,
   timeout_ms: 1,
-  to: 1,
   tls_cacerts: 1,
+  to: 1,
   topics: 1,
   transform: 0,
   transform: 1,
@@ -122,12 +122,12 @@ spark_locals_without_parens = [
   verified_enrollment: 1,
   version: 1,
   version_pinning: 1,
+  via: 1,
   warning_interval_seconds: 1,
   warning_min_attempts: 1,
   warning_share: 1,
   wildcard: 1,
-  wire_id: 1,
-  with: 1
+  wire_id: 1
 ]
 
 [

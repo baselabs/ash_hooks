@@ -90,7 +90,7 @@ defmodule AshHooks.Catalog do
   defp transform(declaration, from, target, source, context) do
     transform = Enum.find(declaration.transforms, &(&1.from == from and &1.to == target.version))
 
-    with %{with: {module, function}} <- transform,
+    with %{via: {module, function}} <- transform,
          {:ok, data} <- apply(module, function, [source, context]),
          {:ok, bytes} <- Payload.encode(target, data, context.occurred_at) do
       {:ok, bytes}

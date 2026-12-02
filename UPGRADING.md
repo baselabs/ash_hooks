@@ -78,8 +78,9 @@ Ash's `{:atomic, value}` form in a query bulk update bypasses its type checks.
    `:retired_payload_version`. Admitted delivery rows keep their saved bytes,
    IDs and queued arguments.
 3. Replace `payload_schema`, `payload_versions` and string examples with
-   `payload_version` and `transform` declarations. Pass typed `data` and the
-   fact's persisted UTC `occurred_at` to `AshHooks.Event.new/1`. Use the
+   `payload_version` and `transform` declarations. Specify each transform's
+   callback with `via: {Module, :function}`. Pass typed `data` and the fact's
+   persisted UTC `occurred_at` to `AshHooks.Event.new/1`. Use the
    [outbound contract guide](documentation/how-to/outbound-contracts.md).
 4. Change custom enqueue callbacks that match the event struct to match
    `%AshHooks.Outbound.Message{}`. Change test sends to select a declaration

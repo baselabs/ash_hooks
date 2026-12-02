@@ -176,7 +176,11 @@ defmodule AshHooks.Payload.Type do
   defp zero?(value), do: value in [0, "0"]
 
   defp atom(constraints) do
-    require_keys!(constraints, [:one_of])
+    require_keys!(constraints, [:one_of, :unsafe_to_atom?])
+
+    if Keyword.get(constraints, :unsafe_to_atom?, false) != false,
+      do: invalid!("atom cannot enable unsafe_to_atom?")
+
     values = constraints[:one_of]
 
     if is_list(values) and values != [] and Enum.all?(values, &(is_atom(&1) and not is_nil(&1))) do

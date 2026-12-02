@@ -27,7 +27,8 @@ defmodule AshHooks.Verifiers.OutboundPayloads do
     path = [:webhooks, :outbound, declaration.name]
     type = Atom.to_string(declaration.name)
 
-    unless byte_size(type) <= 255 and Regex.match?(~r/\A[a-z0-9_]+(?:\.[a-z0-9_]+)*\z/, type) do
+    unless type == "*" or
+             (byte_size(type) <= 255 and Regex.match?(~r/\A[a-z0-9_]+(?:\.[a-z0-9_]+)*\z/, type)) do
       raise DslError, module: owner, path: path, message: "invalid outbound event type"
     end
 

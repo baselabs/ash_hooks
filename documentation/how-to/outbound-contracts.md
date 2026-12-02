@@ -84,8 +84,8 @@ webhooks do
     version 2
     payload_version 1, data: MyApp.OrderPaidV1, example: %{order_id: "order-1"}
     payload_version 2, data: MyApp.OrderPaidV2, example: %{order_id: "order-1", schema_version: 2}
-    transform from: 1, to: 2, with: {MyApp.PayloadVersions, :v1_to_v2}
-    transform from: 2, to: 1, with: {MyApp.PayloadVersions, :v2_to_v1}
+    transform from: 1, to: 2, via: {MyApp.PayloadVersions, :v1_to_v2}
+    transform from: 2, to: 1, via: {MyApp.PayloadVersions, :v2_to_v1}
   end
 end
 ```

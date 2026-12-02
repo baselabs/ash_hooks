@@ -4,5 +4,5 @@
 
 defmodule AshHooks.Payload.Transform do
   @moduledoc false
-  defstruct [:from, :to, :with, :__spark_metadata__]
+  defstruct [:from, :to, :via, :__spark_metadata__]
 end

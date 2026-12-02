@@ -248,7 +248,7 @@ defmodule AshHooks do
     schema: [
       from: [type: :pos_integer, required: true, doc: "The source payload version."],
       to: [type: :pos_integer, required: true, doc: "The target payload version."],
-      with: [
+      via: [
         type: {:tuple, [:atom, :atom]},
         required: true,
         doc: "The {module, function} accepting the source struct and event context."

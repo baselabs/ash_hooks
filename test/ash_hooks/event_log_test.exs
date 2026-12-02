@@ -160,8 +160,8 @@ defmodule AshHooks.EventLogTest do
         version(3)
         payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
         payload_version 3, data: AshHooks.TestPayload, example: %{body: "sample"}
-        transform from: 1, to: 3, with: {AshHooks.TestPayload, :transform}
-        transform from: 3, to: 1, with: {AshHooks.EventLogTest, :variant}
+        transform from: 1, to: 3, via: {AshHooks.TestPayload, :transform}
+        transform from: 3, to: 1, via: {AshHooks.EventLogTest, :variant}
       end
     end
   end

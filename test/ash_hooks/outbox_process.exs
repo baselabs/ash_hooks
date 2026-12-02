@@ -275,7 +275,7 @@ defmodule AshHooks.OutboxProcess do
       :builder_removed ->
         redeploy(emitter, fn
           {:transform, meta, [opts]} ->
-            {:transform, meta, [Keyword.put(opts, :with, {__MODULE__, :unavailable_transform})]}
+            {:transform, meta, [Keyword.put(opts, :via, {__MODULE__, :unavailable_transform})]}
 
           node ->
             node

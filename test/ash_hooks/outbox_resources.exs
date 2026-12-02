@@ -478,8 +478,8 @@ defmodule AshHooks.OutboxFixtures.SQLite.Emitter do
 
       payload_version 1, data: AshHooks.TestPayload, example: %{body: "catalog sample"}
       payload_version 2, data: AshHooks.TestPayload, example: %{body: "catalog sample"}
-      transform from: 1, to: 2, with: {AshHooks.OutboxFixtures.SQLite.Runtime, :variant}
-      transform from: 2, to: 1, with: {AshHooks.OutboxFixtures.SQLite.Runtime, :variant}
+      transform from: 1, to: 2, via: {AshHooks.OutboxFixtures.SQLite.Runtime, :variant}
+      transform from: 2, to: 1, via: {AshHooks.OutboxFixtures.SQLite.Runtime, :variant}
     end
 
     outbound :changed_v2 do
@@ -491,8 +491,8 @@ defmodule AshHooks.OutboxFixtures.SQLite.Emitter do
       version 2
       payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       payload_version 2, data: AshHooks.TestPayload, example: %{body: "sample"}
-      transform from: 1, to: 2, with: {AshHooks.TestPayload, :transform}
-      transform from: 2, to: 1, with: {AshHooks.TestPayload, :transform}
+      transform from: 1, to: 2, via: {AshHooks.TestPayload, :transform}
+      transform from: 2, to: 1, via: {AshHooks.TestPayload, :transform}
     end
 
     outbound :untracked do
@@ -871,8 +871,8 @@ defmodule AshHooks.OutboxFixtures.Postgres.Emitter do
 
       payload_version 1, data: AshHooks.TestPayload, example: %{body: "catalog sample"}
       payload_version 2, data: AshHooks.TestPayload, example: %{body: "catalog sample"}
-      transform from: 1, to: 2, with: {AshHooks.OutboxFixtures.Postgres.Runtime, :variant}
-      transform from: 2, to: 1, with: {AshHooks.OutboxFixtures.Postgres.Runtime, :variant}
+      transform from: 1, to: 2, via: {AshHooks.OutboxFixtures.Postgres.Runtime, :variant}
+      transform from: 2, to: 1, via: {AshHooks.OutboxFixtures.Postgres.Runtime, :variant}
     end
 
     outbound :changed_v2 do
@@ -884,8 +884,8 @@ defmodule AshHooks.OutboxFixtures.Postgres.Emitter do
       version 2
       payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
       payload_version 2, data: AshHooks.TestPayload, example: %{body: "sample"}
-      transform from: 1, to: 2, with: {AshHooks.TestPayload, :transform}
-      transform from: 2, to: 1, with: {AshHooks.TestPayload, :transform}
+      transform from: 1, to: 2, via: {AshHooks.TestPayload, :transform}
+      transform from: 2, to: 1, via: {AshHooks.TestPayload, :transform}
     end
 
     outbound :untracked do

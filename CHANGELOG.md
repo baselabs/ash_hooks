@@ -14,7 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
-- Declare each outbound payload version with a bounded Ash typed struct.
+- Declare each outbound payload version with a bounded Ash typed struct
+  and name each version transform's callback with `via:`.
   Publishing, dispatch, replay and test admission enforce the typed contract
   and AshHooks emits the closed Standard Webhooks body. Follow the
   [typed outbound cutover](UPGRADING.md#typed-outbound-cutover).

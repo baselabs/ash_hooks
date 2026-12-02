@@ -466,12 +466,12 @@ defmodule AshHooks.Test.RowSecurityCases do
               payload_version 2, data: AshHooks.TestPayload, example: %{body: "sample"}
               payload_version 3, data: AshHooks.TestPayload, example: %{body: "sample"}
 
-              transform from: 1, to: 2, with: {AshHooks.TestPayload, :transform}
-              transform from: 1, to: 3, with: {AshHooks.TestPayload, :transform}
-              transform from: 2, to: 1, with: {AshHooks.TestPayload, :transform}
-              transform from: 2, to: 3, with: {AshHooks.TestPayload, :transform}
-              transform from: 3, to: 1, with: {AshHooks.TestPayload, :transform}
-              transform from: 3, to: 2, with: {AshHooks.TestPayload, :transform}
+              transform from: 1, to: 2, via: {AshHooks.TestPayload, :transform}
+              transform from: 1, to: 3, via: {AshHooks.TestPayload, :transform}
+              transform from: 2, to: 1, via: {AshHooks.TestPayload, :transform}
+              transform from: 2, to: 3, via: {AshHooks.TestPayload, :transform}
+              transform from: 3, to: 1, via: {AshHooks.TestPayload, :transform}
+              transform from: 3, to: 2, via: {AshHooks.TestPayload, :transform}
             end
           end
         end

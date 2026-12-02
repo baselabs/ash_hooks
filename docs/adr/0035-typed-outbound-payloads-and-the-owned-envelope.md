@@ -36,9 +36,10 @@ change enforces the contract on storage creates, including direct creates.
 
 A publication retry compares its input against the accepted base version.
 An explicit version that differs is a conflict. Fanout uses the accepted base
-bytes and runs source-to-target transforms for other versions. Transforms
-receive the source struct, fact ID, type, occurrence time and tenant. Metadata
-remains bounded, unsigned routing context and cannot enter a transform.
+bytes and runs source-to-target transforms for other versions. Each transform
+names its callback with `via: {Module, :function}`. The callback receives the
+source struct, fact ID, type, occurrence time and tenant. Metadata remains
+bounded, unsigned routing context.
 
 `AshHooks.OpenApi.webhooks/1` exports full, self-contained
 `<type>.v<n>` components. `merge/2` and `merge!/2` refuse different content
