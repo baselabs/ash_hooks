@@ -89,10 +89,9 @@ through `create_with_key/3` and roll through issuance, never caller-chosen refer
 
 ## Run host writes in the lifecycle transaction
 
-Declare `key_lifecycle` at resource level alongside `endpoint` or
-`inbound_source`. Set `before_attach` and `after_attach` to generic Ash action
-names on that resource. Each is optional. The endpoint's `key_lifecycle :on`
-option inside `endpoint` still enables its lifecycle columns.
+Set `before_key_attach` and `after_key_attach` in the `endpoint` or
+`inbound_source` section to generic Ash action names on that resource.
+Each is optional. On endpoints, `key_lifecycle :on` enables lifecycle columns.
 
 Both actions declare exactly these arguments:
 
@@ -103,7 +102,7 @@ Both actions declare exactly these arguments:
 | `identity` | `:map`, nullable | The owner's full primary key map, or nil on creation |
 | `context` | `:map`, required | The caller's Ash context |
 
-`after_attach` also declares `record` as a required `:struct` with
+`after_key_attach` also declares `record` as a required `:struct` with
 `constraints: [instance_of: __MODULE__]` and `facts` as a required `:map`.
 The facts contain `operation`, `current_ref`, `current_kind`, `previous_ref`,
 `previous_expires_at`, and `retired_refs`. Current and previous refer to the

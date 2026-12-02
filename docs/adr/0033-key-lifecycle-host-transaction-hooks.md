@@ -16,12 +16,16 @@ administrative writes must share the key lifecycle transaction and its tenant.
 
 ## Decision
 
-Endpoint and inbound source resources declare optional generic Ash actions in
-a resource-level `key_lifecycle` block. The first action runs before an owner
-lock or write. The second runs after the owner and registry writes. Both run
-synchronously in the attachment transaction, with typed inputs and the
-caller's authorization options. A failure rolls back every database write in
-that transaction. Issuance and custody storage precede the transaction.
+The `endpoint` and `inbound_source` sections declare optional generic Ash
+actions through `before_key_attach` and `after_key_attach`. The first runs
+before an owner lock or write. The second runs after the owner and registry
+writes. Both run synchronously in the attachment transaction with typed
+inputs and the caller's authorization options. A failure rolls back every
+database write in that transaction. Issuance and custody storage precede it.
+
+Atomic owner writes establish the fenced target under lock and let Ash apply
+its authorization filters. An authorization filter that excludes the locked
+target returns a forbidden error. PostgreSQL and SQLite use the same contract.
 
 The owner's current key reference is the generation fence. Recovery checks
 usability after the first hook, under the owner lock. It only replaces an

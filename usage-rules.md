@@ -147,7 +147,7 @@ AshHooks.Delivery.list(MyApp.OutboundDelivery, after: 20)
 
 - Pass the caller's Ash actor or scope to endpoint and inbound source key
   lifecycle calls. Protect the injected owner actions with resource policies.
-- Declare synchronous host writes in the resource's `key_lifecycle` block.
+- Set `before_key_attach` and `after_key_attach` in the owner section.
   Use the attachment transaction's repository and tenant for every host
   write. Leave external effects until the transaction outcome is known.
 - Use the current key reference as the generation fence. Pass `:expected_ref`

@@ -38,7 +38,8 @@ Match `{:error, %AshHooks.Errors.Invalid.RolledUnderneath{}}` in place of
 `{:error, :rolled_underneath}` for key lifecycle generation conflicts.
 Handle `{:error, %AshHooks.Errors.Unknown.CommitUnknown{}}` before
 retrying. See the [key custody guide](documentation/how-to/key-custody.md)
-for commit reconciliation and the optional host action declarations.
+for commit reconciliation and the optional `before_key_attach` and
+`after_key_attach` options in the owner section.
 
 ### Operational reads
 
