@@ -34,8 +34,10 @@ jobs:
   # derives its OTP allowlist from the same files.
   gate:
     runs-on: ubuntu-24.04
-    # Slowest green 146s on run 46940521554 (no cache step); under 2.5 minutes gets 5.
-    timeout-minutes: 5
+    # Slowest green 151s on run 46993585867 (no cache step), the first with the
+    # covering parity check and the confidentiality scan as its own step; twice that is
+    # just over 5 minutes, so 6.
+    timeout-minutes: 6
     outputs:
       elixir: ${{ steps.toolchain.outputs.elixir }}
       otp: ${{ steps.toolchain.outputs.otp }}
