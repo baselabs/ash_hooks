@@ -36,17 +36,22 @@ defmodule AshHooks.Event do
     * `payload` is a nonempty binary containing the exact bytes to sign and
       send. Serialize once; maps and structs are rejected.
     * `metadata` is a map of unsigned application context, defaulting to `%{}`.
-    * `version` identifies recovered outbox payload bytes. `new/1` leaves it
-      unset; publish records the declaration's version when accepting bytes.
+    * `version` identifies the exact payload bytes. Pass a positive integer
+      to specify the base version. Otherwise publish records the declaration's version.
+    * `fact_id` correlates stored representations. At publish or dispatch,
+      pass the fact ID in `id`. Enqueue callbacks receive the wire ID in `id`
+      and the correlation ID in `fact_id` when the delivery recorded one.
   """
 
+  alias Ash.Resource.Info, as: ResourceInfo
   alias AshHooks.Type.EventType
 
-  defstruct [:id, :type, :payload, :version, metadata: %{}]
+  defstruct [:id, :fact_id, :type, :payload, :version, metadata: %{}]
 
-  @typedoc "Exact payload bytes and unsigned metadata. The outbox sets version when recovering stored bytes."
+  @typedoc "Exact payload bytes, their optional version, and unsigned metadata."
   @type t :: %__MODULE__{
           id: String.t(),
+          fact_id: String.t() | nil,
           type: String.t(),
           payload: binary(),
           version: pos_integer() | nil,
@@ -76,8 +81,53 @@ defmodule AshHooks.Event do
     with {:ok, id} <- cast_id(attrs),
          {:ok, type} <- cast_type(attrs),
          {:ok, payload} <- cast_payload(attrs),
-         {:ok, metadata} <- cast_metadata(attrs) do
-      {:ok, %__MODULE__{id: id, type: type, payload: payload, metadata: metadata}}
+         {:ok, metadata} <- cast_metadata(attrs),
+         {:ok, version} <- cast_version(Map.get(attrs, :version)) do
+      event = %__MODULE__{id: id, type: type, payload: payload, metadata: metadata}
+      {:ok, %{event | version: version}}
+    end
+  end
+
+  defp cast_version(version) when is_nil(version) or (is_integer(version) and version > 0),
+    do: {:ok, version}
+
+  defp cast_version(_invalid), do: {:error, "event version must be a positive integer"}
+
+  @doc false
+  def representation(event, outbound, resource, tenant) do
+    with {:ok, id} <- wire_id(outbound.wire_id, event, resource, tenant) do
+      {:ok, %{event | id: id, fact_id: event.id, version: event.version || outbound.version}}
+    end
+  end
+
+  defp wire_id(:fact, event, _resource, _tenant), do: {:ok, event.id}
+
+  defp wire_id(:derived, event, resource, tenant) do
+    with {:ok, scope} <- wire_scope(resource, tenant) do
+      bytes = Jason.encode!(["ash_hooks.event_id", 1, scope, event.id, event.type])
+      digest = :crypto.hash(:sha256, bytes)
+      {:ok, "msg_" <> Base.encode32(digest, case: :lower, padding: false)}
+    end
+  end
+
+  defp wire_scope(resource, tenant) do
+    case ResourceInfo.multitenancy_attribute(resource) do
+      nil -> {:ok, ["global"]}
+      name -> tenant_scope(resource, tenant, ResourceInfo.attribute(resource, name))
+    end
+  end
+
+  defp tenant_scope(resource, tenant, attribute) do
+    {module, function, args} = ResourceInfo.multitenancy_parse_attribute(resource)
+    parsed = apply(module, function, [Ash.ToTenant.to_tenant(tenant, resource) | args])
+
+    with {:ok, value} <- Ash.Type.cast_input(attribute.type, parsed, attribute.constraints),
+         {:ok, value} <- Ash.Type.apply_constraints(attribute.type, value, attribute.constraints),
+         {:ok, stored} when is_binary(stored) or is_integer(stored) <-
+           Ash.Type.dump_to_native(attribute.type, value, attribute.constraints) do
+      {:ok, ["tenant", stored]}
+    else
+      _invalid -> {:error, :invalid_tenant}
     end
   end
 

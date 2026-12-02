@@ -29,7 +29,7 @@ defmodule AshHooks.OutboundEvent.Transformers.AddEventActions do
   # No-touch upsert: a re-dispatch of the same event id returns the
   # surviving row; the log records each event exactly once.
   defp build_record(dsl_state) do
-    accept = [:event_uuid, :event_type, :version, :payload]
+    accept = [:event_uuid, :fact_id, :event_type, :dispatch_source, :version, :payload]
 
     accept =
       if Extension.get_opt(dsl_state, [:outbound_event], :replay_context, :off) == :on,

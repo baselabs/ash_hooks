@@ -81,7 +81,11 @@ defmodule AshHooks.Delivery do
 
   require Ash.Query
 
+  alias Ash.Actions.Helpers
+  alias Ash.Notifier.Notification
   alias Ash.Resource.Info, as: ResourceInfo
+
+  alias AshHooks.{Catalog, Dispatcher, Event, Info, Phase}
   alias AshHooks.Custody
   alias AshHooks.Custody.Key
   alias AshHooks.Endpoint.Url
@@ -91,6 +95,7 @@ defmodule AshHooks.Delivery do
   alias AshHooks.KeyRegistry.Transitions
   alias AshHooks.{Keyset, OutboundBinding, PrimaryKey, RepoBinding, Signing, Tenancy}
   alias AshHooks.OutboundAttempt.Info, as: AttemptInfo
+  alias AshHooks.OutboundDelivery.TestNotifier
   alias Spark.Dsl.Extension
 
   # Secret markers are
@@ -1035,6 +1040,7 @@ defmodule AshHooks.Delivery do
           {:ok, %{status: atom(), delivery: struct()}} | {:error, term()}
   def test_send(endpoint, opts \\ []) do
     endpoints = endpoint.__struct__
+    mode = opts[:signing_mode] || :standard
 
     with {:ok, type} <- validate_test_type(opts[:type]),
          {:ok, deliveries} <- require_deliveries_module(opts[:deliveries]),
@@ -1051,7 +1057,7 @@ defmodule AshHooks.Delivery do
              payload: test_payload(type, opts),
              id: Signing.generate_msg_id()
            ),
-         {:ok, row} <- create_test_row(deliveries, endpoint, event, opts, tenant) do
+         {:ok, row} <- create_test_row(deliveries, endpoint, event, mode, tenant) do
       :telemetry.execute(
         [:ash_hooks, :delivery, :test],
         %{},
@@ -1059,6 +1065,174 @@ defmodule AshHooks.Delivery do
       )
 
       drive_test_row(row, opts, endpoints, tenant)
+    end
+  end
+
+  @doc """
+  Persists a pending test delivery for an outbound declaration.
+
+  Pass `:payload` for exact bytes, or set an example on the declaration.
+  Pass `:subscription` to use its pins and signing mode after an authorized
+  primary read under the caller's `:actor` or `:scope`. Without it, the
+  endpoint pin and declaration signing mode apply. The resource must
+  enable `test_tracking :on`.
+
+  Supply a recoverable `:enqueue` route, with `:enqueue_key` for an anonymous
+  callback. A generated Oban worker joins the delivery transaction if it
+  shares the repository instance. Otherwise normal per-tenant reconciliation
+  recovers the row. This call performs no HTTP.
+  """
+  @spec enqueue_test(struct(), {module(), atom()}, keyword()) ::
+          {:ok, struct()} | {:error, term()}
+  def enqueue_test(%endpoints{} = endpoint, {emitter, name}, opts) do
+    with {:ok, entity} <- test_declaration(emitter, name, endpoints),
+         {:ok, tenant} <- Phase.read_tenant(entity.deliveries, opts),
+         {:ok, tenant} <-
+           Tenancy.resolve([endpoints, entity.subscriptions, entity.deliveries], tenant),
+         {:ok, route} <- test_route(opts),
+         {:match, endpoint} <-
+           Dispatcher.resolve_endpoint(endpoints, PrimaryKey.scalar!(endpoint), tenant),
+         {:ok, subscription} <- test_subscription(opts, entity, endpoint, tenant),
+         {:ok, event} <- catalog_test_event(entity, endpoint, subscription, opts) do
+      binding = %{source: OutboundBinding.source(emitter, name, endpoints), route: route}
+      mode = Dispatcher.signing_mode(subscription, entity)
+      enqueue_test_row(entity.deliveries, endpoint, event, mode, binding, tenant, opts[:enqueue])
+    else
+      :skip -> {:error, :endpoint_not_live}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp test_declaration(emitter, name, endpoints) do
+    case Info.outbound(emitter, name) do
+      %{deliveries: deliveries, subscriptions: subscriptions} = entity
+      when is_atom(deliveries) and not is_nil(deliveries) and is_atom(subscriptions) and
+             not is_nil(subscriptions) ->
+        configured = Extension.get_opt(subscriptions, [:subscription], :endpoint_resource, nil)
+
+        cond do
+          configured != endpoints ->
+            {:error, :declaration_mismatch}
+
+          Extension.get_opt(deliveries, [:outbound_delivery], :test_tracking, :off) != :on ->
+            {:error, :test_tracking_required}
+
+          true ->
+            {:ok, entity}
+        end
+
+      _unknown ->
+        {:error, :unknown_declaration}
+    end
+  end
+
+  defp test_route(opts) do
+    with {:ok, route} <- OutboundBinding.route(opts[:enqueue], opts) do
+      if OutboundBinding.recoverable_route?(route),
+        do: {:ok, route},
+        else: {:error, :unresolved_route}
+    end
+  end
+
+  defp test_subscription(opts, entity, endpoint, tenant) do
+    case opts[:subscription] do
+      nil ->
+        {:ok, nil}
+
+      %resource{} = subscription when resource == entity.subscriptions ->
+        read_test_subscription(resource, PrimaryKey.scalar!(subscription), endpoint, tenant, opts)
+
+      key when is_binary(key) ->
+        read_test_subscription(entity.subscriptions, key, endpoint, tenant, opts)
+
+      _invalid ->
+        {:error, :subscription_mismatch}
+    end
+  end
+
+  defp read_test_subscription(resource, key, endpoint, tenant, opts) do
+    read_opts =
+      opts
+      |> Keyword.take([:actor, :scope, :tracer])
+      |> Keyword.merge(authorize?: true, tenant: tenant, context: Phase.context(resource))
+
+    endpoint_id = PrimaryKey.scalar!(endpoint)
+
+    case Phase.run(resource, tenant, fn -> Ash.get(resource, key, read_opts) end) do
+      {:ok, %{endpoint_id: ^endpoint_id} = subscription} -> {:ok, subscription}
+      {:ok, _other} -> {:error, :subscription_mismatch}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp catalog_test_event(entity, endpoint, subscription, opts) do
+    with {:ok, event} <-
+           Event.new(
+             type: entity.name,
+             payload: Keyword.get(opts, :payload, entity.example),
+             version: entity.version
+           ),
+         {_rank, version} <- Dispatcher.payload_pin(subscription, endpoint, event, entity),
+         {:ok, bytes} <- Catalog.render(event, entity, version) do
+      {:ok, %{event | version: version, payload: bytes}}
+    end
+  end
+
+  defp enqueue_test_row(deliveries, endpoint, event, mode, binding, tenant, enqueue) do
+    with {:ok, {row, hint}} <-
+           Phase.run(deliveries, tenant, fn ->
+             with {:ok, row} <-
+                    create_test_row(deliveries, endpoint, event, mode, tenant, binding),
+                  {:ok, hint} <- join_test_queue(row, enqueue) do
+               {:ok, {row, hint}}
+             end
+           end) do
+      notify_test_hint(hint)
+      {:ok, row}
+    end
+  end
+
+  defp join_test_queue(row, callback) do
+    case test_worker(callback) do
+      nil ->
+        {:ok, nil}
+
+      worker ->
+        case worker.enqueue_test_job(row, :transaction) do
+          :ok ->
+            {:ok, nil}
+
+          :deferred ->
+            hint =
+              Notification.new(nil, data: row, for: [TestNotifier], metadata: %{worker: worker})
+
+            {:ok, hint}
+
+          {:error, reason} ->
+            Ash.DataLayer.rollback(row.__struct__, reason)
+        end
+    end
+  end
+
+  defp test_worker({module, :enqueue}) do
+    if Code.ensure_loaded?(module) and function_exported?(module, :enqueue_test_job, 2),
+      do: module
+  end
+
+  defp test_worker(callback) when is_function(callback, 2) do
+    info = Function.info(callback)
+    if info[:type] == :external, do: test_worker({info[:module], info[:name]})
+  end
+
+  defp test_worker(_callback), do: nil
+
+  defp notify_test_hint(nil), do: :ok
+
+  defp notify_test_hint(notification) do
+    if Process.get(:ash_started_transaction?) do
+      Helpers.queue_notifications([notification])
+    else
+      Ash.Notifier.notify([notification])
     end
   end
 
@@ -1095,7 +1269,7 @@ defmodule AshHooks.Delivery do
     _reason -> DateTime.utc_now()
   end
 
-  defp create_test_row(deliveries, endpoint, event, opts, tenant) do
+  defp create_test_row(deliveries, endpoint, event, mode, tenant, binding \\ nil) do
     input =
       %{test: true}
       |> Map.merge(%{
@@ -1103,10 +1277,10 @@ defmodule AshHooks.Delivery do
         event_type: event.type,
         endpoint_id: PrimaryKey.scalar!(endpoint),
         subscription_id: nil,
-        signing_mode: opts[:signing_mode] || :standard
+        signing_mode: mode
       })
-      |> Map.put(AshHooks.Info.payload_attribute(deliveries), event.payload)
-      # the flag rides only resources that carry the column
+      |> Map.put(Info.payload_attribute(deliveries), event.payload)
+      |> test_binding(event, binding)
       |> Map.drop(if ResourceInfo.attribute(deliveries, :test), do: [], else: [:test])
 
     AshHooks.Phase.run(
@@ -1119,6 +1293,16 @@ defmodule AshHooks.Delivery do
         tenant: tenant
       )
     )
+  end
+
+  defp test_binding(input, _event, nil), do: input
+
+  defp test_binding(input, event, binding) do
+    Map.merge(input, %{
+      payload_version: event.version,
+      dispatch_source: binding.source,
+      dispatch_route: binding.route
+    })
   end
 
   defp drive_test_row(row, opts, endpoints, tenant) do
@@ -1327,7 +1511,7 @@ defmodule AshHooks.Delivery do
 
         # a raise/exit/throw is an enqueue failure, never a resend failure;
         # the re-arm is durable and the reason is classified as dispatch's
-        case AshHooks.Dispatcher.enqueue_result(opts[:enqueue], updated, nil) do
+        case Dispatcher.enqueue_result(opts[:enqueue], updated) do
           {:error, reason} ->
             {:ok, %{status: :resent, delivery: updated, enqueue: {:error, reason}}}
 

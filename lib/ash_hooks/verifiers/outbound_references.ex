@@ -9,7 +9,7 @@ defmodule AshHooks.Verifiers.OutboundReferences do
 
   alias Ash.Resource.Info, as: ResourceInfo
   alias AshHooks.Changes.Publish
-  alias Spark.Dsl.{Extension, Verifier}
+  alias Spark.Dsl.{Entity, Extension, Verifier}
   alias Spark.Error.DslError
 
   @uuid_storage :uuid
@@ -127,6 +127,7 @@ defmodule AshHooks.Verifiers.OutboundReferences do
          owner
        ) do
     path = [:webhooks, :outbound, declaration.name]
+    verify_outbound_identity!(declaration, owner, path)
 
     if resource?(subscriptions) and resource?(deliveries) do
       endpoint = Extension.get_opt(subscriptions, [:subscription], :endpoint_resource, nil)
@@ -165,6 +166,22 @@ defmodule AshHooks.Verifiers.OutboundReferences do
           path
         )
       end
+    end
+  end
+
+  defp verify_outbound_identity!(declaration, owner, path) do
+    cond do
+      declaration.name == :"*" ->
+        raise DslError, module: owner, path: path, message: "outbound event name * is reserved"
+
+      declaration.wire_id == :derived and is_nil(Entity.property_anno(declaration, :wildcard)) ->
+        raise DslError,
+          module: owner,
+          path: path,
+          message: "derived wire IDs require an explicit wildcard policy"
+
+      true ->
+        :ok
     end
   end
 

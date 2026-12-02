@@ -54,9 +54,9 @@ defmodule AshHooks.Dispatcher do
       rows from there.
 
   Global failures (unknown outbound declaration, an invalid event or enqueue
-  route, missing DSL module options, an unreadable subscription set, or
-  divergent effective signing modes for one endpoint) return
-  `{:error, reason}` before any row is written. Subscriptions are read through the
+  route, missing DSL module options, or an unreadable subscription set) return
+  `{:error, reason}`. Divergent pins or signing modes at the winning rank
+  fail the affected endpoint. Subscriptions are read through the
   consumer's primary read action and endpoints through their resource's
   `get`. Internal dispatcher reads bypass authorization. Application policies
   govern exposed reads; only trusted application code should call dispatch.
@@ -69,8 +69,19 @@ defmodule AshHooks.Dispatcher do
   require Ash.Expr
   require Ash.Query
 
+  alias AshHooks.{
+    Catalog,
+    Event,
+    Info,
+    OutboundBinding,
+    OutboundEvent,
+    PrimaryKey,
+    Subscription,
+    Tenancy
+  }
+
   alias AshHooks.Errors.Unknown.UnknownError
-  alias AshHooks.{Event, Info, OutboundBinding, OutboundEvent, PrimaryKey, Subscription, Tenancy}
+  alias AshHooks.Subscription.Query
   alias AshHooks.Type.EventType
   alias Spark.Dsl.Extension
 
@@ -105,8 +116,9 @@ defmodule AshHooks.Dispatcher do
     * `:enqueue`: the enqueue seam: a 2-arity function
       (`fn delivery, event -> :ok | {:error, term}`) or a `{module, function}`
       pair applied as `apply(module, function, [delivery, event])`. The
-      delivery runtime `AshHooks.Delivery.run/2` via the worker macro is its
-      canonical implementation; `nil` (the default) persists `:pending` rows
+      callback event carries the stored bytes, wire ID and payload version,
+      with empty metadata. The worker macro uses `AshHooks.Delivery.run/2`.
+      With no callback, dispatch persists `:pending` rows
       and returns `:deferred` results.
     * `:enqueue_key`: stable, nonempty binary (up to 512 bytes) or atom
       identity for an anonymous enqueue callback. Supply it when periodic
@@ -120,7 +132,14 @@ defmodule AshHooks.Dispatcher do
   """
   @spec dispatch(module(), atom(), Event.t() | term(), keyword()) ::
           {:ok, [dispatch_result()]} | {:error, term()}
-  def dispatch(resource, name, event, opts \\ []) do
+  def dispatch(resource, name, event, opts \\ []),
+    do: dispatch_event(resource, name, event, opts, :fact)
+
+  @doc false
+  def dispatch_publication(resource, name, event, opts),
+    do: dispatch_event(resource, name, event, Keyword.put(opts, :outbox_admission?, true), :wire)
+
+  defp dispatch_event(resource, name, event, opts, identity) do
     with {:ok, entity} <- fetch_outbound(resource, name),
          {:ok, event} <- cast_event(event),
          :ok <- check_type_alignment(name, event),
@@ -133,28 +152,33 @@ defmodule AshHooks.Dispatcher do
              Enum.reject([subs_mod, endpoint_mod, deliv_mod, entity.events], &is_nil/1),
              opts[:tenant]
            ),
+         {:ok, event} <- represent(identity, event, entity, deliv_mod, tenant),
          {:ok, matches, error_entries} <-
-           match_subscriptions(subs_mod, endpoint_mod, event, tenant),
-         :ok <- check_conflicts(matches, entity) do
-      record_dispatched_event(entity, event, tenant)
+           match_subscriptions(entity, endpoint_mod, event, tenant) do
+      binding = %{source: OutboundBinding.source(resource, name, endpoint_mod), route: route}
+      record_dispatched_event(entity, event, binding.source, tenant)
 
-      binding = %{
-        source: OutboundBinding.source(resource, name, endpoint_mod),
-        route: route
-      }
+      results =
+        matches
+        |> Enum.group_by(fn {subscription, _endpoint} -> subscription.endpoint_id end)
+        |> Enum.sort_by(fn {endpoint_id, _matches} -> endpoint_id end)
+        |> Enum.map(fn {_endpoint_id, pairs} ->
+          dispatch_one(deliv_mod, event, pairs, opts, entity, binding, tenant)
+        end)
 
-      {:ok,
-       error_entries ++
-         (matches
-          |> dedupe_by_endpoint()
-          |> Enum.map(&dispatch_one(deliv_mod, event, &1, opts, entity, binding, tenant)))}
+      {:ok, error_entries ++ results}
     end
   end
+
+  defp represent(:wire, event, _entity, _deliv_mod, _tenant), do: {:ok, event}
+
+  defp represent(:fact, event, entity, deliv_mod, tenant),
+    do: Event.representation(event, entity, deliv_mod, tenant)
 
   # The event log: exactly one row per dispatched event, best-effort; a
   # failed log write never stops the fanout (the delivery ledger remains
   # the delivery contract); it surfaces as telemetry instead.
-  defp record_dispatched_event(entity, event, tenant) do
+  defp record_dispatched_event(entity, event, source, tenant) do
     case Map.get(entity, :events) do
       nil ->
         :ok
@@ -162,7 +186,9 @@ defmodule AshHooks.Dispatcher do
       events_mod ->
         input = %{
           event_uuid: event.id,
+          fact_id: event.fact_id,
           event_type: event.type,
+          dispatch_source: source,
           version: event.version || entity.version,
           payload: event.payload
         }
@@ -221,95 +247,93 @@ defmodule AshHooks.Dispatcher do
 
   # ────────────────────────── per-endpoint machine ──────────────────────────
 
-  defp dispatch_one(deliv_mod, event, {subscription, endpoint}, opts, entity, binding, tenant) do
-    case upsert_row(deliv_mod, event, subscription, endpoint, entity, binding, tenant) do
-      {:ok, row, disposition} ->
-        case validate_binding(row, binding) do
-          :ok ->
-            dispatch_bound_result(
-              disposition,
-              deliv_mod,
-              row,
-              event,
-              subscription,
-              endpoint,
-              opts,
-              tenant
-            )
+  defp dispatch_one(
+         deliv_mod,
+         event,
+         [{first, endpoint} | _] = matches,
+         opts,
+         entity,
+         binding,
+         tenant
+       ) do
+    endpoint_id = PrimaryKey.scalar!(endpoint)
 
-          {:error, reason} ->
-            result(endpoint, subscription, :endpoint_error, reason)
-        end
+    case fetch_delivery(deliv_mod, endpoint_id, event.id, tenant) do
+      {:ok, row} ->
+        dispatch_row(deliv_mod, row, :duplicate, binding, opts, tenant)
+
+      :missing ->
+        admit_endpoint(deliv_mod, event, matches, entity, binding, opts, tenant)
 
       {:error, reason} ->
-        result(endpoint, subscription, :endpoint_error, reason)
+        result(endpoint, first, :endpoint_error, reason)
     end
   rescue
-    reason -> result(endpoint, subscription, :endpoint_error, error_string(reason))
+    reason -> result(endpoint, first, :endpoint_error, error_string(reason))
   catch
-    # An enqueue seam or storage op that EXITS (a GenServer.call timeout in
-    # a queue client) or throws escapes `rescue`; catch it here or the
-    # whole fanout dies with later endpoints unprocessed.
-    kind, reason -> result(endpoint, subscription, :endpoint_error, error_string({kind, reason}))
+    kind, reason -> result(endpoint, first, :endpoint_error, error_string({kind, reason}))
   end
 
-  defp dispatch_bound_result(
-         :created,
-         deliv_mod,
-         row,
-         event,
-         subscription,
-         endpoint,
-         opts,
-         tenant
-       ) do
-    merge_result(endpoint, subscription, enqueue(deliv_mod, row, event, opts, tenant))
-  end
+  defp admit_endpoint(deliv_mod, event, matches, entity, binding, opts, tenant) do
+    {first, endpoint} = hd(matches)
 
-  defp dispatch_bound_result(
-         :duplicate,
-         deliv_mod,
-         row,
-         event,
-         subscription,
-         endpoint,
-         opts,
-         tenant
-       ) do
-    repair(deliv_mod, event, subscription, endpoint, row, opts, tenant)
-  end
-
-  # The enqueue-repair path: a duplicate row that died at enqueue gets ONE
-  # more attempt per re-dispatch, guarded by the claim-then-enqueue CAS.
-  # Outcomes: CAS won → reload + enqueue; CAS LOST (another dispatcher
-  # already flipped it) → :duplicate, the normal race outcome; CAS ERRORED
-  # or reload failed → :endpoint_error, never a mislabeled :duplicate that
-  # would hide a state change without an enqueue.
-  defp repair(deliv_mod, event, subscription, endpoint, row, opts, tenant) do
-    if opts[:outbox_admission?] do
-      merge_result(endpoint, subscription, readmit(deliv_mod, row, event, opts, tenant))
+    with {:ok, subscription, version, mode} <- select_subscription(matches, event, entity),
+         {:ok, payload} <- Catalog.render(event, entity, version),
+         {:ok, row, disposition} <-
+           insert_delivery(
+             deliv_mod,
+             admission_input(event, subscription, endpoint, version, mode, binding, payload),
+             tenant
+           ) do
+      dispatch_row(deliv_mod, row, disposition, binding, opts, tenant)
     else
-      repair_dispatch(deliv_mod, event, subscription, endpoint, row, opts, tenant)
+      {:error, reason} -> result(endpoint, first, :endpoint_error, reason)
     end
   end
 
-  defp repair_dispatch(deliv_mod, event, subscription, endpoint, row, opts, tenant) do
-    if row.status != :enqueue_failed do
-      result(endpoint, subscription, :duplicate)
-    else
-      deliv_mod
-      |> claim_for_enqueue_result(row, tenant)
-      |> claimed_row(deliv_mod, row, tenant)
-      |> case do
-        {:won, reloaded} ->
-          merge_result(endpoint, subscription, enqueue(deliv_mod, reloaded, event, opts, tenant))
+  defp dispatch_row(deliv_mod, row, disposition, binding, opts, tenant) do
+    case validate_binding(row, binding) do
+      :ok when disposition == :created ->
+        result = enqueue(deliv_mod, row, opts, tenant)
+        reconcile_result(row, result.status, result.error)
 
-        {:lost, :race} ->
-          result(endpoint, subscription, :duplicate)
+      :ok ->
+        repair(deliv_mod, row, opts, tenant)
 
-        {:lost, reason} ->
-          result(endpoint, subscription, :endpoint_error, reason)
-      end
+      {:error, reason} ->
+        reconcile_result(row, :endpoint_error, reason)
+    end
+  end
+
+  defp repair(deliv_mod, row, opts, tenant) do
+    cond do
+      opts[:outbox_admission?] ->
+        result = readmit(deliv_mod, row, opts, tenant)
+        reconcile_result(row, result.status, result.error)
+
+      row.status == :enqueue_failed ->
+        repair_dispatch(deliv_mod, row, opts, tenant)
+
+      true ->
+        reconcile_result(row, :duplicate, nil)
+    end
+  end
+
+  # A failed enqueue gets one more attempt through the claim-then-enqueue CAS.
+  defp repair_dispatch(deliv_mod, row, opts, tenant) do
+    deliv_mod
+    |> claim_for_enqueue_result(row, tenant)
+    |> claimed_row(deliv_mod, row, tenant)
+    |> case do
+      {:won, reloaded} ->
+        result = enqueue(deliv_mod, reloaded, opts, tenant)
+        reconcile_result(reloaded, result.status, result.error)
+
+      {:lost, :race} ->
+        reconcile_result(row, :duplicate, nil)
+
+      {:lost, reason} ->
+        reconcile_result(row, :endpoint_error, reason)
     end
   end
 
@@ -349,30 +373,29 @@ defmodule AshHooks.Dispatcher do
     end)
   end
 
-  defp upsert_row(deliv_mod, event, subscription, endpoint, entity, binding, tenant) do
-    with {:ok, payload} <- AshHooks.Catalog.payload(event, entity, endpoint) do
-      input =
-        %{
-          event_uuid: event.id,
-          event_type: event.type,
-          endpoint_id: PrimaryKey.scalar!(endpoint),
-          subscription_id: PrimaryKey.scalar!(subscription),
-          # the EFFECTIVE mode is frozen onto the row at creation; the
-          # delivery runtime signs from the row, never re-derives it
-          signing_mode: subscription.signing_mode || entity.signing_mode || :standard,
-          dispatch_source: binding.source,
-          dispatch_route: binding.route
-        }
-        # the exact-bytes column's name is consumer-configurable;
-        # the bytes are the endpoint's OWN: its pinned variant when it
-        # pinned a declared payload version
-        |> Map.put(AshHooks.Info.payload_attribute(deliv_mod), payload)
+  defp admission_input(event, subscription, endpoint, version, mode, binding, payload) do
+    %{
+      event_uuid: event.id,
+      fact_id: event.fact_id,
+      event_type: event.type,
+      payload_version: version,
+      endpoint_id: PrimaryKey.scalar!(endpoint),
+      subscription_id: PrimaryKey.scalar!(subscription),
+      signing_mode: mode,
+      dispatch_source: binding.source,
+      dispatch_route: binding.route,
+      payload: payload
+    }
+  end
 
-      if Info.writable_id?(deliv_mod) and Ash.Resource.Info.primary_key(deliv_mod) == [:id] do
-        dispatch_with_supplied_id(deliv_mod, input, tenant)
-      else
-        upsert_with_pre_read(deliv_mod, input, tenant)
-      end
+  defp insert_delivery(deliv_mod, input, tenant) do
+    {payload, input} = Map.pop!(input, :payload)
+    input = Map.put(input, Info.payload_attribute(deliv_mod), payload)
+
+    if Info.writable_id?(deliv_mod) and Ash.Resource.Info.primary_key(deliv_mod) == [:id] do
+      dispatch_with_supplied_id(deliv_mod, input, tenant)
+    else
+      create_pre_read_row(deliv_mod, input, tenant)
     end
   end
 
@@ -396,14 +419,6 @@ defmodule AshHooks.Dispatcher do
     end
   end
 
-  defp upsert_with_pre_read(deliv_mod, input, tenant) do
-    case fetch_delivery(deliv_mod, input.endpoint_id, input.event_uuid, tenant) do
-      {:ok, row} -> {:ok, row, :duplicate}
-      :missing -> create_pre_read_row(deliv_mod, input, tenant)
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
   defp create_pre_read_row(deliv_mod, input, tenant) do
     AshHooks.Contention.run(fn ->
       AshHooks.Phase.run(
@@ -413,11 +428,13 @@ defmodule AshHooks.Dispatcher do
           context: AshHooks.Phase.context(deliv_mod),
           action: :dispatch,
           authorize?: false,
+          return_skipped_upsert?: true,
           tenant: tenant
         )
       )
     end)
     |> case do
+      {:ok, %{__metadata__: %{upsert_skipped: true}} = row} -> {:ok, row, :duplicate}
       {:ok, row} -> {:ok, row, :created}
       {:error, reason} -> {:error, reason}
     end
@@ -441,22 +458,22 @@ defmodule AshHooks.Dispatcher do
     end
   end
 
-  defp enqueue(deliv_mod, row, event, opts, tenant) do
+  defp enqueue(deliv_mod, row, opts, tenant) do
     if opts[:outbox_admission?] && opts[:enqueue] do
-      readmit(deliv_mod, row, event, opts, tenant)
+      readmit(deliv_mod, row, opts, tenant)
     else
-      enqueue_dispatch(deliv_mod, row, event, opts, tenant)
+      enqueue_dispatch(deliv_mod, row, opts, tenant)
     end
   end
 
   # Replay creates its row outside dispatch; this applies the same
   # contained enqueue and :enqueue_failed marking to that persisted row.
   @doc false
-  def enqueue_persisted(deliv_mod, row, event, enqueue, tenant),
-    do: enqueue_dispatch(deliv_mod, row, event, [enqueue: enqueue], tenant)
+  def enqueue_persisted(deliv_mod, row, enqueue, tenant),
+    do: enqueue_dispatch(deliv_mod, row, [enqueue: enqueue], tenant)
 
-  defp enqueue_dispatch(deliv_mod, row, event, opts, tenant) do
-    case enqueue_result(opts[:enqueue], row, event) do
+  defp enqueue_dispatch(deliv_mod, row, opts, tenant) do
+    case enqueue_result(opts[:enqueue], row) do
       :ok ->
         %{status: :created, error: nil}
 
@@ -480,7 +497,7 @@ defmodule AshHooks.Dispatcher do
     end
   end
 
-  defp readmit(deliv_mod, row, event, opts, tenant) do
+  defp readmit(deliv_mod, row, opts, tenant) do
     now = DateTime.utc_now() |> DateTime.truncate(:microsecond)
 
     cond do
@@ -499,7 +516,7 @@ defmodule AshHooks.Dispatcher do
               reconcile_enqueue_result(
                 deliv_mod,
                 claimed,
-                enqueue_result(opts[:enqueue], claimed, event),
+                enqueue_result(opts[:enqueue], claimed),
                 tenant
               )
 
@@ -529,28 +546,21 @@ defmodule AshHooks.Dispatcher do
     }
   end
 
-  defp merge_result(endpoint, subscription, %{status: status, error: error}) do
-    result(endpoint, subscription, status, error)
-  end
-
-  # The one enqueue seam: dispatch, reconcile and resend all classify a
-  # failure through it, so no caller returns a raw raised or thrown term.
   @doc false
-  def enqueue_result(nil, _row, _event), do: :deferred
+  def enqueue_result(nil, _row), do: :deferred
 
-  # An enqueue seam that RAISES is an enqueue failure like any other,
-  # caught HERE (not by dispatch_one's rescue) so it records
-  # :enqueue_failed on the row instead of surfacing :endpoint_error.
-  def enqueue_result(enqueuer, row, event) when is_function(enqueuer, 2) do
-    case safe_enqueuer(enqueuer, row, event) do
-      :ok -> :ok
-      {:error, reason} -> {:error, error_string(reason)}
-      _other -> {:error, :invalid_enqueue_result}
+  def enqueue_result(enqueuer, row) when is_function(enqueuer, 2) do
+    with {:ok, event} <- row_event(row) do
+      case safe_enqueuer(enqueuer, row, event) do
+        :ok -> :ok
+        {:error, reason} -> {:error, error_string(reason)}
+        _other -> {:error, :invalid_enqueue_result}
+      end
     end
   end
 
-  def enqueue_result({m, f}, row, event) when is_atom(m) and is_atom(f) do
-    enqueue_result(&apply(m, f, [&1, &2]), row, event)
+  def enqueue_result({m, f}, row) when is_atom(m) and is_atom(f) do
+    enqueue_result(&apply(m, f, [&1, &2]), row)
   end
 
   defp safe_enqueuer(enqueuer, row, event) do
@@ -634,25 +644,25 @@ defmodule AshHooks.Dispatcher do
     end
   end
 
-  defp match_subscriptions(subs_mod, endpoint_mod, event, tenant) do
-    query = AshHooks.Subscription.Query.select(subs_mod, event)
+  defp match_subscriptions(entity, endpoint_mod, event, tenant) do
+    query = Query.select(entity.subscriptions, event, entity.wildcard)
 
     with {:ok, subscriptions} <- read_subscriptions(query, tenant) do
       {matches, error_entries} =
         subscriptions
-        |> Enum.filter(&(subscription_match(&1, event) == :match))
+        |> Enum.filter(&(subscription_match(&1, event, entity.wildcard, :all) == :match))
         |> resolve_endpoints(endpoint_mod, tenant)
 
       {:ok, matches, error_entries}
     end
   end
 
-  defp subscription_match(subscription, event, coverage \\ :all) do
+  defp subscription_match(subscription, event, policy, coverage) do
     pausable? =
       Extension.get_opt(subscription.__struct__, [:subscription], :pausable, :off) == :on
 
     if (not pausable? or not subscription.paused) and
-         Subscription.matches?(subscription, event.type) do
+         Subscription.matches?(subscription, event.type, policy) do
       filter_match(subscription, event.metadata, coverage)
     else
       :skip
@@ -697,22 +707,19 @@ defmodule AshHooks.Dispatcher do
 
     query =
       entity.subscriptions
-      |> AshHooks.Subscription.Query.select(query_event)
+      |> Query.select(query_event, entity.wildcard)
       |> Ash.Query.filter(endpoint_id == ^endpoint_id)
 
     with {:ok, subscriptions} <- read_subscriptions(query, tenant),
-         {:ok, matches} <- replay_matches(subscriptions, endpoint, event, coverage),
-         :ok <- check_conflicts(matches, entity) do
-      case dedupe_by_endpoint(matches) do
-        [{subscription, _endpoint}] -> {:ok, subscription}
-        [] -> :skip
-      end
+         {:ok, matches} <-
+           replay_matches(subscriptions, endpoint, event, entity.wildcard, coverage) do
+      select_subscription(matches, event, entity)
     end
   end
 
-  defp replay_matches(subscriptions, endpoint, event, coverage) do
+  defp replay_matches(subscriptions, endpoint, event, policy, coverage) do
     Enum.reduce_while(subscriptions, {:ok, []}, fn subscription, {:ok, matches} ->
-      case subscription_match(subscription, event, coverage) do
+      case subscription_match(subscription, event, policy, coverage) do
         :match -> {:cont, {:ok, [{subscription, endpoint} | matches]}}
         :skip -> {:cont, {:ok, matches}}
         {:error, _reason} = error -> {:halt, error}
@@ -808,32 +815,49 @@ defmodule AshHooks.Dispatcher do
     }
   end
 
-  defp check_conflicts(matches, entity) do
-    matches
-    |> Enum.group_by(fn {subscription, _endpoint} -> subscription.endpoint_id end)
-    |> Enum.reduce_while(:ok, fn {_endpoint_id, pairs}, :ok ->
-      modes =
-        MapSet.new(pairs, fn {subscription, _endpoint} ->
-          subscription.signing_mode || entity.signing_mode || :standard
-        end)
+  defp select_subscription([], _event, _entity), do: :skip
 
-      if MapSet.size(modes) > 1 do
-        {:halt, {:error, :conflicting_subscriptions}}
-      else
-        {:cont, :ok}
-      end
-    end)
+  defp select_subscription(matches, event, entity) do
+    ranks =
+      matches
+      |> Enum.map(fn {subscription, endpoint} ->
+        {rank, version} = payload_pin(subscription, endpoint, event, entity)
+        {rank, {subscription, version, signing_mode(subscription, entity)}}
+      end)
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+    winners = Map.fetch!(ranks, Enum.max(Map.keys(ranks)))
+
+    case Enum.uniq_by(winners, fn {_subscription, version, mode} -> {version, mode} end) do
+      [_winner] ->
+        {subscription, version, mode} =
+          Enum.min_by(winners, fn {subscription, _, _} -> PrimaryKey.scalar!(subscription) end)
+
+        {:ok, subscription, version, mode}
+
+      _conflict ->
+        {:error, :conflicting_subscriptions}
+    end
   end
 
-  # Deterministic order (uuid sort), one entry per endpoint: the first
-  # subscription in sort order carries the row's subscription_id.
-  defp dedupe_by_endpoint(matches) do
-    matches
-    |> Enum.sort_by(fn {subscription, _endpoint} ->
-      {subscription.endpoint_id, PrimaryKey.scalar!(subscription)}
-    end)
-    |> Enum.uniq_by(fn {subscription, _endpoint} -> subscription.endpoint_id end)
+  @doc false
+  def payload_pin(subscription, endpoint, event, entity) do
+    pins = Map.get(subscription || %{}, :payload_pins) || []
+    pin = Enum.find_value(pins, fn pin -> if pin.event_type == event.type, do: pin.version end)
+    subscription_version = Map.get(subscription || %{}, :pinned_payload_version)
+    endpoint_version = Map.get(endpoint, :pinned_payload_version)
+
+    cond do
+      pin -> {3, pin}
+      subscription_version -> {2, subscription_version}
+      endpoint_version -> {1, endpoint_version}
+      true -> {0, event.version || entity.version}
+    end
   end
+
+  @doc false
+  def signing_mode(subscription, entity),
+    do: Map.get(subscription || %{}, :signing_mode) || entity.signing_mode || :standard
 
   # ────────────────────────── orphan-pending reconciliation ──────────────────────────
 
@@ -982,25 +1006,12 @@ defmodule AshHooks.Dispatcher do
   end
 
   defp reconcile_claimed(deliv_mod, claimed, opts, tenant) do
-    case row_event(claimed) do
-      {:ok, event} ->
-        reconcile_enqueue_result(
-          deliv_mod,
-          claimed,
-          enqueue_result(opts[:enqueue], claimed, event),
-          tenant
-        )
-
-      {:error, reason} ->
-        release_reconcile_claim(
-          deliv_mod,
-          claimed,
-          error_string(reason),
-          :enqueue_failed,
-          reason,
-          tenant
-        )
-    end
+    reconcile_enqueue_result(
+      deliv_mod,
+      claimed,
+      enqueue_result(opts[:enqueue], claimed),
+      tenant
+    )
   end
 
   defp reconcile_enqueue_result(deliv_mod, claimed, result, tenant) do
@@ -1211,11 +1222,15 @@ defmodule AshHooks.Dispatcher do
   # a seam that needs the ORIGINAL dispatch-time metadata must tolerate
   # that (the row never stored it).
   defp row_event(row) do
-    Event.new(
-      type: row.event_type,
-      payload: Map.get(row, AshHooks.Info.payload_attribute(row.__struct__)),
-      id: row.event_uuid
-    )
+    with {:ok, event} <-
+           Event.new(
+             type: row.event_type,
+             payload: Map.get(row, Info.payload_attribute(row.__struct__)),
+             id: row.event_uuid,
+             version: row.payload_version
+           ) do
+      {:ok, %{event | fact_id: row.fact_id}}
+    end
   end
 
   defp reconcile_result(row, status, error) do
@@ -1251,7 +1266,8 @@ defmodule AshHooks.Dispatcher do
     with :ok <- check_event_field(event.id, "id", &valid_event_id?/1),
          :ok <- check_event_field(event.type, "type", &EventType.valid?/1),
          :ok <- check_event_field(event.payload, "payload", &(is_binary(&1) and &1 != "")),
-         :ok <- check_event_field(event.metadata, "metadata", &is_map/1) do
+         :ok <- check_event_field(event.metadata, "metadata", &is_map/1),
+         :ok <- check_event_field(event.version, "version", &valid_event_version?/1) do
       {:ok, event}
     end
   end
@@ -1281,6 +1297,9 @@ defmodule AshHooks.Dispatcher do
   # 255 combining-grapheme values the ledger then rejected, failing every
   # endpoint's :dispatch create. Bytes bound codepoints and graphemes
   # alike; the inbound side already bounds bytes (ingress external ids).
+  defp valid_event_version?(nil), do: true
+  defp valid_event_version?(version), do: is_integer(version) and version > 0
+
   defp valid_event_id?(id), do: Event.valid_id?(id)
 
   defp resolve_module(entity, key) do

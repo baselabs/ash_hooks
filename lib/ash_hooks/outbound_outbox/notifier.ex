@@ -25,7 +25,6 @@ defmodule AshHooks.OutboundOutbox.Notifier do
       :dispatch_source,
       :dispatch_route,
       :event_type,
-      :version,
       :payload,
       :metadata,
       :format_version

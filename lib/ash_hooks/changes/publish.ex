@@ -6,11 +6,13 @@ defmodule AshHooks.Changes.Publish do
   @moduledoc """
   Publishes from an action's result record without changing that result.
 
-  Options are `:outbox`, `:declaration` (`{resource, name}`), `:build`
-  (`{module, function}`), and optional `:route` (default `:default`). The
-  builder receives `(record, changeset.context)` and returns `{:ok, event}`
-  or an error. It runs in `after_action`, inside the action transaction,
-  after the result record is available. A refusal rolls back that action.
+  Options are `:outbox`, `:build` (`{module, function}`), and optional
+  `:route` (default `:default`). The builder receives
+  `(record, changeset.context)` and returns `{:ok, event}`, one declaration
+  and event pair, a list of such pairs, or an error. Set `:declaration` to
+  `{resource, name}` when the builder returns an event without its declaration.
+  The builder runs in `after_action`, inside the action transaction, after the
+  result record is available. A refusal rolls back that action.
   Known outbox refusals are returned as `AshHooks.Errors.Invalid.Publication`
   inside an Ash invalid error. Tenant and context come from the changeset. Normal, bulk, and atomic
   writes all use this same hook and `AshHooks.publish/4` operation.
@@ -35,7 +37,7 @@ defmodule AshHooks.Changes.Publish do
 
   @options Spark.Options.new!(
              outbox: [type: :module, required: true],
-             declaration: [type: {:tuple, [:module, :atom]}, required: true],
+             declaration: [type: {:tuple, [:module, :atom]}],
              build: [type: {:tuple, [:module, :atom]}, required: true],
              route: [type: :atom, default: :default]
            )
@@ -43,10 +45,14 @@ defmodule AshHooks.Changes.Publish do
   @refusals [
     :invalid_enqueue_key,
     :invalid_enqueuer,
+    :duplicate_subscription_event_type,
     :invalid_event,
+    :invalid_publication_batch,
     :invalid_publication_metadata,
+    :invalid_tenant,
     :nontransactional_outbox,
     :publication_conflict,
+    :publication_id_collision,
     :publication_repository_mismatch,
     :tenancy_mismatch,
     :tenant_required,
@@ -76,7 +82,7 @@ defmodule AshHooks.Changes.Publish do
              ),
            {:ok, event} <- apply(module, function, [result, changeset.context]),
            {:ok, _disposition, notifications} <-
-             AshHooks.publish(opts[:outbox], opts[:declaration], event,
+             publish(opts[:outbox], opts[:declaration], event,
                return_notifications?: true,
                tenant: changeset.tenant,
                context: changeset.context,
@@ -93,6 +99,22 @@ defmodule AshHooks.Changes.Publish do
       end
     end)
   end
+
+  defp publish(outbox, _declaration, {{_resource, _name} = declaration, event}, opts),
+    do: AshHooks.publish(outbox, declaration, event, opts)
+
+  defp publish(outbox, _declaration, entries, opts) when is_list(entries),
+    do: AshHooks.publish(outbox, entries, opts)
+
+  defp publish(outbox, declaration, event, opts),
+    do: AshHooks.publish(outbox, declaration, event, opts)
+
+  @doc false
+  def rollback_error(reason, opts) when reason in @refusals do
+    if opts[:caller_resource], do: Publication.exception(reason: reason), else: reason
+  end
+
+  def rollback_error(reason, _opts), do: reason
 
   @impl true
   def atomic(changeset, opts, context), do: {:atomic, change(changeset, opts, context), %{}}

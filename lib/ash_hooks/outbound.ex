@@ -21,6 +21,8 @@ defmodule AshHooks.Outbound do
     :version,
     :payload_versions,
     :events,
+    wire_id: :fact,
+    wildcard: :include,
     entities: [],
     __spark_metadata__: nil
   ]
@@ -36,6 +38,8 @@ defmodule AshHooks.Outbound do
           version: pos_integer(),
           payload_versions: %{optional(pos_integer()) => {module(), atom()}} | nil,
           events: module() | nil,
+          wire_id: :fact | :derived,
+          wildcard: :include | :exclude,
           entities: list(),
           __spark_metadata__: term()
         }

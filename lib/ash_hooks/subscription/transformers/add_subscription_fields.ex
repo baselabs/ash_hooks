@@ -10,6 +10,7 @@ defmodule AshHooks.Subscription.Transformers.AddSubscriptionFields do
 
   alias Ash.Resource.Builder
   alias AshHooks.Subscription.Changes.CheckHostFilters
+  alias AshHooks.Subscription.Pin
   alias AshHooks.Type.EventFilters
   alias Spark.Dsl.{Extension, Transformer}
 
@@ -51,7 +52,18 @@ defmodule AshHooks.Subscription.Transformers.AddSubscriptionFields do
         do: [{:paused, :boolean, [allow_nil?: false, default: false, public?: true]}],
         else: []
 
-    filters ++ pause ++ attributes_spec()
+    pins =
+      if Extension.get_opt(state, [:subscription], :version_pinning, :off) == :on do
+        [
+          {:pinned_payload_version, :integer, [public?: true, constraints: [min: 1]]},
+          {:payload_pins, {:array, Pin},
+           [public?: true, default: [], constraints: [max_length: 64]]}
+        ]
+      else
+        []
+      end
+
+    filters ++ pause ++ pins ++ attributes_spec()
   end
 
   defp filter_attributes(state),

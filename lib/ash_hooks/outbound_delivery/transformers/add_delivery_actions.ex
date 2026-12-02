@@ -86,6 +86,8 @@ defmodule AshHooks.OutboundDelivery.Transformers.AddDeliveryActions do
     accept =
       maybe_accept_id(id_accepted, [
         :event_uuid,
+        :fact_id,
+        :payload_version,
         :event_type,
         payload_attribute,
         :endpoint_id,

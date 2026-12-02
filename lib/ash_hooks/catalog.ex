@@ -98,7 +98,11 @@ defmodule AshHooks.Catalog do
   @spec payload(Event.t(), AshHooks.Outbound.t(), struct()) ::
           {:ok, binary()} | {:error, :unknown_pinned_version | :variant_failed}
   def payload(%Event{} = event, outbound, endpoint) do
-    pinned = Map.get(endpoint, :pinned_payload_version)
+    render(event, outbound, Map.get(endpoint, :pinned_payload_version))
+  end
+
+  @doc false
+  def render(%Event{} = event, outbound, pinned) do
     versions = outbound.payload_versions || %{}
     current = event.version || outbound.version || 1
 

@@ -249,17 +249,17 @@ defmodule AshHooks.OutboundEvent do
   `:per_second` (positive integer, default 50).
 
   A missing delivery is created only for a currently enabled endpoint
-  with an active subscription matching the event type and captured
-  metadata. It inherits that subscription's signing mode or the
-  declaration default. Conflicting matching modes return
+  with an active subscription matching the event type, wildcard policy and
+  captured metadata. The logged declaration source must match the requested
+  declaration. Version and signing mode disagreements at the winning rank return
   `:conflicting_subscriptions`. An active, type-matching subscription
   that requires filters returns `:replay_metadata_unavailable` per event
   if the row predates capture, capture is off, the metadata exceeded
   the capture limits, or an incomplete capture omits a newly declared
   filter key. Unfiltered subscriptions can use those rows.
 
-  A pin to the recorded payload version uses the logged bytes when
-  replay context proves their version. A pin to another version uses
+  A pin to the recorded payload version uses the logged bytes.
+  A pin to another version uses
   the declaration's variant builder when the original event can be
   reconstructed. A pinned delivery without sufficient context returns
   `:replay_payload_unavailable`. Variant builders should compute bytes
@@ -343,9 +343,25 @@ defmodule AshHooks.OutboundEvent do
   end
 
   defp replay_one(logged, endpoint, deliveries, endpoints, requested_by, opts, tenant) do
+    cond do
+      logged.event_type != Atom.to_string(opts[:declaration].name) ->
+        :skipped
+
+      logged.dispatch_source != opts[:dispatch_source] ->
+        {:error, :declaration_mismatch}
+
+      true ->
+        replay_bound(logged, endpoint, deliveries, endpoints, requested_by, opts, tenant)
+    end
+  end
+
+  defp replay_bound(logged, endpoint, deliveries, endpoints, requested_by, opts, tenant) do
     case fetch_delivery(deliveries, endpoint, logged, tenant) do
       :missing ->
         replay_missing(logged, endpoint, deliveries, requested_by, opts, tenant)
+
+      {:ok, row} when row.dispatch_source != logged.dispatch_source ->
+        {:error, :declaration_mismatch}
 
       {:ok, %{status: status} = row} when status in [:succeeded, :dead_letter] ->
         if opts[:dry_run],
@@ -364,21 +380,20 @@ defmodule AshHooks.OutboundEvent do
     entity = opts[:declaration]
     endpoint_id = PrimaryKey.scalar!(endpoint)
 
-    with true <- logged.event_type == Atom.to_string(entity.name),
-         {:match, endpoint} <-
+    with {:match, endpoint} <-
            Dispatcher.resolve_endpoint(endpoint.__struct__, endpoint_id, tenant),
          {:ok, event, context} <- replay_event(logged),
-         {:ok, subscription} <-
+         {:ok, subscription, version, mode} <-
            Dispatcher.replay_subscription(entity, endpoint, event, context, tenant),
-         {:ok, payload} <- replay_payload(event, entity, endpoint, logged.version, context) do
+         {:ok, payload} <- replay_payload(event, entity, version, context) do
       if opts[:dry_run] do
         :created
       else
-        event = %{event | payload: payload, metadata: event.metadata || %{}}
-        persist_replay(deliveries, endpoint, subscription, event, requested_by, opts, tenant)
+        event = %{event | payload: payload, version: version}
+        selection = {subscription, mode}
+        persist_replay(deliveries, endpoint, selection, event, requested_by, opts, tenant)
       end
     else
-      false -> :skipped
       :skip -> :skipped
       {:error, _reason} = error -> error
     end
@@ -388,21 +403,30 @@ defmodule AshHooks.OutboundEvent do
     result =
       create_replay_row(deliveries, endpoint, subscription, event, requested_by, opts, tenant)
 
-    with {:ok, row} <- result do
+    with {:ok, row} <- result,
+         :ok <- replay_row_binding(row, opts) do
       :telemetry.execute(
         [:ash_hooks, :delivery, :resend],
         %{},
         %{endpoint_id: row.endpoint_id, event_uuid: event.id, requested_by: requested_by}
       )
 
-      replay_enqueue(deliveries, row, event, opts[:enqueue], tenant)
+      replay_enqueue(deliveries, row, opts[:enqueue], tenant)
     end
   end
 
-  defp replay_enqueue(_deliveries, _row, _event, nil, _tenant), do: :created
+  defp replay_row_binding(row, opts) do
+    cond do
+      row.dispatch_source != opts[:dispatch_source] -> {:error, :declaration_mismatch}
+      row.dispatch_route != opts[:dispatch_route] -> {:error, :dispatch_route_conflict}
+      true -> :ok
+    end
+  end
 
-  defp replay_enqueue(deliveries, row, event, enqueue, tenant) do
-    case Dispatcher.enqueue_persisted(deliveries, row, event, enqueue, tenant) do
+  defp replay_enqueue(_deliveries, _row, nil, _tenant), do: :created
+
+  defp replay_enqueue(deliveries, row, enqueue, tenant) do
+    case Dispatcher.enqueue_persisted(deliveries, row, enqueue, tenant) do
       %{status: :created} -> :created
       %{status: status, error: reason} -> {:error, {status, reason}}
     end
@@ -417,11 +441,16 @@ defmodule AshHooks.OutboundEvent do
       end
 
     with {:ok, event} <-
-           Event.new(id: logged.event_uuid, type: logged.event_type, payload: logged.payload) do
+           Event.new(
+             id: logged.event_uuid,
+             type: logged.event_type,
+             payload: logged.payload,
+             version: logged.version
+           ) do
       event = %{
         event
-        | metadata: decode_metadata(context),
-          version: context && context[:event_version]
+        | fact_id: logged.fact_id,
+          metadata: decode_metadata(context)
       }
 
       {:ok, event, context}
@@ -437,21 +466,12 @@ defmodule AshHooks.OutboundEvent do
 
   defp decode_metadata(_context), do: nil
 
-  defp replay_payload(event, entity, endpoint, logged_version, context) do
-    pin = Map.get(endpoint, :pinned_payload_version)
-
-    cond do
-      is_nil(pin) ->
-        Catalog.payload(event, entity, endpoint)
-
-      is_nil(context) or is_nil(logged_version) ->
-        {:error, :replay_payload_unavailable}
-
-      pin == logged_version or (context.complete and is_map(event.metadata)) ->
-        Catalog.payload(event, %{entity | version: logged_version}, endpoint)
-
-      true ->
-        {:error, :replay_payload_unavailable}
+  defp replay_payload(event, entity, version, context) do
+    if version == (event.version || entity.version) or
+         (context && context.complete && is_map(event.metadata)) do
+      Catalog.render(event, entity, version)
+    else
+      {:error, :replay_payload_unavailable}
     end
   end
 
@@ -514,14 +534,24 @@ defmodule AshHooks.OutboundEvent do
     end
   end
 
-  defp create_replay_row(deliveries, endpoint, subscription, event, requested_by, opts, tenant) do
+  defp create_replay_row(
+         deliveries,
+         endpoint,
+         {subscription, mode},
+         event,
+         actor,
+         opts,
+         tenant
+       ) do
     input =
       %{
         event_uuid: event.id,
+        fact_id: event.fact_id,
         event_type: event.type,
+        payload_version: event.version,
         endpoint_id: PrimaryKey.scalar!(endpoint),
         subscription_id: PrimaryKey.scalar!(subscription),
-        signing_mode: subscription.signing_mode || opts[:declaration].signing_mode || :standard,
+        signing_mode: mode,
         dispatch_source: opts[:dispatch_source],
         dispatch_route: opts[:dispatch_route]
       }
@@ -533,7 +563,7 @@ defmodule AshHooks.OutboundEvent do
     changeset =
       if Ash.Resource.Info.attribute(deliveries, :last_resend_by) do
         Ash.Changeset.force_change_attributes(changeset,
-          last_resend_by: requested_by,
+          last_resend_by: actor,
           last_resend_at: DateTime.utc_now()
         )
       else

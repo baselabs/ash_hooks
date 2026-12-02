@@ -281,9 +281,8 @@ defmodule AshHooks do
         doc: """
         A catalog example payload for this event type: the exact bytes
         (or a representative JSON document) shown in event pickers and
-        generated docs, and sent by nothing (test sends synthesize their
-        own payloads; wire your own sample through `test_send`'s
-        `:payload` when you want this one on the wire).
+        generated docs. `AshHooks.Delivery.enqueue_test/3` uses these
+        bytes when the caller supplies no payload.
         """
       ],
       payload_schema: [
@@ -299,9 +298,19 @@ defmodule AshHooks do
         default: 1,
         doc: """
         The current payload version of this event type (default 1).
-        Immediate dispatch uses this version. Outbox recovery preserves
-        the version stored when the publication was accepted.
+        Used when the caller supplies no event version. Outbox recovery
+        preserves the version stored when the publication was accepted.
         """
+      ],
+      wire_id: [
+        type: {:in, [:fact, :derived]},
+        default: :fact,
+        doc: "Use the fact ID directly or derive a wire ID from the tenant, fact and event type."
+      ],
+      wildcard: [
+        type: {:in, [:include, :exclude]},
+        default: :include,
+        doc: "Whether a wildcard subscription receives this type. Required with derived wire IDs."
       ],
       events: [
         type: :atom,
@@ -500,12 +509,28 @@ defmodule AshHooks do
   `{:ok, :accepted | :duplicate, notifications}`. Send those notifications
   after commit with `Ash.Notifier.notify/1` to deliver the hint. Host
   notifiers and host hook notifications follow Ash's ordinary rules.
+
+  For a batch, pass a list of `{declaration, event}` pairs and the options.
+  Each event carries the same fact ID. Batch results contain a disposition
+  per entry in input order. A storage conflict rolls back the entire batch.
   """
-  @spec publish(module(), {module(), atom()}, AshHooks.Event.t(), keyword()) ::
-          {:ok, :accepted | :duplicate}
-          | {:ok, :accepted | :duplicate, [Ash.Notifier.Notification.t()]}
+  def publish(outbox, declaration, event_or_opts \\ [])
+
+  def publish(outbox, entries, opts) when is_list(entries),
+    do: AshHooks.Outbox.publish_batch(outbox, entries, opts)
+
+  def publish(outbox, declaration, event), do: publish(outbox, declaration, event, [])
+
+  @doc "Accepts a declaration and event, or a batch paired with a nil event argument."
+  @spec publish(module(), {module(), atom()} | list(), AshHooks.Event.t() | nil, keyword()) ::
+          {:ok, :accepted | :duplicate | list()}
+          | {:ok, :accepted | :duplicate | list(), [Ash.Notifier.Notification.t()]}
           | {:error, term()}
-  defdelegate publish(outbox, declaration, event, opts \\ []), to: AshHooks.Outbox
+  def publish(outbox, entries, nil, opts) when is_list(entries),
+    do: AshHooks.Outbox.publish_batch(outbox, entries, opts)
+
+  def publish(outbox, declaration, event, opts),
+    do: AshHooks.Outbox.publish(outbox, declaration, event, opts)
 
   @typedoc """
   The outcome of one leased publication fanout. `:missing` means no row was

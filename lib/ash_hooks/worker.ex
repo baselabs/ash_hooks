@@ -216,7 +216,7 @@ defmodule AshHooks.Worker do
 
   require Ash.Query
 
-  alias AshHooks.RepoBinding
+  alias AshHooks.{Phase, RepoBinding}
   alias Spark.Options.ValidationError
 
   @binding_arg :ash_hooks_binding
@@ -581,6 +581,23 @@ defmodule AshHooks.Worker do
       else: {:error, :invalid_binding_name}
   end
 
+  @doc false
+  def configured_repo(%{get_dynamic_repo: dynamic, repo: repo}) do
+    case dynamic do
+      {module, function, args} -> apply(module, function, args)
+      fun when is_function(fun, 0) -> fun.()
+      absent when absent in [nil, false] -> repo.get_dynamic_repo()
+    end
+  end
+
+  @doc false
+  def same_queue_transaction?(config, deliveries) do
+    repo = Phase.repo(deliveries)
+    instance = repo.get_dynamic_repo()
+
+    config.repo == repo and repo.in_transaction?() and configured_repo(config) == instance
+  end
+
   defp valid_binding_name?(name) do
     is_binary(name) and name != "" and String.valid?(name) and not String.contains?(name, <<0>>)
   end
@@ -822,12 +839,35 @@ defmodule AshHooks.Worker do
       # Ash itself set it from the dispatch tenant at create); single-tenant
       # rows serialize no tenant key at all.
       def enqueue(delivery, _event) do
+        with {:ok, oban, binding_args} <-
+               AshHooks.Worker.enqueue_binding(@ash_hooks_binding, @ash_hooks_oban) do
+          enqueue_delivery(delivery, oban, binding_args)
+        end
+      end
+
+      @doc false
+      def enqueue_test_job(delivery, phase) do
+        with true <- delivery.__struct__ == @ash_hooks_delivery_config[:deliveries],
+             {:ok, oban, binding_args} <-
+               AshHooks.Worker.enqueue_binding(@ash_hooks_binding, @ash_hooks_oban),
+             config <- Oban.config(oban),
+             true <- Oban.Config.get_engine(config) != Oban.Engines.Inline,
+             true <-
+               phase == :committed or
+                 AshHooks.Worker.same_queue_transaction?(config, delivery.__struct__) do
+          enqueue_delivery(delivery, oban, binding_args)
+        else
+          _unavailable -> :deferred
+        end
+      rescue
+        _unavailable -> :deferred
+      end
+
+      defp enqueue_delivery(delivery, oban, binding_args) do
         expected_route = unquote(dispatch_route)
         tenant = AshHooks.Tenancy.from_row(delivery)
 
-        with {:ok, oban, binding_args} <-
-               AshHooks.Worker.enqueue_binding(@ash_hooks_binding, @ash_hooks_oban),
-             {:ok, delivery} <- AshHooks.Worker.bind_route(delivery, expected_route, tenant) do
+        with {:ok, delivery} <- AshHooks.Worker.bind_route(delivery, expected_route, tenant) do
           args =
             %{
               delivery_pk: AshHooks.PrimaryKey.encode(delivery),

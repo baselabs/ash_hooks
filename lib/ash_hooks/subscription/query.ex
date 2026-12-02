@@ -12,9 +12,10 @@ defmodule AshHooks.Subscription.Query do
 
   @layers [AshPostgres.DataLayer, AshSqlite.DataLayer, Ash.DataLayer.Ets, Ash.DataLayer.Simple]
 
-  def select(resource, event) do
+  def select(resource, event, policy \\ :include) do
     layer = Ash.DataLayer.data_layer(resource)
-    types = types(resource, event.type, layer)
+    names = if policy == :include, do: Enum.uniq([event.type, "*"]), else: [event.type]
+    types = types(resource, names, layer)
     pause = pause(resource, layer)
     filters = filters(resource, event.metadata, layer)
     present = types_present(layer)
@@ -37,10 +38,10 @@ defmodule AshHooks.Subscription.Query do
 
   defp types_present(_layer), do: expr(not is_nil(event_types))
 
-  defp types(resource, name, layer) do
+  defp types(resource, names, layer) do
     attribute = Info.attribute(resource, :event_types)
 
-    values = attribute |> allowed_types(name) |> valid_type_names(layer)
+    values = attribute |> allowed_types(names) |> valid_type_names(layer)
 
     cond do
       values == :unknown or layer not in @layers or
@@ -59,12 +60,12 @@ defmodule AshHooks.Subscription.Query do
     end
   end
 
-  defp allowed_types(%{type: {:array, Ash.Type.String}}, name), do: Enum.uniq([name, "*"])
+  defp allowed_types(%{type: {:array, Ash.Type.String}}, names), do: names
 
-  defp allowed_types(%{type: {:array, Ash.Type.Atom}, constraints: constraints}, name) do
+  defp allowed_types(%{type: {:array, Ash.Type.Atom}, constraints: constraints}, names) do
     case constraints |> Keyword.get(:items, []) |> Keyword.get(:one_of) do
       nil -> :unknown
-      atoms -> Enum.filter(atoms, &(Atom.to_string(&1) in [name, "*"]))
+      atoms -> Enum.filter(atoms, &(Atom.to_string(&1) in names))
     end
   end
 

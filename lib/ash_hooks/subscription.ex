@@ -57,9 +57,9 @@ defmodule AshHooks.Subscription do
   incompatible overrides fail resource verification. Your declaration replaces the
   generated attribute, including its constraints and default. Atom and string
   entries match the same event names. The bare `"*"` or `:"*"` entry matches
-  all event names.
+  all declarations that include wildcards.
 
-  Matching uses exact names plus the bare wildcard. The dispatcher selects
+  Matching uses exact names and the declaration's wildcard policy. The dispatcher selects
   candidates through the consumer's primary read action. PostgreSQL and SQLite
   use SQL predicates. The final Elixir guard applies on every data layer.
   Unrecognized storage shapes widen the query and preserve that guard.
@@ -101,15 +101,16 @@ defmodule AshHooks.Subscription do
   Atom-valued event types are converted to strings before comparison.
   Entries that are neither strings nor atoms do not match.
   """
-  @spec matches?(map(), String.t()) :: boolean()
-  def matches?(subscription, type) when is_binary(type) and is_map(subscription) do
+  @spec matches?(map(), String.t(), :include | :exclude) :: boolean()
+  def matches?(subscription, type, policy \\ :include)
+      when is_binary(type) and is_map(subscription) do
     types =
       subscription
       |> Map.get(:event_types)
       |> Kernel.||([])
       |> Enum.map(&normalize_type/1)
 
-    "*" in types or type in types
+    type in types or (policy == :include and "*" in types)
   end
 
   @doc """
@@ -204,6 +205,15 @@ defmodule AshHooks.Subscription do
         existing delivery rows are unaffected. Applications pause and resume
         through ordinary updates of `paused` under their own actions and
         policies. Declaring `:on` requires a migration for the column.
+        """
+      ],
+      version_pinning: [
+        type: {:in, [:off, :on]},
+        default: :off,
+        doc: """
+        Injects a subscription-wide version and up to 64 per-type payload pins.
+        Per-type pins take precedence. Each event type may appear once.
+        Declaring `:on` requires a migration for both columns.
         """
       ],
       filter_attributes: [
