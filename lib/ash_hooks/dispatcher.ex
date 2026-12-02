@@ -294,7 +294,8 @@ defmodule AshHooks.Dispatcher do
   defp admit_endpoint(deliv_mod, event, matches, entity, binding, opts, tenant) do
     {first, endpoint} = hd(matches)
 
-    with {:ok, subscription, version, mode} <- select_subscription(matches, event, entity),
+    with {:ok, subscription, version, mode} <-
+           select_subscription(matches, event, entity, binding.contracts),
          {:ok, payload} <- Catalog.render(event, entity, binding.contracts, version, tenant),
          {:ok, row, disposition} <-
            insert_delivery(
@@ -709,7 +710,7 @@ defmodule AshHooks.Dispatcher do
   end
 
   @doc false
-  def replay_subscription(entity, endpoint, event, context, tenant) do
+  def replay_subscription(entity, endpoint, event, context, tenant, contracts) do
     endpoint_id = PrimaryKey.scalar!(endpoint)
 
     coverage =
@@ -730,7 +731,7 @@ defmodule AshHooks.Dispatcher do
     with {:ok, subscriptions} <- read_subscriptions(query, tenant),
          {:ok, matches} <-
            replay_matches(subscriptions, endpoint, event, entity.wildcard, coverage) do
-      select_subscription(matches, event, entity)
+      select_subscription(matches, event, entity, contracts)
     end
   end
 
@@ -832,9 +833,9 @@ defmodule AshHooks.Dispatcher do
     }
   end
 
-  defp select_subscription([], _event, _entity), do: :skip
+  defp select_subscription([], _event, _entity, _contracts), do: :skip
 
-  defp select_subscription(matches, event, entity) do
+  defp select_subscription(matches, event, entity, contracts) do
     ranks =
       matches
       |> Enum.map(fn {subscription, endpoint} ->
@@ -843,18 +844,26 @@ defmodule AshHooks.Dispatcher do
       end)
       |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
 
-    winners = Map.fetch!(ranks, Enum.max(Map.keys(ranks)))
+    rank = Enum.max(Map.keys(ranks))
+    winners = Map.fetch!(ranks, rank)
 
     case Enum.uniq_by(winners, fn {_subscription, version, mode} -> {version, mode} end) do
       [_winner] ->
         {subscription, version, mode} =
           Enum.min_by(winners, fn {subscription, _, _} -> PrimaryKey.scalar!(subscription) end)
 
-        {:ok, subscription, version, mode}
+        with :ok <- validate_pin(rank, version, contracts), do: {:ok, subscription, version, mode}
 
       _conflict ->
         {:error, :conflicting_subscriptions}
     end
+  end
+
+  @doc false
+  def validate_pin(rank, version, contracts) do
+    if rank > 0 and not Map.has_key?(contracts, version),
+      do: {:error, :unknown_pinned_version},
+      else: :ok
   end
 
   @doc false

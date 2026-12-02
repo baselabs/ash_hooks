@@ -386,7 +386,7 @@ defmodule AshHooks.OutboundEvent do
            Dispatcher.resolve_endpoint(endpoint.__struct__, endpoint_id, tenant),
          {:ok, event, context} <- replay_event(logged),
          {:ok, subscription, version, mode} <-
-           Dispatcher.replay_subscription(entity, endpoint, event, context, tenant),
+           Dispatcher.replay_subscription(entity, endpoint, event, context, tenant, contracts),
          {:ok, payload} <- Catalog.render(event, entity, contracts, version, tenant) do
       if opts[:dry_run] do
         :created

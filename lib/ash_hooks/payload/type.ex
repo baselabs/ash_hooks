@@ -77,18 +77,7 @@ defmodule AshHooks.Payload.Type do
     require_keys!(constraints, [:types, :storage, :include_source?])
     types = Keyword.get(constraints, :types, [])
 
-    variants =
-      Enum.map(types, fn {name, opts} ->
-        with {:object, _, fields} = node <-
-               compile_type(opts[:type], opts[:constraints] || [], depth, ancestors),
-             {_, key, tag_type, _} <- List.keyfind(fields, opts[:tag], 0),
-             true <- Keyword.has_key?(opts, :tag_value) && Keyword.get(opts, :cast_tag?, true),
-             {:ok, tag} <- Ash.Type.cast_input(tag_ash_type(tag_type), opts[:tag_value]) do
-          {name, key, encode(tag_type, tag), node}
-        else
-          _other -> invalid!("union variants must be Ash.TypedStructs with a declared tag field")
-        end
-      end)
+    variants = Enum.map(types, &compile_variant(&1, depth, ancestors))
 
     if variants == [] or
          Enum.uniq_by(variants, fn {_name, key, tag, _node} -> {key, tag} end) != variants,
@@ -96,6 +85,46 @@ defmodule AshHooks.Payload.Type do
 
     {:union, variants}
   end
+
+  defp compile_variant({name, opts}, depth, ancestors) do
+    with {:object, module, fields} = node <-
+           compile_type(opts[:type], opts[:constraints] || [], depth, ancestors),
+         tag when is_atom(tag) or is_binary(tag) <- opts[:tag],
+         true <- not is_nil(tag) and Keyword.has_key?(opts, :tag_value) do
+      key = to_string(tag)
+
+      case List.keyfind(fields, key, 1) do
+        {_, ^key, type, nullable?} ->
+          {name, key, field_tag(type, opts[:tag_value], nullable?), node}
+
+        nil ->
+          unless opts[:cast_tag?] == false,
+            do: invalid!("a cast union tag must be declared on the variant")
+
+          wire = tag_literal(opts[:tag_value])
+          {name, key, wire, {:object, module, [{nil, key, {:const, wire}, false} | fields]}}
+      end
+    else
+      _invalid -> invalid!("union variants must be tagged Ash.TypedStructs")
+    end
+  end
+
+  defp field_tag(_type, nil, true), do: nil
+
+  defp field_tag(type, input, _nullable?) do
+    with {:ok, value} <- Ash.Type.cast_input(tag_ash_type(type), input),
+         wire <- encode(type, value),
+         {:ok, _value} <- decode(type, wire) do
+      wire
+    else
+      _invalid -> invalid!("union tag violates its declared field contract")
+    end
+  end
+
+  defp tag_literal(value) when value in [nil, true, false], do: value
+  defp tag_literal(value) when is_atom(value), do: Atom.to_string(value)
+  defp tag_literal(value) when is_binary(value), do: value
+  defp tag_literal(_value), do: invalid!("union tags must be scalar literals")
 
   defp tag_ash_type({:string, _, _}), do: :string
   defp tag_ash_type({:atom, _}), do: :atom
@@ -195,8 +224,12 @@ defmodule AshHooks.Payload.Type do
 
   def encode({:object, module, fields}, data) when is_struct(data, module) do
     fields
-    |> Enum.map(fn {name, key, node, nullable?} ->
-      {key, encode_nullable(node, Map.fetch!(data, name), nullable?)}
+    |> Enum.map(fn
+      {nil, key, {:const, value}, false} ->
+        {key, value}
+
+      {name, key, node, nullable?} ->
+        {key, encode_nullable(node, Map.fetch!(data, name), nullable?)}
     end)
     |> OrderedObject.new()
   end
@@ -253,7 +286,7 @@ defmodule AshHooks.Payload.Type do
   def decode({:object, module, fields}, %OrderedObject{values: pairs}) do
     with true <- length(pairs) == length(fields),
          {:ok, values} <- decode_fields(fields, pairs) do
-      {:ok, struct(module, values)}
+      {:ok, struct(module, Keyword.delete(values, nil))}
     end
   end
 
@@ -293,6 +326,7 @@ defmodule AshHooks.Payload.Type do
 
   def decode({:atom, values}, value) when is_binary(value), do: Map.fetch(values, value)
   def decode(:boolean, value) when is_boolean(value), do: {:ok, value}
+  def decode({:const, expected}, value) when expected === value, do: {:ok, value}
   def decode(:uuid, value), do: formatted(value, @uuid, &{:ok, &1})
   def decode(:date, value), do: formatted(value, @date, &Date.from_iso8601/1)
 
@@ -403,6 +437,7 @@ defmodule AshHooks.Payload.Type do
 
   def schema({:atom, values}), do: %{"type" => "string", "enum" => Enum.sort(Map.keys(values))}
   def schema(:boolean), do: %{"type" => "boolean"}
+  def schema({:const, value}), do: %{"const" => value}
   def schema(:date), do: formatted_schema("date", @date)
   def schema(:utc_datetime), do: formatted_schema("date-time", @date <> @time <> "Z")
 

@@ -1163,7 +1163,8 @@ defmodule AshHooks.Delivery do
              version: entity.version
            ),
          {:ok, message} <- Message.encode(event, contracts, event.version, event.id),
-         {_rank, version} <- Dispatcher.payload_pin(subscription, endpoint, message, entity),
+         {rank, version} <- Dispatcher.payload_pin(subscription, endpoint, message, entity),
+         :ok <- Dispatcher.validate_pin(rank, version, contracts),
          {:ok, bytes} <- Catalog.render(message, entity, contracts, version, tenant) do
       {:ok, %{message | version: version, payload: bytes}}
     end

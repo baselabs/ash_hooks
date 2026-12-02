@@ -95,8 +95,10 @@ defmodule AshHooks.Payload do
 
   defp normalize_example({:union, variants}, map) when is_map(map) do
     variants
-    |> Enum.flat_map(fn {_name, key, tag, node} ->
-      with {:ok, ^tag} <- fetch_example(map, String.to_existing_atom(key), key),
+    |> Enum.flat_map(fn {_name, key, tag, {:object, _module, fields} = node} ->
+      {field, ^key, _, _} = List.keyfind(fields, key, 1)
+
+      with {:ok, ^tag} <- fetch_example(map, field, key),
            {:ok, wire} <- normalize_example(node, map) do
         [wire]
       else
@@ -110,6 +112,8 @@ defmodule AshHooks.Payload do
   end
 
   defp normalize_example(_node, value), do: {:ok, value}
+
+  defp fetch_example(map, nil, string), do: Map.fetch(map, string)
 
   defp fetch_example(map, atom, string) do
     case {Map.fetch(map, atom), Map.fetch(map, string)} do

@@ -19,6 +19,7 @@ spark_locals_without_parens = [
   custodian: 1,
   custody_authority: 1,
   custody_tenant_key: 1,
+  data: 1,
   declarations: 1,
   deduplication_horizon_seconds: 1,
   default_overlap_seconds: 1,
@@ -47,6 +48,7 @@ spark_locals_without_parens = [
   fixture_time_ms: 1,
   format: 1,
   freshness_ms: 1,
+  from: 1,
   inbound: 1,
   inbound: 2,
   ingress_tracking: 1,
@@ -107,8 +109,10 @@ spark_locals_without_parens = [
   subscriptions: 1,
   test_tracking: 1,
   timeout_ms: 1,
+  to: 1,
   tls_cacerts: 1,
   topics: 1,
+  transform: 0,
   transform: 1,
   trigger: 1,
   trust_revision: 1,
@@ -122,7 +126,8 @@ spark_locals_without_parens = [
   warning_min_attempts: 1,
   warning_share: 1,
   wildcard: 1,
-  wire_id: 1
+  wire_id: 1,
+  with: 1
 ]
 
 [
