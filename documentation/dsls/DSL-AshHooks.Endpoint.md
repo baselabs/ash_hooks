@@ -93,9 +93,10 @@ expose it to application callers. The 410 rule uses it as a system write
 callers to disable endpoints. See `AshHooks.OutboundDelivery` for the
 delivery ledger's action policy requirements.
 
-The lifecycle helpers perform system writes (`authorize?: false`) after
-checking tenancy. Authorize application callers before exposing rolling,
-retirement scheduling, or immediate retirement to them.
+Caller-initiated key changes run owner actions under the Ash domain's
+authorization default. Pass `:scope` or `:actor` with the caller's tenant,
+context, and tracer. Registry writes and scheduled sweeps run as system
+operations. See the key custody guide for transactional host actions.
 
 With `custodian Module`, declare `key_registry Resource` and
 `key_lifecycle :on`. The registry uses `AshHooks.KeyRegistry`, the same
@@ -186,6 +187,23 @@ application action.
 <table><thead><tr><th style="text-align: left;">Name</th><th style="text-align: left;">Type</th><th style="text-align: left;">Default</th><th style="text-align: left;">Docs</th></tr></thead><tbody><tr><td style="text-align: left;"><a href="#endpoint-auto_disable-failure_window_seconds" id="endpoint-auto_disable-failure_window_seconds"><code class="inline">failure_window_seconds</code></a></td><td style="text-align: left;"><code class="inline">pos_integer</code></td><td style="text-align: left;"><code class="inline">3600</code></td><td style="text-align: left;">The trailing window the failure share is computed over.</td></tr><tr><td style="text-align: left;"><a href="#endpoint-auto_disable-failure_share" id="endpoint-auto_disable-failure_share"><code class="inline">failure_share</code></a></td><td style="text-align: left;"><code class="inline">any</code></td><td style="text-align: left;"><code class="inline">0.95</code></td><td style="text-align: left;">The failed-attempt share (0 &lt; share &lt;= 1) at or above which the window counts as sustained failure.</td></tr><tr><td style="text-align: left;"><a href="#endpoint-auto_disable-min_attempts" id="endpoint-auto_disable-min_attempts"><code class="inline">min_attempts</code></a></td><td style="text-align: left;"><code class="inline">pos_integer</code></td><td style="text-align: left;"><code class="inline">10</code></td><td style="text-align: left;">Minimum attempts in the window before the policy may disable.</td></tr><tr><td style="text-align: left;"><a href="#endpoint-auto_disable-warning_interval_seconds" id="endpoint-auto_disable-warning_interval_seconds"><code class="inline">warning_interval_seconds</code></a></td><td style="text-align: left;"><code class="inline">pos_integer</code></td><td style="text-align: left;"><code class="inline">60</code></td><td style="text-align: left;">Minimum seconds after the warning marker before sustained failure can disable.</td></tr><tr><td style="text-align: left;"><a href="#endpoint-auto_disable-warning_share" id="endpoint-auto_disable-warning_share"><code class="inline">warning_share</code></a></td><td style="text-align: left;"><code class="inline">any</code></td><td style="text-align: left;"></td><td style="text-align: left;">The warning threshold's failure share (default: <code class="inline">failure_share</code>).</td></tr><tr><td style="text-align: left;"><a href="#endpoint-auto_disable-warning_min_attempts" id="endpoint-auto_disable-warning_min_attempts"><code class="inline">warning_min_attempts</code></a></td><td style="text-align: left;"><code class="inline">pos_integer</code></td><td style="text-align: left;"></td><td style="text-align: left;">Minimum attempts before a warning fires (default: half of <code class="inline">min_attempts</code>, at least 1).</td></tr></tbody></table>
 
 
+
+
+
+
+
+
+## key_lifecycle
+Host actions that run inside caller-initiated key lifecycle transactions.
+
+
+
+
+
+
+### Options
+
+<table><thead><tr><th style="text-align: left;">Name</th><th style="text-align: left;">Type</th><th style="text-align: left;">Default</th><th style="text-align: left;">Docs</th></tr></thead><tbody><tr><td style="text-align: left;"><a href="#key_lifecycle-before_attach" id="key_lifecycle-before_attach"><code class="inline">before_attach</code></a></td><td style="text-align: left;"><code class="inline">atom</code></td><td style="text-align: left;"></td><td style="text-align: left;">Generic action on this resource. Runs before the owner is locked or written.</td></tr><tr><td style="text-align: left;"><a href="#key_lifecycle-after_attach" id="key_lifecycle-after_attach"><code class="inline">after_attach</code></a></td><td style="text-align: left;"><code class="inline">atom</code></td><td style="text-align: left;"></td><td style="text-align: left;">Generic action on this resource. Runs after the owner and registry writes.</td></tr></tbody></table>
 
 
 

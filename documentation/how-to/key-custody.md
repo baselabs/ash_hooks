@@ -76,8 +76,8 @@ database types.
 
 The registry injects `:read`, `:issue_key`, `:transition_key`, and `:prune_keys`
 when absent. Host replacements must preserve their documented inputs and state
-transitions. These are machine actions, not application APIs. Authorize callers
-before exposing lifecycle helpers: package system operations use `authorize?: false`.
+transitions. Restrict these system actions to trusted code. Lifecycle helpers
+apply the caller's authorization to the owner action.
 Do not manually issue references or drive registry transitions around an owner write.
 
 On an endpoint, configure `custodian`, `key_registry`, and `key_lifecycle :on`.
@@ -86,6 +86,46 @@ alongside the lifecycle timestamps. A nonnull kind marks the adjacent reference
 as custody-owned. A null kind still selects a host byte resolver. Direct host
 actions cannot set custody kinds. Without `secret_resolver`, create endpoints
 through `create_with_key/3` and roll through issuance, never caller-chosen references.
+
+## Run host writes in the lifecycle transaction
+
+Declare `key_lifecycle` at resource level alongside `endpoint` or
+`inbound_source`. Set `before_attach` and `after_attach` to generic Ash action
+names on that resource. Each is optional. The endpoint's `key_lifecycle :on`
+option inside `endpoint` still enables its lifecycle columns.
+
+Both actions declare exactly these arguments:
+
+| Argument | Ash type | Value |
+| --- | --- | --- |
+| `operation` | `:atom`, required | The operation list below as the `:one_of` constraint |
+| `tenant` | `:string`, nullable | The canonical custody tenant, or nil for a global owner |
+| `identity` | `:map`, nullable | The owner's full primary key map, or nil on creation |
+| `context` | `:map`, required | The caller's Ash context |
+
+`after_attach` also declares `record` as a required `:struct` with
+`constraints: [instance_of: __MODULE__]` and `facts` as a required `:map`.
+The facts contain `operation`, `current_ref`, `current_kind`, `previous_ref`,
+`previous_expires_at`, and `retired_refs`. Current and previous refer to the
+selected slot. The package omits malformed references and passes only safe
+reference metadata.
+
+Use all of these atoms as the operation constraint on either resource:
+`:create_with_key`, `:create_source`, `:roll_secret`, `:reissue_secret`,
+`:recover_secret`, `:enable_native_signing`, `:disable_native_signing`,
+`:adopt_keys`, `:schedule_previous_retirement`, and `:expire_previous_secret`.
+
+Pass `:actor` or `:scope` to a lifecycle call. Both hook actions and the
+owner write receive the caller's Ash options, including tenant, context,
+and tracer. Authorization follows the domain's default unless an explicit
+`:authorize?` override is permitted. The registry uses system writes.
+Scheduled previous-key expiration and registry maintenance run without hooks.
+
+The first hook runs before any owner row lock or write. The second runs after
+attachment and retirement, before commit. Use synchronous Ash actions on the
+same write repository and tenant for host writes. A hook failure rolls back
+host, owner, and attachment changes. Invoke hooked lifecycle calls outside
+an enclosing transaction.
 
 ## Issue, roll, recover, and retire endpoint keys
 
@@ -166,6 +206,31 @@ persist ownership in the owner's transaction. Failed attempts retire their own
 issues. `:key_issue_expired` means cleanup won before attachment; repeat with a
 fresh issue. `:owner_mismatch` means the create action did not persist the issued
 references in their intended slots; fix the action before retrying.
+
+### Recover unusable keys and reconcile uncertain commits
+
+The current reference is the generation fence for roll, reissue, and recovery.
+These calls compare it with the reference on the supplied owner snapshot.
+Pass `:expected_ref` to use a reference you already know. A mismatch returns
+`AshHooks.Errors.Invalid.RolledUnderneath`. Allocate a fresh identifier for each
+generation if the host supplies byte references. Reusing a byte reference can
+make an older snapshot match again.
+
+Use `recover_secret/2` with `kind:` when the stored current reference is
+malformed, the byte resolver cannot resolve it, its custody record is absent
+or unattached, or the custodian reports it missing. It replaces the current
+key without moving it to previous. A usable incumbent returns
+`:incumbent_usable`. Recovery keeps a usable previous key and its deadline,
+and clears an unusable previous key only once its deadline is due.
+
+An interrupted commit can return `AshHooks.Errors.Unknown.CommitUnknown`.
+Read the owner under its tenant and compare the intended current slot with
+the error's `issued_ref` before retrying. If another operation can have moved
+the slot, read the registry and any host state written by the hook. Adoption
+can issue multiple references, and an issue may belong to a previous slot.
+For operations without issuance, `issued_ref` is nil. Read the affected
+owner and host state in those cases. The registry sweep reconciles issued
+references and retires timed-out issues.
 
 ### Legacy slots
 

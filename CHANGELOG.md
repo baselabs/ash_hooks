@@ -14,6 +14,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- Caller-initiated key lifecycle writes use the Ash domain's authorization
+  default. Match `AshHooks.Errors.Invalid.RolledUnderneath` on a stale reference
+  and `AshHooks.Errors.Unknown.CommitUnknown` when the commit outcome is unknown.
+- Endpoints and inbound sources can run declared host actions inside the key
+  attachment transaction and recover an unusable current key with `recover_secret/2`.
 - Operational history reads and endpoint health statistics follow their Ash
   domain's authorization default and accept Ash scope, context, and tracer options.
 - `AshHooks.Ingress.counts/2`, `AshHooks.OutboundOutbox.list/2`, and

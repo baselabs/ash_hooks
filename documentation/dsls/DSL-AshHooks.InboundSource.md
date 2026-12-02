@@ -55,13 +55,14 @@ generated default. The `:unique_source` identity comprises the declaration-name
 attribute and scope attributes, under the resource's tenancy. Host attributes
 with injected names must match their type, constraints and nullability.
 
-Lifecycle functions are system writes using `authorize?: false`. Authorize
-callers before invoking them and restrict direct access to injected machine
-actions. Generated disclosures are returned once and must be delivered to
-the sender securely. They are never stored on the source.
+Caller-initiated key changes run owner actions under the Ash domain's
+authorization default. Pass `:scope` or `:actor` with the caller's tenant,
+context, and tracer. Registry writes and scheduled sweeps run as system
+operations. Generated disclosures are returned once and must be delivered
+to the sender securely.
 
 Local machine actions include `:roll_secret`, `:schedule_previous_retirement`,
-`:expire_previous_secret`, `:register_public_key`, `:pause`, `:unpause`,
+`:expire_previous_secret`, `:recover_secret`, `:register_public_key`, `:pause`, `:unpause`,
 `:mark_current_secret_used`, `:mark_previous_secret_used`, `:set_custody_keys`
 and `:read_custody_owner`. Secret-bearing arguments are sensitive. Direct
 kind input is refused on host create and update actions.
@@ -82,6 +83,23 @@ An inbound source with key enrollment and a durable provider allowlist.
 ### Options
 
 <table><thead><tr><th style="text-align: left;">Name</th><th style="text-align: left;">Type</th><th style="text-align: left;">Default</th><th style="text-align: left;">Docs</th></tr></thead><tbody><tr><td style="text-align: left;"><a class="spark-required" href="#inbound_source-ledger" id="inbound_source-ledger"><code class="inline">ledger</code></a> <strong>required</strong></td><td style="text-align: left;"><code class="inline">module</code></td><td style="text-align: left;"></td><td style="text-align: left;">The InboundDelivery resource this source feeds.</td></tr><tr><td style="text-align: left;"><a class="spark-required" href="#inbound_source-providers" id="inbound_source-providers"><code class="inline">providers</code></a> <strong>required</strong></td><td style="text-align: left;"><code class="inline">keyword</code></td><td style="text-align: left;"></td><td style="text-align: left;">Provider alias to module allowlist. Rows store aliases.</td></tr><tr><td style="text-align: left;"><a href="#inbound_source-source_attribute" id="inbound_source-source_attribute"><code class="inline">source_attribute</code></a></td><td style="text-align: left;"><code class="inline">atom</code></td><td style="text-align: left;"><code class="inline">:source</code></td><td style="text-align: left;">Attribute holding the inbound declaration name.</td></tr><tr><td style="text-align: left;"><a href="#inbound_source-scope" id="inbound_source-scope"><code class="inline">scope</code></a></td><td style="text-align: left;"><code class="inline">list({atom, any, keyword})</code></td><td style="text-align: left;"><code class="inline">[]</code></td><td style="text-align: left;">Locally declared {name, type, constraints} scope attributes, matching the ledger's scope_identity.</td></tr><tr><td style="text-align: left;"><a href="#inbound_source-verified_enrollment" id="inbound_source-verified_enrollment"><code class="inline">verified_enrollment</code></a></td><td style="text-align: left;"><code class="inline">:off | :on</code></td><td style="text-align: left;"><code class="inline">:off</code></td><td style="text-align: left;">Store immutable binding and revision for verification-first source resolution.</td></tr><tr><td style="text-align: left;"><a href="#inbound_source-remote_verification" id="inbound_source-remote_verification"><code class="inline">remote_verification</code></a></td><td style="text-align: left;"><code class="inline">:off | :on</code></td><td style="text-align: left;"><code class="inline">:off</code></td><td style="text-align: left;">Use keyless remote verification enrollment instead of local verification and custody lifecycle actions.</td></tr><tr><td style="text-align: left;"><a href="#inbound_source-custodian" id="inbound_source-custodian"><code class="inline">custodian</code></a></td><td style="text-align: left;"><code class="inline">module</code></td><td style="text-align: left;"></td><td style="text-align: left;">The AshHooks.Custody implementation, required for local keys.</td></tr><tr><td style="text-align: left;"><a href="#inbound_source-custody_tenant_key" id="inbound_source-custody_tenant_key"><code class="inline">custody_tenant_key</code></a></td><td style="text-align: left;"><code class="inline">mfa</code></td><td style="text-align: left;"></td><td style="text-align: left;">Canonical custody tenant hook for a tenant type without built-in canonicalization.</td></tr><tr><td style="text-align: left;"><a href="#inbound_source-key_registry" id="inbound_source-key_registry"><code class="inline">key_registry</code></a></td><td style="text-align: left;"><code class="inline">module</code></td><td style="text-align: left;"></td><td style="text-align: left;">KeyRegistry resource with the same transactional data layer and repository for writes, and matching attribute tenancy. Required for local keys.</td></tr><tr><td style="text-align: left;"><a href="#inbound_source-max_overlap_seconds" id="inbound_source-max_overlap_seconds"><code class="inline">max_overlap_seconds</code></a></td><td style="text-align: left;"><code class="inline">pos_integer</code></td><td style="text-align: left;"></td><td style="text-align: left;">Maximum permitted overlap in seconds, at least the effective default.</td></tr><tr><td style="text-align: left;"><a href="#inbound_source-default_overlap_seconds" id="inbound_source-default_overlap_seconds"><code class="inline">default_overlap_seconds</code></a></td><td style="text-align: left;"><code class="inline">non_neg_integer</code></td><td style="text-align: left;"></td><td style="text-align: left;">Default overlap in seconds. Defaults to 86,400; zero is a hard cut.</td></tr></tbody></table>
+
+
+
+
+
+
+## key_lifecycle
+Host actions that run inside caller-initiated key lifecycle transactions.
+
+
+
+
+
+
+### Options
+
+<table><thead><tr><th style="text-align: left;">Name</th><th style="text-align: left;">Type</th><th style="text-align: left;">Default</th><th style="text-align: left;">Docs</th></tr></thead><tbody><tr><td style="text-align: left;"><a href="#key_lifecycle-before_attach" id="key_lifecycle-before_attach"><code class="inline">before_attach</code></a></td><td style="text-align: left;"><code class="inline">atom</code></td><td style="text-align: left;"></td><td style="text-align: left;">Generic action on this resource. Runs before the owner is locked or written.</td></tr><tr><td style="text-align: left;"><a href="#key_lifecycle-after_attach" id="key_lifecycle-after_attach"><code class="inline">after_attach</code></a></td><td style="text-align: left;"><code class="inline">atom</code></td><td style="text-align: left;"></td><td style="text-align: left;">Generic action on this resource. Runs after the owner and registry writes.</td></tr></tbody></table>
 
 
 
