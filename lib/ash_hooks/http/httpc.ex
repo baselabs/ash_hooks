@@ -26,8 +26,8 @@ defmodule AshHooks.Http.Httpc do
   streaming interface does not distinguish 206 from 200; both are reported
   as 200 by this adapter and classified as successful delivery.
 
-  Each request runs in a short-lived receiver process, so a reply `:httpc`
-  delivers after the result is dropped and never reaches the caller's mailbox.
+  Each request runs in a short-lived, unlinked worker process, so a reply
+  `:httpc` delivers after the result never reaches the caller's mailbox.
 
   HTTPS URLs with literal IP hosts return
   `{:error, :ip_literal_https_needs_bounded}`. Use `AshHooks.Http.Bounded` for
@@ -38,6 +38,7 @@ defmodule AshHooks.Http.Httpc do
   @behaviour AshHooks.Http
 
   alias AshHooks.Http.Headers
+  alias AshHooks.Http.Isolated
   alias AshHooks.Http.Target
 
   @default_timeout 15_000
@@ -160,27 +161,26 @@ defmodule AshHooks.Http.Httpc do
   end
 
   # :httpc addresses its replies to the process that made the request, and
-  # cancel_request/1 does not withdraw a reply already sent. A short-lived
-  # receiver makes the request and collects it, so a reply that arrives
-  # after the result (a stream tail past the body cap, a retried request's
-  # answer, a handler's timer after the deadline) reaches a process that
-  # has exited and is dropped, never the caller's mailbox. The caller waits
-  # past the deadline by @receiver_grace so the receiver normally ends
-  # itself and cancels; a receiver still running then (blocked in the
-  # :httpc manager's synchronous request call) is killed.
+  # cancel_request/1 (a cast) does not withdraw a reply already sent. The
+  # exchange runs in an isolated worker, so a reply that arrives after the
+  # result (a stream tail past the body cap, a retried request's answer, a
+  # handler's timer after the deadline) never reaches the caller's mailbox.
+  # The caller waits past the deadline by @receiver_grace so the worker
+  # normally ends itself and cancels. A worker still blocked then (in the
+  # :httpc manager's synchronous request call) is killed; a request the
+  # manager takes afterwards has no id to cancel and may still be sent, so
+  # :timeout reports an unknown outcome, as for any request already sent.
   defp exchange(method, request, http_options, max_body, deadline) do
-    receiver =
-      Task.async(fn ->
-        with {:ok, req_id} <-
-               :httpc.request(method, request, http_options, sync: false, stream: :self) do
-          collect(req_id, max_body, deadline)
-        end
-      end)
+    work = fn ->
+      with {:ok, req_id} <-
+             :httpc.request(method, request, http_options, sync: false, stream: :self) do
+        collect(req_id, max_body, deadline)
+      end
+    end
 
-    case Task.yield(receiver, remaining_timeout(deadline) + @receiver_grace) ||
-           Task.shutdown(receiver, :brutal_kill) do
+    case Isolated.run(work, remaining_timeout(deadline) + @receiver_grace) do
       {:ok, result} -> result
-      nil -> {:error, :timeout}
+      :timeout -> {:error, :timeout}
     end
   end
 

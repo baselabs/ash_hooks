@@ -40,6 +40,8 @@ defmodule AshHooks.Ssrf do
   would permit DNS rebinding between validation and connection.
   """
 
+  alias AshHooks.Http.Isolated
+
   @resolve_timeout_ms 2_000
 
   @metadata_hostnames ~w(metadata.google.internal metadata.goog)
@@ -327,8 +329,7 @@ defmodule AshHooks.Ssrf do
   end
 
   defp lookup(charlist, family, timeout) do
-    task = Task.async(fn -> :inet.gethostbyname(charlist, family) end)
-    Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill)
+    Isolated.run(fn -> :inet.gethostbyname(charlist, family) end, timeout)
   end
 
   defp classify_lookup({:ok, {:ok, {:hostent, _, _, _, _, addresses}}}), do: {:ok, addresses}

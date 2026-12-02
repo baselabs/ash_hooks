@@ -12,6 +12,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `AshHooks.Http.Httpc` and send-time DNS resolution no longer leave
+  messages in a long-lived caller's mailbox: no late `:httpc` reply after a
+  timeout or a body-cap cancel, and no `:EXIT` message in a caller that traps
+  exits. The `Httpc` operation deadline now also bounds a request the
+  `:httpc` manager has not taken.
+
 ## [4.0.0] - 2026-12-02
 
 ### Added
