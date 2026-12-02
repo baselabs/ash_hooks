@@ -1782,6 +1782,7 @@ defmodule AshHooks.Test.InboundSourceCases do
 
         unquote(storage)
         unquote(ctx[:owner_policies])
+        unquote(ctx[:owner_preparations])
 
         attributes do
           unquote(tenant_attribute)
