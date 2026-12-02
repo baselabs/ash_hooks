@@ -103,7 +103,6 @@ defmodule AshHooks.MixProject do
       [
         # Dev/Test
         {:jsv, "~> 0.28.0", only: :test},
-        {:stream_data, "~> 1.4", only: :test},
         {:igniter, "~> 0.6", only: [:dev, :test], runtime: false, optional: true},
         {:ex_doc, "~> 0.31", only: [:dev, :test], runtime: false},
         {:ex_check, "~> 0.12", only: [:dev, :test]},
