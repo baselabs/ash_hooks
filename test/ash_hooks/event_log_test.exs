@@ -1483,7 +1483,11 @@ defmodule AshHooks.EventLogTest do
   @tag release_fix: 2
   test "release replay into a ledger without resend tracking creates the bound row" do
     endpoint = endpoint!()
-    {:ok, []} = dispatch!("release-plain-replay")
+
+    {:ok, event} =
+      AshHooks.Event.new(id: "release-plain-replay", type: :order_paid, payload: @payload)
+
+    assert {:ok, []} = AshHooks.dispatch(PlainEmitter, :order_paid, event)
     subscribe!(endpoint)
 
     assert {:ok, %{created: 1, re_sent: 0, skipped: 0, errors: []}} =

@@ -42,6 +42,7 @@ defmodule AshHooks.InjectedAttributesTest do
   alias AshHooks.InboundSource.Transformers.AddSourceFields
   alias AshHooks.InjectedAttributeStates
   alias AshHooks.Subscription
+  alias AshHooks.Subscription.Pin
   alias AshHooks.Test.Dsl
   alias AshHooks.Type.EventFilters
   alias AshHooks.Verifiers.InjectedAttributes
@@ -349,6 +350,7 @@ defmodule AshHooks.InjectedAttributesTest do
 
   defp example(AshHooks.Endpoint.Url, _opts), do: "https://example.com/events"
   defp example(AshHooks.InboundDelivery.Payload, _opts), do: %{"event" => "changed"}
+  defp example(Pin, _opts), do: %{event_type: "changed", version: 1}
 
   defp example(EventFilters, opts) do
     opts

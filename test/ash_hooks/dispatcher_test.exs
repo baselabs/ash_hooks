@@ -1174,17 +1174,22 @@ defmodule AshHooks.DispatcherTest do
 
       assert [%{status: :enqueue_failed}] = delivery_rows()
 
-      # The forced interleaving, not scheduling luck: another dispatcher's
-      # requeue commits between this dispatcher's upsert and its claim. The
-      # upsert's no-touch ON CONFLICT DO UPDATE fires this trigger, which
-      # flips the row to :pending; RETURNING does not report changes made by
-      # triggers, so the dispatcher still holds the :enqueue_failed row, and
-      # its claim matches nothing.
-      Repo.query!(
-        "CREATE TRIGGER dispatch_requeue_after_upsert AFTER UPDATE ON #{@deliveries} WHEN OLD.status = 'enqueue_failed' AND NEW.status = 'enqueue_failed' BEGIN UPDATE #{@deliveries} SET status = 'pending' WHERE id = NEW.id; END"
-      )
+      # After the existence read, emulate the rival's state change at the
+      # CAS boundary. The inner update changes status without clearing the
+      # diagnostic, so it does not match the trigger again. IGNORE preserves
+      # that change and makes the outer claim return no row.
+      Repo.query!("""
+      CREATE TRIGGER dispatch_requeue_before_claim
+      BEFORE UPDATE OF status ON #{@deliveries}
+      WHEN OLD.status = 'enqueue_failed' AND NEW.status = 'pending'
+        AND OLD.last_error IS NOT NULL AND NEW.last_error IS NULL
+      BEGIN
+        UPDATE #{@deliveries} SET status = 'pending' WHERE id = OLD.id;
+        SELECT RAISE(IGNORE);
+      END
+      """)
 
-      on_exit(fn -> Repo.query!("DROP TRIGGER IF EXISTS dispatch_requeue_after_upsert") end)
+      on_exit(fn -> Repo.query!("DROP TRIGGER IF EXISTS dispatch_requeue_before_claim") end)
 
       parent = self()
 

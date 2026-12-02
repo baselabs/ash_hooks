@@ -373,8 +373,10 @@ defmodule AshHooks.OutboundDeliveryTest do
                MapSet.new([
                  :id,
                  :event_uuid,
+                 :fact_id,
                  :event_type,
                  :payload,
+                 :payload_version,
                  :endpoint_id,
                  :subscription_id,
                  :signing_mode,
