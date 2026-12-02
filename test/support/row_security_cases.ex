@@ -86,8 +86,8 @@ defmodule AshHooks.Test.RowSecurityCases do
   }
 
   alias AshHooks.KeyRegistry.Transitions
-  alias AshHooks.Test.Documentation, as: Docs
   alias AshHooks.OutboundBinding
+  alias AshHooks.Test.Documentation, as: Docs
   alias AshHooks.Test.RealReceiver
   alias AshHooks.Test.RowSecurityTracer
   alias Spark.Dsl.Transformer

@@ -673,11 +673,14 @@ defmodule AshHooks.Outbox do
 
   defp stored_declaration(row) do
     with {:ok, entries} <- catalog(row.__struct__) do
-      Enum.find_value(entries, {:error, :unknown_declaration}, fn
-        {_key, {:ok, emitter, name, _entity, endpoint} = result} ->
-          if OutboundBinding.source(emitter, name, endpoint) == row.dispatch_source, do: result
+      Enum.find_value(entries, {:error, :unknown_declaration}, fn {_key, declaration} ->
+        declaration_for_source(declaration, row.dispatch_source)
       end)
     end
+  end
+
+  defp declaration_for_source({:ok, emitter, name, _entity, endpoint} = declaration, source) do
+    if OutboundBinding.source(emitter, name, endpoint) == source, do: declaration
   end
 
   defp publication_route(resource, name) do

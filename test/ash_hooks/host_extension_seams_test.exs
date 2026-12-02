@@ -8,12 +8,12 @@ defmodule AshHooks.HostExtensionSeamsTest do
   @moduletag capture_log: true
   alias Ash.Resource.Info, as: ResourceInfo
   alias Ash.Type
-  alias AshHooks.OutboundBinding
   alias AshHooks.Delivery, as: Runtime
   alias AshHooks.Endpoint, as: EndpointAPI
   alias AshHooks.Http.{Bounded, Httpc}
   alias AshHooks.Ingress
   alias AshHooks.KeyRegistry.Transitions
+  alias AshHooks.OutboundBinding
   alias AshHooks.PrimaryKey
   alias AshHooks.Provider.VerifiedFacts
   alias AshHooks.Test.RegistryRepo

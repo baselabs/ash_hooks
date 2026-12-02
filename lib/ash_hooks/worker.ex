@@ -216,11 +216,22 @@ defmodule AshHooks.Worker do
 
   require Ash.Query
 
-  alias AshHooks.{Phase, RepoBinding}
+  alias AshHooks.{OutboundBinding, Phase, PrimaryKey, RepoBinding, Tenancy}
   alias Spark.Options.ValidationError
 
   @binding_arg :ash_hooks_binding
   @binding_arg_key Atom.to_string(@binding_arg)
+  @delivery_unique_keys [
+    :delivery_pk,
+    :delivery_resource,
+    :endpoint_resource,
+    :endpoint_id,
+    :event_uuid,
+    :dispatch_source,
+    :dispatch_route,
+    :tenant
+  ]
+  @runnable_states [:available, :scheduled, :executing, :retryable]
 
   @callback_type {:custom, __MODULE__, :validate_callback, []}
   @optional_callback {:or, [nil, @callback_type]}
@@ -511,7 +522,7 @@ defmodule AshHooks.Worker do
 
   @doc false
   def bind_route(delivery, route, tenant) do
-    unbound_route = AshHooks.OutboundBinding.unbound_route()
+    unbound_route = OutboundBinding.unbound_route()
 
     case delivery.dispatch_route do
       ^route ->
@@ -526,9 +537,9 @@ defmodule AshHooks.Worker do
   end
 
   defp bind_unbound_route(delivery, route, tenant, unbound_route) do
-    AshHooks.Phase.bulk(
+    Phase.bulk(
       delivery.__struct__
-      |> Ash.Query.do_filter(AshHooks.PrimaryKey.filter(delivery))
+      |> Ash.Query.do_filter(PrimaryKey.filter(delivery))
       |> Ash.Query.filter(dispatch_route == ^unbound_route),
       tenant,
       &Ash.bulk_update(&1, :bind_dispatch_route, %{dispatch_route: route},
@@ -557,9 +568,9 @@ defmodule AshHooks.Worker do
 
   defp reload_bound_route(delivery, route, tenant) do
     with {:ok, updated} <-
-           AshHooks.Phase.run(
+           Phase.run(
              delivery.__struct__
-             |> Ash.Query.do_filter(AshHooks.PrimaryKey.filter(delivery)),
+             |> Ash.Query.do_filter(PrimaryKey.filter(delivery)),
              tenant,
              &Ash.read_one(&1, authorize?: false, tenant: tenant)
            ) do
@@ -647,6 +658,66 @@ defmodule AshHooks.Worker do
     end
   end
 
+  @doc false
+  def enqueue_publication(worker, publication, tenant, {oban, binding_args}, insert) do
+    args =
+      %{
+        "kind" => "fanout",
+        "outbox_resource" => Atom.to_string(publication.__struct__),
+        "event_uuid" => publication.event_uuid,
+        "tenant" => tenant,
+        "dispatch_source" => publication.dispatch_source,
+        "dispatch_route" => publication.dispatch_route
+      }
+      |> Map.reject(fn {_key, value} -> is_nil(value) end)
+      |> Map.merge(binding_args)
+
+    changeset =
+      worker.new(args,
+        unique: [fields: [:args], period: :infinity, states: @runnable_states]
+      )
+
+    insert.(oban, changeset, args, 20)
+  end
+
+  @doc false
+  def enqueue_delivery(worker, delivery, config, {oban, binding_args}, insert) do
+    tenant = Tenancy.from_row(delivery)
+
+    with {:ok, delivery} <- bind_route(delivery, config[:dispatch_route], tenant) do
+      args =
+        %{
+          "delivery_pk" => PrimaryKey.encode(delivery),
+          "delivery_resource" => Atom.to_string(delivery.__struct__),
+          "endpoint_resource" => Atom.to_string(config[:endpoints]),
+          "endpoint_id" => to_string(delivery.endpoint_id),
+          "event_uuid" => delivery.event_uuid,
+          "dispatch_source" => delivery.dispatch_source,
+          "dispatch_route" => delivery.dispatch_route,
+          "tenant" => tenant
+        }
+        |> Map.reject(fn {_key, value} -> is_nil(value) end)
+        |> Map.merge(binding_args)
+
+      keys =
+        if Map.has_key?(binding_args, @binding_arg_key),
+          do: @delivery_unique_keys ++ [@binding_arg],
+          else: @delivery_unique_keys
+
+      changeset =
+        worker.new(args,
+          unique: [
+            fields: [:args],
+            keys: keys,
+            period: :infinity,
+            states: @runnable_states
+          ]
+        )
+
+      insert.(oban, changeset, args, 20)
+    end
+  end
+
   @doc """
   Defines the Oban worker and enqueue functions using the given options.
 
@@ -717,7 +788,7 @@ defmodule AshHooks.Worker do
     end
 
     worker_module = caller.module
-    dispatch_route = AshHooks.OutboundBinding.named_route(worker_module, :enqueue)
+    dispatch_route = OutboundBinding.named_route(worker_module, :enqueue)
 
     delivery_config =
       [
@@ -757,13 +828,6 @@ defmodule AshHooks.Worker do
     oban_instance = opts[:oban]
     outbox = opts[:outbox]
     binding = opts[:binding]
-
-    delivery_unique_keys =
-      ~w(delivery_pk delivery_resource endpoint_resource endpoint_id event_uuid dispatch_source
-         dispatch_route tenant)a
-
-    delivery_unique_keys =
-      if binding, do: delivery_unique_keys ++ [@binding_arg], else: delivery_unique_keys
 
     quote do
       unless Code.ensure_loaded?(Oban) do
@@ -807,28 +871,13 @@ defmodule AshHooks.Worker do
       defp enqueue_publication(publication, tenant) do
         with {:ok, oban, binding_args} <-
                AshHooks.Worker.enqueue_binding(@ash_hooks_binding, @ash_hooks_oban) do
-          args =
-            %{
-              "kind" => "fanout",
-              "outbox_resource" => Atom.to_string(publication.__struct__),
-              "event_uuid" => publication.event_uuid,
-              "tenant" => tenant,
-              "dispatch_source" => publication.dispatch_source,
-              "dispatch_route" => publication.dispatch_route
-            }
-            |> Map.reject(fn {_key, value} -> is_nil(value) end)
-            |> Map.merge(binding_args)
-
-          changeset =
-            __MODULE__.new(args,
-              unique: [
-                fields: [:args],
-                period: :infinity,
-                states: [:available, :scheduled, :executing, :retryable]
-              ]
-            )
-
-          insert_durably(oban, changeset, args, 20)
+          AshHooks.Worker.enqueue_publication(
+            __MODULE__,
+            publication,
+            tenant,
+            {oban, binding_args},
+            &insert_durably/4
+          )
         end
       end
 
@@ -876,37 +925,13 @@ defmodule AshHooks.Worker do
       end
 
       defp enqueue_delivery(delivery, oban, binding_args) do
-        expected_route = unquote(dispatch_route)
-        tenant = AshHooks.Tenancy.from_row(delivery)
-
-        with {:ok, delivery} <- AshHooks.Worker.bind_route(delivery, expected_route, tenant) do
-          args =
-            %{
-              delivery_pk: AshHooks.PrimaryKey.encode(delivery),
-              delivery_resource: Atom.to_string(delivery.__struct__),
-              endpoint_resource: Atom.to_string(@ash_hooks_delivery_config[:endpoints]),
-              endpoint_id: to_string(delivery.endpoint_id),
-              event_uuid: delivery.event_uuid,
-              dispatch_source: delivery.dispatch_source,
-              dispatch_route: delivery.dispatch_route,
-              tenant: tenant
-            }
-            |> Enum.reject(fn {_key, value} -> is_nil(value) end)
-            |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
-            |> Map.merge(binding_args)
-
-          changeset =
-            __MODULE__.new(args,
-              unique: [
-                fields: [:args],
-                keys: unquote(delivery_unique_keys),
-                period: :infinity,
-                states: [:available, :scheduled, :executing, :retryable]
-              ]
-            )
-
-          insert_durably(oban, changeset, args, 20)
-        end
+        AshHooks.Worker.enqueue_delivery(
+          __MODULE__,
+          delivery,
+          @ash_hooks_delivery_config,
+          {oban, binding_args},
+          &insert_durably/4
+        )
       end
 
       defp insert_durably(oban, changeset, expected, retries_left) do
