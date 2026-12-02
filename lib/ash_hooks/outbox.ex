@@ -429,30 +429,33 @@ defmodule AshHooks.Outbox do
   defp dispatch(row, tenant) do
     with {:ok, emitter, name, _entity, _endpoint} <- stored_declaration(row),
          message = Message.publication(row, row.metadata),
-         :ok <- check_publication_format(row, message, Payload.contracts(emitter, name)),
+         {:ok, decoded_base} <- publication_source(row, message, Payload.contracts(emitter, name)),
          {:ok, callback} <- stored_route(row) do
-      AshHooks.Dispatcher.dispatch_publication(emitter, name, message,
+      AshHooks.Dispatcher.dispatch_publication(emitter, name, message, decoded_base,
         tenant: tenant,
         enqueue: callback
       )
     end
   end
 
-  defp check_publication_format(%{format_version: 2}, _message, _contracts), do: :ok
+  # A format-2 base error belongs to missing deliveries. Already-admitted
+  # deliveries can still be recovered from their saved bytes.
+  defp publication_source(%{format_version: 2}, message, contracts),
+    do: {:ok, Message.decode(message, contracts)}
 
-  defp check_publication_format(%{format_version: 1}, message, contracts) do
+  defp publication_source(%{format_version: 1}, message, contracts) do
     with :ok <- Metadata.validate(message.metadata),
          true <-
            Event.valid_id?(message.id) and is_integer(message.version) and message.version > 0,
-         {:ok, _data, _occurred_at} <- Message.decode(message, contracts) do
-      :ok
+         {:ok, _data, _occurred_at} = decoded_base <- Message.decode(message, contracts) do
+      {:ok, decoded_base}
     else
       {:error, :retired_payload_version} = error -> error
       _invalid -> {:error, :invalid_publication_content}
     end
   end
 
-  defp check_publication_format(_row, _message, _contracts),
+  defp publication_source(_row, _message, _contracts),
     do: {:error, :unsupported_publication_format}
 
   @permanent_failures [

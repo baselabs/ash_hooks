@@ -139,8 +139,15 @@ defmodule AshHooks.Dispatcher do
     do: dispatch_event(resource, name, event, opts, :fact)
 
   @doc false
-  def dispatch_publication(resource, name, event, opts),
-    do: dispatch_event(resource, name, event, Keyword.put(opts, :outbox_admission?, true), :wire)
+  def dispatch_publication(resource, name, message, decoded_base, opts),
+    do:
+      dispatch_event(
+        resource,
+        name,
+        message,
+        Keyword.put(opts, :outbox_admission?, true),
+        {:wire, decoded_base}
+      )
 
   defp dispatch_event(resource, name, event, opts, identity) do
     contracts = AshHooks.Payload.contracts(resource, name)
@@ -155,13 +162,15 @@ defmodule AshHooks.Dispatcher do
              Enum.reject([subs_mod, endpoint_mod, deliv_mod, entity.events], &is_nil/1),
              opts[:tenant]
            ),
-         {:ok, message} <- represent(identity, event, entity, contracts, deliv_mod, tenant),
+         {:ok, message, decoded_base} <-
+           represent(identity, event, entity, contracts, deliv_mod, tenant),
          {:ok, matches, error_entries} <-
            match_subscriptions(entity, endpoint_mod, message, tenant) do
       binding = %{
         source: OutboundBinding.source(resource, name, endpoint_mod),
         route: route,
-        contracts: contracts
+        contracts: contracts,
+        decoded_base: decoded_base
       }
 
       record_dispatched_event(entity, message, binding.source, tenant)
@@ -178,15 +187,23 @@ defmodule AshHooks.Dispatcher do
     end
   end
 
-  defp represent(:wire, %Message{} = message, _entity, _contracts, _deliv_mod, _tenant),
-    do: {:ok, message}
+  defp represent(
+         {:wire, decoded_base},
+         %Message{} = message,
+         _entity,
+         _contracts,
+         _deliv_mod,
+         _tenant
+       ),
+       do: {:ok, message, decoded_base}
 
   defp represent(:fact, %Event{} = event, entity, contracts, deliv_mod, tenant) do
     with {:ok, event} <- cast_event(event),
          :ok <- check_type_alignment(entity.name, event),
          :ok <- AshHooks.OutboundOutbox.Metadata.validate(event.metadata),
-         {:ok, wire_id} <- Event.wire_id(event, entity, deliv_mod, tenant) do
-      Message.encode(event, contracts, event.version || entity.version, wire_id)
+         {:ok, wire_id} <- Event.wire_id(event, entity, deliv_mod, tenant),
+         {:ok, message} <- Message.encode(event, contracts, event.version || entity.version, wire_id) do
+      {:ok, message, Message.decode(message, contracts)}
     end
   end
 
@@ -296,7 +313,8 @@ defmodule AshHooks.Dispatcher do
 
     with {:ok, subscription, version, mode} <-
            select_subscription(matches, event, entity, binding.contracts),
-         {:ok, payload} <- Catalog.render(event, entity, binding.contracts, version, tenant),
+         {:ok, payload} <-
+           Catalog.render(event, entity, binding.contracts, version, tenant, binding.decoded_base),
          {:ok, row, disposition} <-
            insert_delivery(
              deliv_mod,

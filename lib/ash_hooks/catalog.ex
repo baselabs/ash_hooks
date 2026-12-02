@@ -58,8 +58,13 @@ defmodule AshHooks.Catalog do
 
   @doc false
   def render(%Message{} = message, declaration, contracts, version, tenant) do
+    render(message, declaration, contracts, version, tenant, Message.decode(message, contracts))
+  end
+
+  @doc false
+  def render(%Message{} = message, declaration, contracts, version, tenant, decoded_base) do
     with {:ok, target} <- target(contracts, version, message.version),
-         {:ok, source, occurred_at} <- Message.decode(message, contracts) do
+         {:ok, source, occurred_at} <- decoded_base do
       if version == message.version do
         {:ok, message.payload}
       else
