@@ -673,25 +673,34 @@ defmodule AshHooks.TypedPayloadTest do
     assert error.path == [:webhooks, :outbound, :"order.paid", :payload_version, version]
   end
 
-  test "Spark requires the payload version and transform options" do
-    for {block, options} <- [
-          {quote(do: payload_version(1)), [:data, :example]},
-          {quote(do: payload_version(1, example: %{body: "sample"})), [:data]},
-          {quote(do: payload_version(1, data: TestPayload)), [:example]},
-          {quote(do: transform()), [:from, :to, :via]},
-          {quote(do: transform(to: 2, via: {TestPayload, :transform})), [:from]},
-          {quote(do: transform(from: 1, via: {TestPayload, :transform})), [:to]},
-          {quote(do: transform(from: 1, to: 2)), [:via]}
-        ] do
+  # One test per case: a Spark compile error leaves builder state in the
+  # process dictionary, so each failing compile needs its own test process.
+  for {label, block, options} <- [
+        {"payload_version without options", quote(do: payload_version(1)), [:data, :example]},
+        {"payload_version without data",
+         quote(do: payload_version(1, example: %{body: "sample"})), [:data]},
+        {"payload_version without example", quote(do: payload_version(1, data: TestPayload)),
+         [:example]},
+        {"transform without options", quote(do: transform()), [:from, :to, :via]},
+        {"transform without from", quote(do: transform(to: 2, via: {TestPayload, :transform})),
+         [:from]},
+        {"transform without to", quote(do: transform(from: 1, via: {TestPayload, :transform})),
+         [:to]},
+        {"transform without via", quote(do: transform(from: 1, to: 2)), [:via]}
+      ] do
+    @missing_block block
+    @missing_options options
+
+    test "Spark requires every option: #{label}" do
       emitter = Module.concat(__MODULE__, "MissingOptions#{System.unique_integer([:positive])}")
 
       error =
         assert_raise Spark.Error.DslError, fn ->
-          compile_payload_declarations(emitter, block)
+          compile_payload_declarations(emitter, @missing_block)
         end
 
       message = Exception.message(error)
-      assert Enum.any?(options, &(message =~ "required #{inspect(&1)} option not found"))
+      assert Enum.any?(@missing_options, &(message =~ "required #{inspect(&1)} option not found"))
     end
   end
 
