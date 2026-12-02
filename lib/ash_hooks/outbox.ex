@@ -157,7 +157,7 @@ defmodule AshHooks.Outbox do
       resource
       |> option(:declarations)
       |> Enum.flat_map(fn entry ->
-        case declaration(resource, entry) do
+        case declaration(entry) do
           {:ok, emitter, name, entity, endpoint} ->
             [{{emitter, name}, {:ok, emitter, name, entity, endpoint}}]
 
@@ -400,7 +400,7 @@ defmodule AshHooks.Outbox do
   def dispatch_resources(resource) do
     resources =
       Enum.flat_map(option(resource, :declarations), fn entry ->
-        case declaration(resource, entry) do
+        case declaration(entry) do
           {:ok, emitter, _, entity, endpoint} ->
             [emitter, entity.subscriptions, entity.deliveries, entity.events, endpoint]
 
@@ -653,23 +653,17 @@ defmodule AshHooks.Outbox do
     end
   end
 
-  defp declaration(resource, {emitter, name} = declaration) do
-    if declaration in option(resource, :declarations) do
-      case Info.outbound(emitter, name) do
-        %{subscriptions: subscriptions, deliveries: deliveries} = entity
-        when not is_nil(subscriptions) and not is_nil(deliveries) ->
-          endpoint = Extension.get_opt(subscriptions, [:subscription], :endpoint_resource)
-          {:ok, emitter, name, entity, endpoint}
+  defp declaration({emitter, name}) do
+    case Info.outbound(emitter, name) do
+      %{subscriptions: subscriptions, deliveries: deliveries} = entity
+      when not is_nil(subscriptions) and not is_nil(deliveries) ->
+        endpoint = Extension.get_opt(subscriptions, [:subscription], :endpoint_resource)
+        {:ok, emitter, name, entity, endpoint}
 
-        _unknown ->
-          {:error, :unknown_declaration}
-      end
-    else
-      {:error, :unknown_declaration}
+      _unknown ->
+        {:error, :unknown_declaration}
     end
   end
-
-  defp declaration(_resource, _declaration), do: {:error, :unknown_declaration}
 
   defp stored_declaration(row) do
     with {:ok, entries} <- catalog(row.__struct__) do
