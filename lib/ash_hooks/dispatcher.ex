@@ -202,7 +202,8 @@ defmodule AshHooks.Dispatcher do
          :ok <- check_type_alignment(entity.name, event),
          :ok <- AshHooks.OutboundOutbox.Metadata.validate(event.metadata),
          {:ok, wire_id} <- Event.wire_id(event, entity, deliv_mod, tenant),
-         {:ok, message} <- Message.encode(event, contracts, event.version || entity.version, wire_id) do
+         {:ok, message} <-
+           Message.encode(event, contracts, event.version || entity.version, wire_id) do
       {:ok, message, Message.decode(message, contracts)}
     end
   end
