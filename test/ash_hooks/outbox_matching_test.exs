@@ -4,6 +4,7 @@
 
 Code.require_file("outbox_process.exs", __DIR__)
 Code.require_file("outbox_resources.exs", __DIR__)
+Code.require_file("outbox_acceptance.exs", __DIR__)
 
 defmodule AshHooks.OutboxMatching.Preparation do
   use Ash.Resource.Preparation

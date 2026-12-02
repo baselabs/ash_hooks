@@ -4,6 +4,7 @@
 
 Code.require_file("outbox_process.exs", __DIR__)
 Code.require_file("outbox_resources.exs", __DIR__)
+Code.require_file("outbox_acceptance.exs", __DIR__)
 
 if Code.ensure_loaded?(Oban) do
   for {module, namespace} <- [

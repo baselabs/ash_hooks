@@ -2,6 +2,8 @@
 #
 # SPDX-License-Identifier: MIT
 
+Code.require_file("remote_key_support.exs", __DIR__)
+
 defmodule AshHooks.Test.VerifiedRoutingHost do
   @moduledoc false
 

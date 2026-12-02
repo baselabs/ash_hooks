@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 Code.require_file("outbox_resources.exs", __DIR__)
+Code.require_file("outbox_acceptance.exs", __DIR__)
 
 defmodule AshHooks.OutboxTypeCases.String do
   use Ash.Type.NewType, subtype_of: :string
