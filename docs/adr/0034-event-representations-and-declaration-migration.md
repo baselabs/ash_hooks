@@ -28,8 +28,11 @@ Derived IDs use the compact Jason JSON encoding of the following array.
 
     ["ash_hooks.event_id", 1, scope, fact_id, event_type]
 
-The scope is `["global"]` or `["tenant", tenant_value]`. The tenant value uses
-its stored string or integer representation. Hash the UTF-8 bytes with SHA-256.
+The scope is `["global"]` or `["tenant", tenant_value]`. The tenant value is
+canonical UTF-8 text. UUIDs are lowercase and hyphenated, integers are decimal
+text, and strings keep their exact value. Case-insensitive strings are
+lowercased. Unsupported values return `:invalid_tenant`. Hash the JSON bytes
+with SHA-256.
 Encode the digest in lowercase Base32 without padding and prepend `msg_`.
 The resulting 56-byte value is used as `event_uuid` in storage and
 `webhook-id` on the wire. The nullable `fact_id` column correlates
@@ -40,7 +43,7 @@ queued job arguments continue to use `event_uuid`.
 | --- | --- |
 | `["ash_hooks.event_id",1,["global"],"fact_42","order.paid_v2"]` | `msg_vb6ogylkivmd2d5otbmdjsdy42bbk22zpnvfxo5crfnqpwmsnufq` |
 | `["ash_hooks.event_id",1,["tenant","7"],"fact_42","order.paid_v2"]` | `msg_5ay3zatthobhbf3jtcykoi3eb3inxv5ekjv5k333mcc2lld42brq` |
-| `["ash_hooks.event_id",1,["tenant",7],"fact_42","order.paid_v2"]` | `msg_xepl6d37h2nxc72t55d4fvncrrqdkb5nmiwbokggco2yev6zutsa` |
+| `["ash_hooks.event_id",1,["tenant","ffffffff-ffff-4fff-bfff-ffffffffffff"],"fact_42","order.paid_v2"]` | `msg_64prgk6vhfrwdt7bdjsr5ronoayf4ob7h6xrgynen7ypwdfga5aa` |
 
 A batch checks IDs for collisions before any upsert and admits the entries in
 one transaction. Each publication stores its original bytes and base version.

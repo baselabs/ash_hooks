@@ -52,16 +52,32 @@ defmodule AshHooks.EventTest do
     end
   end
 
+  defmodule UUIDTenant do
+    use Ash.Resource, domain: nil, data_layer: Ash.DataLayer.Simple
+
+    attributes do
+      uuid_primary_key :id
+      attribute :tenant_id, :uuid, allow_nil?: false
+    end
+
+    multitenancy do
+      strategy :attribute
+      attribute :tenant_id
+    end
+  end
+
   @payload Jason.encode!(%{"order" => 1, "total" => 42})
 
-  test "representation IDs use stable and typed tenant scopes" do
+  test "representation IDs use canonical tenant text" do
     assert {:ok, event} =
              Event.new(id: "fact_42", type: "order.paid_v2", payload: @payload)
 
     vectors = [
       {Global, nil, "msg_vb6ogylkivmd2d5otbmdjsdy42bbk22zpnvfxo5crfnqpwmsnufq"},
       {StringTenant, "7", "msg_5ay3zatthobhbf3jtcykoi3eb3inxv5ekjv5k333mcc2lld42brq"},
-      {IntegerTenant, 7, "msg_xepl6d37h2nxc72t55d4fvncrrqdkb5nmiwbokggco2yev6zutsa"}
+      {IntegerTenant, 7, "msg_5ay3zatthobhbf3jtcykoi3eb3inxv5ekjv5k333mcc2lld42brq"},
+      {UUIDTenant, "FFFFFFFF-FFFF-4FFF-BFFF-FFFFFFFFFFFF",
+       "msg_64prgk6vhfrwdt7bdjsr5ronoayf4ob7h6xrgynen7ypwdfga5aa"}
     ]
 
     outbound = %Outbound{wire_id: :derived, version: 2}

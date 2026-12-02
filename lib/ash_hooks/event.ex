@@ -43,7 +43,7 @@ defmodule AshHooks.Event do
       and the correlation ID in `fact_id` when the delivery recorded one.
   """
 
-  alias Ash.Resource.Info, as: ResourceInfo
+  alias AshHooks.Custody
   alias AshHooks.Type.EventType
 
   defstruct [:id, :fact_id, :type, :payload, :version, metadata: %{}]
@@ -111,23 +111,10 @@ defmodule AshHooks.Event do
   end
 
   defp wire_scope(resource, tenant) do
-    case ResourceInfo.multitenancy_attribute(resource) do
-      nil -> {:ok, ["global"]}
-      name -> tenant_scope(resource, tenant, ResourceInfo.attribute(resource, name))
-    end
-  end
-
-  defp tenant_scope(resource, tenant, attribute) do
-    {module, function, args} = ResourceInfo.multitenancy_parse_attribute(resource)
-    parsed = apply(module, function, [Ash.ToTenant.to_tenant(tenant, resource) | args])
-
-    with {:ok, value} <- Ash.Type.cast_input(attribute.type, parsed, attribute.constraints),
-         {:ok, value} <- Ash.Type.apply_constraints(attribute.type, value, attribute.constraints),
-         {:ok, stored} when is_binary(stored) or is_integer(stored) <-
-           Ash.Type.dump_to_native(attribute.type, value, attribute.constraints) do
-      {:ok, ["tenant", stored]}
-    else
-      _invalid -> {:error, :invalid_tenant}
+    case Custody.canonical_tenant(tenant, resource) do
+      {:ok, nil} -> {:ok, ["global"]}
+      {:ok, value} -> {:ok, ["tenant", value]}
+      {:error, _reason} -> {:error, :invalid_tenant}
     end
   end
 
