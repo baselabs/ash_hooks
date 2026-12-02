@@ -122,11 +122,12 @@ Check `created`, `re_sent`, `skipped`, and `errors` for the outcome. An
 unknown event returns `:event_not_found`. Missing or mismatched declarations
 fail before replay.
 
-To allow replay through filters and payload pins, migrate the event table with a
-nullable `:replay_context` map column and set `replay_context(:on)` in the
-`outbound_event` block. With missing context, a filter or payload builder that
-needs uncaptured inputs returns a per-event error. See `AshHooks.OutboundEvent`
-for the capture limits and error terms.
+To replay through filters, migrate the event table with a nullable
+`:replay_context` map column and set `replay_context(:on)` in the
+`outbound_event` block. A filter that needs uncaptured metadata returns a
+per-event error. Replay of a missing delivery validates the logged body at its
+stored version and applies the declared transform if the pin selects another
+version. See `AshHooks.OutboundEvent` for the capture limits and error terms.
 
 For a queued application, pass the same `enqueue: {MyApp.WebhookDeliveryWorker,
 :enqueue}` callback used by dispatch. Without it, rows remain pending for the

@@ -1488,7 +1488,12 @@ subscription =
     authorize?: false
   )
 
-{:ok, event} = AshHooks.Event.new(type: :order_paid, data: Tour.OrderPayload.new!(order: 1), occurred_at: ~U[2026-11-14 12:00:00.000000Z])
+{:ok, event} =
+  AshHooks.Event.new(
+    type: :order_paid,
+    data: Tour.OrderPayload.new!(order: 1),
+    occurred_at: ~U[2026-11-14 12:00:00.000000Z]
+  )
 
 # No enqueue configured: dispatch persists the durable rows only
 # (the deferred pattern, where an Oban-backed app wires enqueue: here)
@@ -1505,7 +1510,10 @@ already persisted delivery from the preceding cell still runs below.
 <!-- tested: livebook-subscription-pause -->
 ```elixir
 subscription = Ash.update!(subscription, %{paused: true}, authorize?: false)
-{:ok, suppressed_event} = AshHooks.Event.new(type: :order_paid, data: event.data, occurred_at: event.occurred_at)
+
+{:ok, suppressed_event} =
+  AshHooks.Event.new(type: :order_paid, data: event.data, occurred_at: event.occurred_at)
+
 {:ok, []} = AshHooks.dispatch(Tour.Order, :order_paid, suppressed_event)
 1 = Ash.count!(Tour.Delivery, authorize?: false)
 ```
@@ -1865,7 +1873,12 @@ for org <- ["org_b", "org_a"] do
   )
 end
 
-{:ok, event} = AshHooks.Event.new(type: :order_paid, data: Tour.OrderPayload.new!(order: 7), occurred_at: ~U[2026-11-14 12:00:00.000000Z])
+{:ok, event} =
+  AshHooks.Event.new(
+    type: :order_paid,
+    data: Tour.OrderPayload.new!(order: 7),
+    occurred_at: ~U[2026-11-14 12:00:00.000000Z]
+  )
 
 # org_a dispatches: the fanout read itself is tenant-scoped; org_b's
 # subscription is invisible, so no row, no signature, no bytes for org_b
@@ -2127,7 +2140,10 @@ IO.inspect({first.status, second.status}, label: "deferred, then duplicate")
 IO.inspect(binary_part(fit_row.id, 14, 1), label: "uuid version nibble")
 IO.inspect(fit_row.event_bytes, label: "exact bytes under event_bytes")
 "7" = binary_part(fit_row.id, 14, 1)
-fit_bytes = ~s({"type":"order_paid","timestamp":"2026-11-14T12:00:00.000000Z","data":{"order":9},"version":1})
+
+fit_timestamp = "2026-11-14T12:00:00.000000Z"
+fit_bytes = ~s({"type":"order_paid","timestamp":"#{fit_timestamp}","data":{"order":9},"version":1})
+
 ^fit_bytes = fit_row.event_bytes
 
 # the consumer's own off switch suppresses the fanout entirely
