@@ -170,7 +170,7 @@ defmodule AshHooks.Test.KeyLifecycleHookCases do
         unquote(storage)
 
         attributes do
-          integer_primary_key(:id, generated?: false)
+          integer_primary_key(:id, generated?: false, public?: true)
           attribute(:count, :integer, public?: true, allow_nil?: false)
           attribute(:tenant_id, :integer, public?: true, allow_nil?: false)
         end
