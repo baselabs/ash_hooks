@@ -5,6 +5,7 @@
 defmodule AshHooks.Payload.Type do
   @moduledoc false
 
+  alias Ash.Type.NewType
   alias Ash.TypedStruct
   alias Jason.OrderedObject
 
@@ -13,6 +14,13 @@ defmodule AshHooks.Payload.Type do
   @date "[0-9]{4}-[0-9]{2}-[0-9]{2}"
   @time "T[0-9]{2}:[0-9]{2}:[0-9]{2}"
   @uuid "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+  @primitive_nodes %{
+    Ash.Type.Boolean => :boolean,
+    Ash.Type.Date => :date,
+    Ash.Type.UtcDatetime => :utc_datetime,
+    Ash.Type.UtcDatetimeUsec => :utc_datetime_usec,
+    Ash.Type.UUID => :uuid
+  }
 
   def compile(module) do
     case compile_type(module, [], 2, []) do
@@ -21,12 +29,11 @@ defmodule AshHooks.Payload.Type do
     end
   end
 
-  defp compile_type({:array, item_type}, constraints, depth, ancestors) do
+  defp compile_type({:array, item_type} = type, constraints, depth, ancestors) do
     check_container_depth!(depth)
+    require_constraints!(type, constraints, [:max_length, :min_length, :items])
     limit = bound!(constraints, :max_length)
     min = min_length!(constraints)
-
-    require_keys!(constraints, [:max_length, :min_length, :items, :nil_items?, :remove_nil_items?])
 
     if constraints[:nil_items?] || constraints[:remove_nil_items?] || min > limit,
       do: invalid!("array requires non-null items and valid length bounds")
@@ -36,18 +43,25 @@ defmodule AshHooks.Payload.Type do
   end
 
   defp compile_type(type, constraints, depth, ancestors) do
-    case Ash.Type.get_type(type) do
-      Ash.Type.Union -> union(constraints, depth, ancestors)
-      Ash.Type.String -> string(constraints)
-      Ash.Type.Integer -> integer(constraints)
-      Ash.Type.Decimal -> decimal(constraints)
-      Ash.Type.Atom -> atom(constraints)
-      Ash.Type.Boolean -> primitive(:boolean, constraints)
-      Ash.Type.Date -> primitive(:date, constraints)
-      Ash.Type.UtcDatetime -> primitive(:utc_datetime, constraints)
-      Ash.Type.UtcDatetimeUsec -> primitive(:utc_datetime_usec, constraints)
-      Ash.Type.UUID -> primitive(:uuid, constraints)
-      module -> object(module, constraints, depth, ancestors)
+    compile_node(Ash.Type.get_type(type), constraints, depth, ancestors)
+  end
+
+  defp compile_node(Ash.Type.Union, constraints, depth, ancestors),
+    do: union(constraints, depth, ancestors)
+
+  defp compile_node(Ash.Type.String, constraints, _depth, _ancestors), do: string(constraints)
+  defp compile_node(Ash.Type.Integer, constraints, _depth, _ancestors), do: integer(constraints)
+  defp compile_node(Ash.Type.Decimal, constraints, _depth, _ancestors), do: decimal(constraints)
+  defp compile_node(Ash.Type.Atom, constraints, _depth, _ancestors), do: atom(constraints)
+
+  defp compile_node(type, constraints, depth, ancestors) do
+    case Map.fetch(@primitive_nodes, type) do
+      {:ok, node} ->
+        require_constraints!(type, constraints, [])
+        node
+
+      :error ->
+        object(type, constraints, depth, ancestors)
     end
   end
 
@@ -57,7 +71,8 @@ defmodule AshHooks.Payload.Type do
     with {:module, ^module} <- Code.ensure_compiled(module),
          true <- TypedStruct.Dsl in TypedStruct.Info.extensions(module) do
       check_container_depth!(depth)
-      require_keys!(constraints, [])
+      # preserve_nil_values? applies to Ash storage loads. The wire always includes null fields.
+      require_constraints!(module, constraints, [:preserve_nil_values?])
 
       fields =
         Enum.map(TypedStruct.Info.fields(module), fn field ->
@@ -77,7 +92,8 @@ defmodule AshHooks.Payload.Type do
   end
 
   defp union(constraints, depth, ancestors) do
-    require_keys!(constraints, [:types, :storage, :include_source?])
+    # Ash's storage mode and source propagation have no effect on these TypedStruct variants.
+    require_constraints!(Ash.Type.Union, constraints, [:types, :storage, :include_source?])
     types = Keyword.get(constraints, :types, [])
 
     variants = Enum.map(types, &compile_variant(&1, depth, ancestors))
@@ -90,25 +106,29 @@ defmodule AshHooks.Payload.Type do
   end
 
   defp compile_variant({name, opts}, depth, ancestors) do
-    with {:object, module, fields} = node <-
+    with {:object, _module, _fields} = node <-
            compile_type(opts[:type], opts[:constraints] || [], depth, ancestors),
          tag when is_atom(tag) or is_binary(tag) <- opts[:tag],
          true <- not is_nil(tag) and Keyword.has_key?(opts, :tag_value) do
       key = to_string(tag)
-
-      case List.keyfind(fields, key, 1) do
-        {_, ^key, type, nullable?} ->
-          {name, key, field_tag(type, opts[:tag_value], nullable?), node}
-
-        nil ->
-          unless opts[:cast_tag?] == false,
-            do: invalid!("a cast union tag must be declared on the variant")
-
-          wire = tag_literal(opts[:tag_value])
-          {name, key, wire, {:object, module, [{nil, key, {:const, wire}, false} | fields]}}
-      end
+      {wire, node} = variant_tag(node, key, opts)
+      {name, key, wire, node}
     else
       _invalid -> invalid!("union variants must be tagged Ash.TypedStructs")
+    end
+  end
+
+  defp variant_tag({:object, module, fields} = node, key, opts) do
+    case List.keyfind(fields, key, 1) do
+      {_, ^key, type, nullable?} ->
+        {field_tag(type, opts[:tag_value], nullable?), node}
+
+      nil ->
+        unless opts[:cast_tag?] == false,
+          do: invalid!("a cast union tag must be declared on the variant")
+
+        wire = tag_literal(opts[:tag_value])
+        {wire, {:object, module, [{nil, key, {:const, wire}, false} | fields]}}
     end
   end
 
@@ -136,7 +156,13 @@ defmodule AshHooks.Payload.Type do
   defp tag_ash_type(_node), do: invalid!("union tags must be scalar literals")
 
   defp string(constraints) do
-    require_keys!(constraints, [:max_length, :min_length, :length_count, :trim?, :allow_empty?])
+    require_constraints!(Ash.Type.String, constraints, [
+      :max_length,
+      :min_length,
+      :length_count,
+      :trim?,
+      :allow_empty?
+    ])
     max = bound!(constraints, :max_length)
     min = min_length!(constraints)
 
@@ -149,7 +175,7 @@ defmodule AshHooks.Payload.Type do
   end
 
   defp integer(constraints) do
-    require_keys!(constraints, [:min, :max])
+    require_constraints!(Ash.Type.Integer, constraints, [:min, :max])
     {min, max} = {constraints[:min], constraints[:max]}
 
     if is_integer(min) and is_integer(max) and min >= -@safe_integer and max <= @safe_integer and
@@ -161,7 +187,7 @@ defmodule AshHooks.Payload.Type do
   end
 
   defp decimal(constraints) do
-    require_keys!(constraints, [:precision, :scale, :min])
+    require_constraints!(Ash.Type.Decimal, constraints, [:precision, :scale, :min])
     precision = bound!(constraints, :precision)
     scale = bound!(constraints, :scale)
     nonnegative? = Keyword.has_key?(constraints, :min)
@@ -176,7 +202,7 @@ defmodule AshHooks.Payload.Type do
   defp zero?(value), do: value in [0, "0"]
 
   defp atom(constraints) do
-    require_keys!(constraints, [:one_of, :unsafe_to_atom?])
+    require_constraints!(Ash.Type.Atom, constraints, [:one_of])
 
     if Keyword.get(constraints, :unsafe_to_atom?, false) != false,
       do: invalid!("atom cannot enable unsafe_to_atom?")
@@ -190,11 +216,6 @@ defmodule AshHooks.Payload.Type do
     end
   end
 
-  defp primitive(type, constraints) do
-    require_keys!(constraints, [])
-    type
-  end
-
   defp bound!(constraints, key) do
     case constraints[key] do
       value when is_integer(value) and value >= 0 and value <= @safe_integer -> value
@@ -205,10 +226,31 @@ defmodule AshHooks.Payload.Type do
   defp min_length!(constraints),
     do: bound!(Keyword.put_new(constraints, :min_length, 0), :min_length)
 
-  defp require_keys!(constraints, allowed) do
+  defp require_constraints!(type, constraints, allowed) do
     case Keyword.drop(constraints, allowed) do
-      [] -> :ok
-      extra -> invalid!("unsupported payload constraints #{inspect(Keyword.keys(extra))}")
+      [] ->
+        :ok
+
+      additional ->
+        defaults = constraint_defaults(type)
+
+        unsupported =
+          for {key, value} <- additional, Keyword.fetch(defaults, key) !== {:ok, value}, do: key
+
+        if unsupported != [],
+          do: invalid!("unsupported payload constraints #{inspect(unsupported)}")
+    end
+  end
+
+  defp constraint_defaults(type) do
+    if is_atom(type) and NewType.new_type?(type) do
+      # NewTypes initialize their own defaults, including UTC precision and TypedStruct fields.
+      {:ok, defaults} = Ash.Type.init(type, [])
+      defaults
+    else
+      for {key, options} <- Ash.Type.constraints(type),
+          {:ok, default} <- [Keyword.fetch(options, :default)],
+          do: {key, default}
     end
   end
 

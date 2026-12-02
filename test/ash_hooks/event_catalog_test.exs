@@ -140,6 +140,7 @@ defmodule AshHooks.EventCatalogTest do
 
   use ExUnit.Case, async: false
 
+  alias AshHooks.Outbound.Message
   alias AshHooks.Test.Repo
 
   @endpoints "catalog_endpoints"
@@ -309,7 +310,7 @@ defmodule AshHooks.EventCatalogTest do
     outbound = AshHooks.Info.outbound(Emitter, :order_paid)
 
     contracts = AshHooks.Payload.contracts(Emitter, :order_paid)
-    {:ok, message} = AshHooks.Outbound.Message.encode(event, contracts, 2, event.id)
+    {:ok, message} = Message.encode(event, contracts, 2, event.id)
 
     for fun <- [:not_bytes, :erroring, :crashing, :exiting, :throwing] do
       transform = %AshHooks.Payload.Transform{from: 2, to: 1, via: {BadVariants, fun}}

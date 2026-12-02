@@ -11,8 +11,8 @@ defmodule AshHooks.Outbox do
   alias AshHooks.Changes.Publish
   alias AshHooks.{Event, Info, OutboundBinding, Phase, PrimaryKey, RepoBinding, Tenancy}
   alias AshHooks.Outbound.Message
-  alias AshHooks.Payload
   alias AshHooks.OutboundOutbox.{Metadata, Notifier}
+  alias AshHooks.Payload
   alias Spark.Dsl.Extension
 
   def option(resource, key),

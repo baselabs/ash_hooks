@@ -231,7 +231,6 @@ defmodule AshHooks do
     name: :payload_version,
     target: AshHooks.Payload.Version,
     args: [:version],
-    identifier: :version,
     modules: [:data],
     describe: "Declares the typed data and catalog example for one payload version.",
     schema: [

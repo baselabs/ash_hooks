@@ -7,8 +7,8 @@ defmodule AshHooks.Changes.ValidatePayload do
 
   use Ash.Resource.Change
 
-  alias AshHooks.{Info, OutboundBinding, Outbox, Payload}
   alias AshHooks.Errors.Invalid.Publication
+  alias AshHooks.{Info, OutboundBinding, Outbox, Payload}
   alias AshHooks.OutboundOutbox.Metadata
   alias Spark.Dsl.Extension
 

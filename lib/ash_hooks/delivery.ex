@@ -86,7 +86,6 @@ defmodule AshHooks.Delivery do
   alias Ash.Resource.Info, as: ResourceInfo
 
   alias AshHooks.{Catalog, Dispatcher, Event, Info, Payload, Phase}
-  alias AshHooks.Outbound.Message
   alias AshHooks.Custody
   alias AshHooks.Custody.Key
   alias AshHooks.Endpoint.Url
@@ -95,6 +94,7 @@ defmodule AshHooks.Delivery do
   alias AshHooks.Http.{Headers, Request}
   alias AshHooks.KeyRegistry.Transitions
   alias AshHooks.{Keyset, OutboundBinding, PrimaryKey, RepoBinding, Signing, Tenancy}
+  alias AshHooks.Outbound.Message
   alias AshHooks.OutboundAttempt.Info, as: AttemptInfo
   alias AshHooks.OutboundDelivery.TestNotifier
   alias Spark.Dsl.Extension

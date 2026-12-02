@@ -27,8 +27,17 @@ defmodule AshHooks.Transformers.CompilePayloads do
   end
 
   defp compile_versions(declaration, owner) do
-    Map.new(declaration.payload_versions, fn version ->
-      {version.version, compile_version(declaration.name, version, owner)}
+    name = declaration.name
+
+    Enum.reduce(declaration.payload_versions, %{}, fn version, contracts ->
+      if Map.has_key?(contracts, version.version) do
+        raise DslError,
+          module: owner,
+          path: [:webhooks, :outbound, name, :payload_version, version.version],
+          message: "duplicate payload version"
+      end
+
+      Map.put(contracts, version.version, compile_version(name, version, owner))
     end)
   end
 
@@ -36,9 +45,13 @@ defmodule AshHooks.Transformers.CompilePayloads do
     Payload.compile(Atom.to_string(name), version)
   rescue
     error in ArgumentError ->
-      raise DslError,
-        module: owner,
-        path: [:webhooks, :outbound, name, :payload_version, version.version],
-        message: Exception.message(error)
+      exception =
+        DslError.exception(
+          module: owner,
+          path: [:webhooks, :outbound, name, :payload_version, version.version],
+          message: Exception.message(error)
+        )
+
+      reraise exception, __STACKTRACE__
   end
 end

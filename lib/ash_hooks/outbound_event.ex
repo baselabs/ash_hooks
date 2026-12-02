@@ -52,11 +52,11 @@ defmodule AshHooks.OutboundEvent do
 
   require Ash.Query
 
-  alias AshHooks.Outbound.Message
-  alias AshHooks.Payload
-  alias AshHooks.{Catalog, Delivery, Dispatcher, Keyset, PrimaryKey, Tenancy}
+  alias AshHooks.{Catalog, Delivery, Dispatcher, Keyset, OutboundBinding, PrimaryKey, Tenancy}
   alias AshHooks.Errors.Unknown.UnknownError
+  alias AshHooks.Outbound.Message
   alias AshHooks.OutboundOutbox.Metadata
+  alias AshHooks.Payload
   alias Spark.Dsl.Extension
 
   # ────────────────────────── queries + retention ──────────────────────────
@@ -308,11 +308,11 @@ defmodule AshHooks.OutboundEvent do
            replay_declaration(resource, endpoint.__struct__, deliveries, endpoints, opts),
          {:ok, tenant} <- Tenancy.resolve([resource, declaration.subscriptions], tenant),
          {:ok, events} <- replay_targets(resource, opts, tenant),
-         {:ok, route} <- AshHooks.OutboundBinding.route(opts[:enqueue], opts) do
+         {:ok, route} <- OutboundBinding.route(opts[:enqueue], opts) do
       opts =
         Keyword.merge(opts,
           declaration: declaration,
-          dispatch_source: AshHooks.OutboundBinding.source(emitter, name, endpoints),
+          dispatch_source: OutboundBinding.source(emitter, name, endpoints),
           dispatch_route: route
         )
 
@@ -380,7 +380,7 @@ defmodule AshHooks.OutboundEvent do
     entity = opts[:declaration]
     endpoint_id = PrimaryKey.scalar!(endpoint)
 
-    with {:ok, emitter, name} <- AshHooks.OutboundBinding.declaration(logged.dispatch_source),
+    with {:ok, emitter, name} <- OutboundBinding.declaration(logged.dispatch_source),
          contracts = Payload.contracts(emitter, name),
          {:match, endpoint} <-
            Dispatcher.resolve_endpoint(endpoint.__struct__, endpoint_id, tenant),

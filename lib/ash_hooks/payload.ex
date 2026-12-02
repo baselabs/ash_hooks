@@ -60,25 +60,24 @@ defmodule AshHooks.Payload do
 
   def example(_contract), do: {:error, :invalid_payload_data}
 
-  defp normalize_example({:object, _module, fields}, map) when is_map(map) do
-    if map_size(map) == length(fields) do
-      fields
-      |> Enum.reduce_while({:ok, []}, fn {field, key, node, _nullable?}, {:ok, acc} ->
-        with {:ok, value} <- fetch_example(map, field, key),
-             {:ok, wire} <- normalize_example(node, value) do
-          {:cont, {:ok, [{key, wire} | acc]}}
-        else
-          _invalid -> {:halt, :error}
-        end
-      end)
-      |> case do
-        {:ok, reversed} -> {:ok, OrderedObject.new(Enum.reverse(reversed))}
-        :error -> :error
+  defp normalize_example({:object, _module, fields}, map)
+       when is_map(map) and map_size(map) == length(fields) do
+    fields
+    |> Enum.reduce_while({:ok, []}, fn {field, key, node, _nullable?}, {:ok, acc} ->
+      with {:ok, value} <- fetch_example(map, field, key),
+           {:ok, wire} <- normalize_example(node, value) do
+        {:cont, {:ok, [{key, wire} | acc]}}
+      else
+        _invalid -> {:halt, :error}
       end
-    else
-      :error
+    end)
+    |> case do
+      {:ok, reversed} -> {:ok, OrderedObject.new(Enum.reverse(reversed))}
+      :error -> :error
     end
   end
+
+  defp normalize_example({:object, _module, _fields}, map) when is_map(map), do: :error
 
   defp normalize_example({:array, item, _, _}, values) when is_list(values) do
     Enum.reduce_while(values, {:ok, []}, fn value, {:ok, acc} ->

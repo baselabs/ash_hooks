@@ -25,12 +25,7 @@ defmodule AshHooks.Verifiers.OutboundPayloads do
 
   defp verify_declaration!(declaration, versions, owner) do
     path = [:webhooks, :outbound, declaration.name]
-    type = Atom.to_string(declaration.name)
-
-    unless type == "*" or
-             (byte_size(type) <= 255 and Regex.match?(~r/\A[a-z0-9_]+(?:\.[a-z0-9_]+)*\z/, type)) do
-      raise DslError, module: owner, path: path, message: "invalid outbound event type"
-    end
+    verify_type!(Atom.to_string(declaration.name), owner, path)
 
     unless Map.has_key?(versions, declaration.version) do
       raise DslError,
@@ -61,6 +56,14 @@ defmodule AshHooks.Verifiers.OutboundPayloads do
         module: owner,
         path: path,
         message: "declare exactly one transform for every ordered pair of payload versions"
+    end
+  end
+
+  defp verify_type!("*", _owner, _path), do: :ok
+
+  defp verify_type!(type, owner, path) do
+    unless byte_size(type) <= 255 and Regex.match?(~r/\A[a-z0-9_]+(?:\.[a-z0-9_]+)*\z/, type) do
+      raise DslError, module: owner, path: path, message: "invalid outbound event type"
     end
   end
 end

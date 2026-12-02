@@ -70,8 +70,6 @@ defmodule AshHooks.Dispatcher do
   require Ash.Expr
   require Ash.Query
 
-  alias AshHooks.Outbound.Message
-
   alias AshHooks.{
     Catalog,
     Event,
@@ -84,6 +82,8 @@ defmodule AshHooks.Dispatcher do
   }
 
   alias AshHooks.Errors.Unknown.UnknownError
+  alias AshHooks.Outbound.Message
+  alias AshHooks.OutboundOutbox.Metadata
   alias AshHooks.Subscription.Query
   alias AshHooks.Type.EventType
   alias Spark.Dsl.Extension
@@ -200,7 +200,7 @@ defmodule AshHooks.Dispatcher do
   defp represent(:fact, %Event{} = event, entity, contracts, deliv_mod, tenant) do
     with {:ok, event} <- cast_event(event),
          :ok <- check_type_alignment(entity.name, event),
-         :ok <- AshHooks.OutboundOutbox.Metadata.validate(event.metadata),
+         :ok <- Metadata.validate(event.metadata),
          {:ok, wire_id} <- Event.wire_id(event, entity, deliv_mod, tenant),
          {:ok, message} <-
            Message.encode(event, contracts, event.version || entity.version, wire_id) do

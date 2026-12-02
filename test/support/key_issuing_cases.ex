@@ -1196,6 +1196,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
     session = RealReceiver.open!()
     on_exit(fn -> RealReceiver.close!(session) end)
     owner = update!(owner, url: RealReceiver.url(session))
+    signing_mode = if slot == :legacy, do: :legacy, else: :standard
 
     assert {:ok, %{status: :succeeded}} =
              AshHooks.Delivery.test_send(owner,
@@ -1208,12 +1209,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
                  ),
                occurred_at: AshHooks.TestPayload.occurred_at(),
                tenant: owner.tenant_id,
-               signing_mode:
-                 if(slot == :legacy) do
-                   :legacy
-                 else
-                   :standard
-                 end,
+               signing_mode: signing_mode,
                destination_policy: &CustodySigningCases.allow/2,
                http_opts: [validate_destination: false]
              )

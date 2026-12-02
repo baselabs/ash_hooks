@@ -113,6 +113,36 @@ defmodule AshHooks.TypedPayloadTest do
     end
   end
 
+  defmodule MultiSource do
+    use Ash.Resource, domain: nil, data_layer: Ash.DataLayer.Simple, extensions: [AshHooks]
+
+    alias AshHooks.Test.SignedBodyProvider
+
+    attributes do
+      uuid_primary_key :id
+    end
+
+    webhooks do
+      inbound :first do
+        provider SignedBodyProvider
+        secret {:app_env, [:ash_hooks, :typed_payload_first]}
+      end
+
+      inbound :second do
+        provider SignedBodyProvider
+        secret {:app_env, [:ash_hooks, :typed_payload_second]}
+      end
+
+      outbound :order_paid do
+        payload_version 1, data: TestPayload, example: %{body: "paid"}
+      end
+
+      outbound :order_refunded do
+        payload_version 1, data: TestPayload, example: %{body: "refunded"}
+      end
+    end
+  end
+
   defmodule Domain do
     use Ash.Domain, validate_config_inclusion?: false
 
@@ -321,6 +351,41 @@ defmodule AshHooks.TypedPayloadTest do
     end
   end
 
+  for {type, constraints, wire} <- [
+        {:string, [max_length: 4, length_count: :codepoints, trim?: false, allow_empty?: true],
+         "text"},
+        {:integer, [min: 0, max: 10], 2},
+        {:decimal, [precision: 2, scale: 2], "0.25"},
+        {:boolean, [], true},
+        {:atom, [one_of: [:open]], "open"},
+        {:date, [], "2026-11-14"},
+        {:utc_datetime, [], "2026-11-14T12:00:00Z"},
+        {:utc_datetime_usec, [], "2026-11-14T12:00:00.000000Z"},
+        {:uuid, [], "a1a1a1a1-b2b2-43c3-84d4-e5e5e5e5e5e5"},
+        {TestPayload, [], %{body: "text"}},
+        {{:array, :boolean}, [max_length: 2], [false, true]},
+        {:union, [types: [card: [type: Card, tag: :kind, tag_value: :card]]],
+         %{kind: "card", verified: true}}
+      ] do
+    test "#{inspect(type)} compiles with Ash type defaults" do
+      version =
+        field_version(
+          unquote(Macro.escape(type)),
+          unquote(Macro.escape(constraints)),
+          unquote(Macro.escape(wire))
+        )
+
+      contract = Payload.compile("order.paid", version)
+      assert {:ok, %{value: _}} = Payload.example(contract)
+    end
+  end
+
+  test "an explicit array default is accepted" do
+    version = field_version({:array, :boolean}, [max_length: 2, empty_values: [""]], [false])
+    contract = Payload.compile("order.paid", version)
+    assert {:ok, %{value: [false]}} = Payload.example(contract)
+  end
+
   test "refuses declarations with unsupported types or constraints" do
     for {type, constraints} <- [
           {:map, []},
@@ -334,25 +399,16 @@ defmodule AshHooks.TypedPayloadTest do
           {:string,
            [length_count: :codepoints, trim?: false, allow_empty?: false, max_length: 1]},
           {:decimal, [precision: 3, scale: 2, max: 10]},
+          {:utc_datetime_usec, [cast_dates_as: :error]},
+          {{:array, :boolean}, [max_length: 1, nil_items?: true]},
+          {{:array, :boolean}, [max_length: 1, remove_nil_items?: true]},
+          {{:array, :boolean}, [max_length: 1, empty_values: ["custom"]]},
           {:union, [types: [card: [type: Card]]]}
         ] do
-      module = Module.concat(__MODULE__, "BadPayload#{System.unique_integer([:positive])}")
-
-      Module.create(
-        module,
-        quote do
-          use Ash.TypedStruct
-
-          typed_struct do
-            field :bad, unquote(Macro.escape(type)),
-              constraints: unquote(Macro.escape(constraints))
-          end
-        end,
-        Macro.Env.location(__ENV__)
-      )
+      version = field_version(type, constraints, nil)
 
       assert_raise ArgumentError, fn ->
-        Payload.compile("order.paid", %Version{version: 1, data: module, example: %{bad: nil}})
+        Payload.compile("order.paid", version)
       end
     end
   end
@@ -393,8 +449,23 @@ defmodule AshHooks.TypedPayloadTest do
     assert {:ok, ^data, @occurred_at} = Payload.decode(contract, bytes)
   end
 
-  test "Spark refuses a missing ordered transform and an example outside its contract" do
+  test "payload version identifiers are scoped to each outbound declaration" do
+    assert Enum.sort(Enum.map(AshHooks.Info.webhooks(MultiSource), & &1.name)) ==
+             [:first, :order_paid, :order_refunded, :second]
+
+    assert {:ok, %Payload{type: "order_paid"}} =
+             MultiSource |> Payload.contracts(:order_paid) |> Payload.fetch(1)
+
+    assert {:ok, %Payload{type: "order_refunded"}} =
+             MultiSource |> Payload.contracts(:order_refunded) |> Payload.fetch(1)
+  end
+
+  test "Spark refuses a duplicate version, missing transform or example outside its contract" do
     for {block, reason} <- [
+          {quote do
+             payload_version 1, data: TestPayload, example: %{body: "first"}
+             payload_version 1, data: TestPayload, example: %{body: "second"}
+           end, ~r/duplicate payload version/},
           {quote do
              payload_version 1, data: TestPayload, example: %{body: "v1"}
              payload_version 2, data: TestPayload, example: %{body: "v2"}
@@ -434,6 +505,25 @@ defmodule AshHooks.TypedPayloadTest do
   defp contract do
     {:ok, contract} = Payload.fetch(Payload.contracts(Emitter, :"order.paid"), 1)
     contract
+  end
+
+  defp field_version(type, constraints, value) do
+    module = Module.concat(__MODULE__, "FieldPayload#{System.unique_integer([:positive])}")
+
+    Module.create(
+      module,
+      quote do
+        use Ash.TypedStruct
+
+        typed_struct do
+          field :value, unquote(Macro.escape(type)),
+            constraints: unquote(Macro.escape(constraints))
+        end
+      end,
+      Macro.Env.location(__ENV__)
+    )
+
+    %Version{version: 1, data: module, example: %{value: value}}
   end
 
   defp uuid(prefix) do

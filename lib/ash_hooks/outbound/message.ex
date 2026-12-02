@@ -12,6 +12,7 @@ defmodule AshHooks.Outbound.Message do
   """
 
   alias AshHooks.{Event, Info, Payload}
+  alias AshHooks.Type.EventType
 
   defstruct [:id, :fact_id, :type, :version, :payload, metadata: %{}]
 
@@ -35,7 +36,7 @@ defmodule AshHooks.Outbound.Message do
   def delivery(row) do
     payload = Map.fetch!(row, Info.payload_attribute(row.__struct__))
 
-    if Event.valid_id?(row.event_uuid) and AshHooks.Type.EventType.valid?(row.event_type) and
+    if Event.valid_id?(row.event_uuid) and EventType.valid?(row.event_type) and
          is_binary(payload) and byte_size(payload) > 0 do
       {:ok,
        %__MODULE__{
