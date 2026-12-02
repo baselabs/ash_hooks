@@ -163,6 +163,14 @@ defmodule AshHooks.EventLogTest do
         transform from: 1, to: 3, via: {AshHooks.TestPayload, :transform}
         transform from: 3, to: 1, via: {AshHooks.EventLogTest, :variant}
       end
+
+      outbound :order_canceled do
+        subscriptions AshHooks.EventLogTest.Subscription
+        deliveries AshHooks.EventLogTest.Delivery
+        events AshHooks.EventLogTest.EventLog
+        version 3
+        payload_version 3, data: AshHooks.TestPayload, example: %{body: "sample"}
+      end
     end
   end
 
@@ -583,7 +591,22 @@ defmodule AshHooks.EventLogTest do
         )
 
       assert is_nil(old.replay_context)
-      assert {:ok, []} = dispatch!("over-limit", %{"store" => String.duplicate("x", 1_048_576)})
+      assert {:error, :invalid_publication_metadata} =
+               dispatch!("over-limit", %{"store" => String.duplicate("x", 1_048_576)})
+
+      Ash.create!(
+        EventLog,
+        %{
+          event_uuid: "over-limit",
+          event_type: "order_paid",
+          dispatch_source: AshHooks.OutboundBinding.source(Emitter, :order_paid, Endpoint),
+          version: 3,
+          payload: @wire,
+          replay_context: %{complete: false, event_version: 3}
+        },
+        action: :record,
+        authorize?: false
+      )
 
       filtered = endpoint!()
       subscribe!(filtered, %{event_filters: %{"store" => "s1"}})

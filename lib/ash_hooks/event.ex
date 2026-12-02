@@ -119,7 +119,8 @@ defmodule AshHooks.Event do
   @spec valid_id?(term()) :: boolean()
   def valid_id?(id), do: is_nil(id_validation_error(id))
 
-  defp validate_id(id) do
+  @doc false
+  def validate_id(id) do
     case id_validation_error(id) do
       nil -> {:ok, id}
       reason -> {:error, reason}

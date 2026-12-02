@@ -130,6 +130,7 @@ defmodule AshHooks.EndpointStatusTest do
   @subscriptions "endpoint_status_test_subscriptions"
   @deliveries "endpoint_status_test_deliveries"
   @payload Jason.encode!(%{"order" => 1})
+  @wire AshHooks.TestPayload.wire(:order_paid, @payload)
   @secret "whsec_" <> Base.encode64(:crypto.strong_rand_bytes(32))
 
   setup_all do
@@ -381,7 +382,7 @@ defmodule AshHooks.EndpointStatusTest do
                  config()
                )
 
-      assert_received {:http_received, %{method: "POST", body: @payload}}
+      assert_received {:http_received, %{method: "POST", body: @wire}}
       final = Ash.get!(Delivery, row.id, authorize?: false)
       assert final.status == :dead_letter
 

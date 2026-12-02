@@ -36,18 +36,20 @@ defmodule AshHooks.Outbound.Message do
   def delivery(row) do
     payload = Map.fetch!(row, Info.payload_attribute(row.__struct__))
 
-    if Event.valid_id?(row.event_uuid) and EventType.valid?(row.event_type) and
-         is_binary(payload) and byte_size(payload) > 0 do
+    with {:ok, id} <- Event.validate_id(row.event_uuid),
+         true <- EventType.valid?(row.event_type),
+         true <- is_binary(payload) and byte_size(payload) > 0 do
       {:ok,
        %__MODULE__{
-         id: row.event_uuid,
+         id: id,
          fact_id: row.fact_id,
          type: row.event_type,
          version: row.payload_version,
          payload: payload
        }}
     else
-      {:error, :invalid_event}
+      {:error, _reason} = error -> error
+      false -> {:error, :invalid_event}
     end
   end
 

@@ -52,7 +52,9 @@ defmodule AshHooks.Info do
   @doc "Returns the outbound declaration with this name on `resource`, or `nil`."
   @spec outbound(Ash.Resource.t(), atom()) :: AshHooks.Outbound.t() | nil
   def outbound(resource, event) do
-    webhooks(resource) |> Enum.find(&(is_struct(&1, AshHooks.Outbound) and &1.name == event))
+    if Spark.Dsl.is?(resource, Ash.Resource) do
+      webhooks(resource) |> Enum.find(&(is_struct(&1, Outbound) and &1.name == event))
+    end
   end
 
   @doc """

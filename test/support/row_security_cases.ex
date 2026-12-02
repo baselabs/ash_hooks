@@ -358,7 +358,7 @@ defmodule AshHooks.Test.RowSecurityCases do
       ctx.event_log,
       [AshHooks.OutboundEvent],
       quote do
-        unquote(history_reader(quote(do: ^Ash.Expr.ref(:event_type) == "selected-history")))
+        unquote(history_reader(quote(do: ^Ash.Expr.ref(:event_type) == "selected_history")))
 
         outbound_event do
           replay_context :on
@@ -372,7 +372,7 @@ defmodule AshHooks.Test.RowSecurityCases do
       [AshHooks, AshHooks.InboundDelivery],
       quote do
         unquote(
-          history_reader(quote(do: ^Ash.Expr.ref(:external_event_type) == "selected-history"))
+          history_reader(quote(do: ^Ash.Expr.ref(:external_event_type) == "selected_history"))
         )
 
         inbound_delivery do
@@ -472,6 +472,13 @@ defmodule AshHooks.Test.RowSecurityCases do
               transform from: 2, to: 3, via: {AshHooks.TestPayload, :transform}
               transform from: 3, to: 1, via: {AshHooks.TestPayload, :transform}
               transform from: 3, to: 2, via: {AshHooks.TestPayload, :transform}
+            end
+
+            outbound :selected_history do
+              subscriptions unquote(ctx.subscription)
+              deliveries unquote(ctx.delivery)
+              events unquote(ctx.event_log)
+              payload_version 1, data: AshHooks.TestPayload, example: %{body: "sample"}
             end
           end
         end
@@ -1257,7 +1264,7 @@ defmodule AshHooks.Test.RowSecurityCases do
   defp seed_history_row(ctx, endpoint, tenant, event_uuid, reader_id, second) do
     time = history_time(second)
     test? = rem(second, 2) == 1
-    delivery_input = Map.put(delivery_input(ctx, endpoint, event_uuid), :test, test?)
+    delivery_input = Map.put(delivery_input(ctx, endpoint.id, event_uuid), :test, test?)
 
     delivery =
       insert_history_row(ctx.delivery, tenant, :dispatch, delivery_input, %{
@@ -1281,14 +1288,16 @@ defmodule AshHooks.Test.RowSecurityCases do
   end
 
   defp seed_event_history(ctx, tenant, event_uuid, reader_id, second) do
-    event_type = if rem(second, 2) == 1, do: "selected-history", else: "event"
+    name = if rem(second, 2) == 1, do: :selected_history, else: :event
+    event_type = Atom.to_string(name)
     attrs = %{reader_id: reader_id, inserted_at: history_time(second)}
 
     event = %{
       event_uuid: event_uuid,
       event_type: event_type,
-      payload: "{}",
-      dispatch_source: OutboundBinding.source(ctx.emitter, :event, ctx.endpoint)
+      payload: AshHooks.TestPayload.wire(name, "{}"),
+      version: 1,
+      dispatch_source: OutboundBinding.source(ctx.emitter, name, ctx.endpoint)
     }
 
     insert_history_row(ctx.event_log, tenant, :record, event, attrs)
@@ -2394,12 +2403,7 @@ defmodule AshHooks.Test.RowSecurityCases do
       fn ->
         Ash.create!(
           ctx.delivery,
-          %{
-            event_uuid: Ash.UUID.generate(),
-            event_type: "event",
-            payload: "{}",
-            endpoint_id: endpoint.id
-          },
+          delivery_input(ctx, endpoint.id, Ash.UUID.generate()),
           action: :dispatch,
           authorize?: false,
           tenant: tenant
@@ -2826,7 +2830,7 @@ defmodule AshHooks.Test.RowSecurityCases do
   defp failing_package_write(ctx, endpoint, tenant, event_uuid) do
     AshHooks.Phase.run(ctx.delivery, tenant, fn ->
       ctx.delivery
-      |> Ash.Changeset.for_create(:dispatch, delivery_input(ctx, endpoint, event_uuid),
+      |> Ash.Changeset.for_create(:dispatch, delivery_input(ctx, endpoint.id, event_uuid),
         authorize?: false,
         tenant: tenant
       )
@@ -2842,21 +2846,21 @@ defmodule AshHooks.Test.RowSecurityCases do
   end
 
   defp host_delivery(ctx, endpoint, tenant, event_uuid \\ Ash.UUID.generate()) do
-    Ash.create!(ctx.delivery, delivery_input(ctx, endpoint, event_uuid),
+    Ash.create!(ctx.delivery, delivery_input(ctx, endpoint.id, event_uuid),
       action: :dispatch,
       authorize?: false,
       tenant: tenant
     )
   end
 
-  defp delivery_input(ctx, endpoint, event_uuid) do
+  defp delivery_input(ctx, endpoint_id, event_uuid) do
     %{
       event_uuid: event_uuid,
       event_type: "event",
       payload: AshHooks.TestPayload.wire(:event, "{}", 3),
       payload_version: 3,
       dispatch_source: OutboundBinding.source(ctx.emitter, :event, ctx.endpoint),
-      endpoint_id: endpoint.id
+      endpoint_id: endpoint_id
     }
   end
 
@@ -2909,12 +2913,7 @@ defmodule AshHooks.Test.RowSecurityCases do
                  fn ->
                    Ash.create!(
                      ctx.delivery,
-                     %{
-                       event_uuid: Ash.UUID.generate(),
-                       event_type: "event",
-                       payload: "{}",
-                       endpoint_id: endpoint.id
-                     },
+                     delivery_input(ctx, endpoint.id, Ash.UUID.generate()),
                      action: :dispatch,
                      authorize?: false,
                      tenant: tenant
@@ -3173,12 +3172,7 @@ defmodule AshHooks.Test.RowSecurityCases do
     row =
       Ash.create!(
         ctx.delivery,
-        %{
-          event_uuid: Ash.UUID.generate(),
-          event_type: "event",
-          payload: "{}",
-          endpoint_id: Ash.UUID.generate()
-        },
+        delivery_input(ctx, Ash.UUID.generate(), Ash.UUID.generate()),
         action: :dispatch,
         authorize?: false,
         tenant: tenant

@@ -1544,7 +1544,8 @@ defmodule AshHooks.TenancyTest do
       |> Ash.read_one!(authorize?: false, tenant: "org_a")
 
     assert sent.status == :succeeded
-    assert_received {:http_received, %{method: "POST", body: @payload}}
+    wire = AshHooks.TestPayload.wire(:order_paid, @payload)
+    assert_received {:http_received, %{method: "POST", body: ^wire}}
   end
 
   test "pre-tenancy job args (no tenant key) fail closed against multitenant resources" do

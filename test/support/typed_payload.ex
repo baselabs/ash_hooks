@@ -88,19 +88,11 @@ defmodule AshHooks.TestPayload do
   def seed_legacy_delivery!(resource, attrs, opts) do
     tenant = opts[:tenant]
 
-    {:ok, row} =
-      AshHooks.Phase.run(resource, tenant, fn ->
-        changeset =
-          Ash.Changeset.for_create(resource, :dispatch, attrs,
-            tenant: tenant,
-            authorize?: false,
-            context: AshHooks.Phase.context(resource)
-          )
-
-        Ash.DataLayer.create(resource, changeset)
-      end)
-
-    row
+    # These rows represent previously admitted bytes. Ash.Seed fills defaults
+    # and applies attribute tenancy while bypassing current admission actions.
+    AshHooks.Phase.run(resource, tenant, fn ->
+      Ash.Seed.seed!(resource, attrs, tenant: tenant)
+    end)
   end
 
   def transform(data, _context), do: {:ok, data}

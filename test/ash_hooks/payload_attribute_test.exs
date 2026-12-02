@@ -281,7 +281,7 @@ defmodule AshHooks.PayloadAttributeTest do
       assert id == row.event_uuid
 
       assert {:ok, _} =
-               AshHooks.Signing.verify(@payload, call.headers, @secret,
+               AshHooks.Signing.verify(@wire, call.headers, @secret,
                  now: String.to_integer(call.headers["webhook-timestamp"])
                )
 
