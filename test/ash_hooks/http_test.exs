@@ -353,7 +353,8 @@ defmodule AshHooks.HttpTest do
       refute_receive {:http, _reply}, 500
       # raw_server's listen socket is a port linked to this process; only a
       # process exit would come from the adapter
-      refute_received {:EXIT, worker, _reason} when is_pid(worker)
+      {:messages, messages} = Process.info(self(), :messages)
+      refute Enum.any?(messages, &match?({:EXIT, worker, _reason} when is_pid(worker), &1))
     end
 
     test "a raise inside the exchange is raised in the caller, as before" do
