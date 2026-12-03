@@ -446,9 +446,11 @@ defmodule AshHooks.Outbox do
       {^reply, :guarded} -> :ok
     end
 
+    progress = fn -> report_progress(reply) end
+
     result =
       with :ok <- RepoBinding.install_child(binding) do
-        safely(fn -> dispatch(row, tenant, fn -> report_progress(reply) end) end)
+        safely(fn -> dispatch(row, tenant, progress) end)
       end
 
     send(reply, {reply, :result, result})

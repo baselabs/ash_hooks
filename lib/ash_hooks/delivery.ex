@@ -91,7 +91,7 @@ defmodule AshHooks.Delivery do
   alias AshHooks.Endpoint.Url
   alias AshHooks.Errors.Invalid.{InvalidSignature, KeyKindMismatch, UnknownKey}
   alias AshHooks.Errors.Unknown.{KeyUnavailable, UnknownError}
-  alias AshHooks.Http.{Headers, Request}
+  alias AshHooks.Http.{Bounded, Headers, Httpc, Request}
   alias AshHooks.KeyRegistry.Transitions
   alias AshHooks.{Keyset, OutboundBinding, PrimaryKey, RepoBinding, Signing, Tenancy}
   alias AshHooks.Outbound.Message
@@ -1701,7 +1701,7 @@ defmodule AshHooks.Delivery do
       }
     )
 
-    adapter = transport || config[:http] || AshHooks.Http.Bounded
+    adapter = transport || config[:http] || Bounded
 
     # adapter opts seam (test listeners' validate_destination: false; real
     # consumers' timeout overrides and a pinned :cacerts trust bundle for
@@ -1867,16 +1867,15 @@ defmodule AshHooks.Delivery do
     }
   end
 
-  defp request_function(adapter, nil, resolution)
-       when adapter in [AshHooks.Http.Bounded, AshHooks.Http.Httpc] do
+  defp request_function(adapter, nil, resolution) when adapter in [Bounded, Httpc] do
     fn method, url, headers, body, opts ->
       adapter.request(method, url, headers, body, opts, resolution)
     end
   end
 
-  defp request_function(AshHooks.Http.Bounded, prepared, resolution) do
+  defp request_function(Bounded, prepared, resolution) do
     fn _method, _url, _headers, _body, opts ->
-      AshHooks.Http.Bounded.send_prepared(prepared, opts, resolution)
+      Bounded.send_prepared(prepared, opts, resolution)
     end
   end
 
@@ -1906,7 +1905,7 @@ defmodule AshHooks.Delivery do
     _, _ -> {:error, :certificate_pin_resolution_failed}
   end
 
-  defp pin_adapter(AshHooks.Http.Bounded, _opts), do: :ok
+  defp pin_adapter(Bounded, _opts), do: :ok
 
   defp pin_adapter(_adapter, opts) do
     if is_nil(opts[:certificate_pin]), do: :ok, else: {:error, :certificate_pin_requires_bounded}

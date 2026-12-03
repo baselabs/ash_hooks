@@ -187,12 +187,12 @@ defmodule AshHooks.Dispatcher do
 
       record_dispatched_event(entity, message, binding.source, tenant)
 
+      dispatch = &dispatch_one(deliv_mod, message, &1, opts, entity, binding, tenant)
+
       admit = fn subscriptions, acc ->
         subscriptions
         |> Enum.filter(&(subscription_match(&1, message, entity.wildcard, :all) == :match))
-        |> resolve_group(endpoint_mod, tenant, acc, fn pairs ->
-          dispatch_one(deliv_mod, message, pairs, opts, entity, binding, tenant)
-        end)
+        |> resolve_group(endpoint_mod, tenant, acc, dispatch)
       end
 
       dispatch_pages(query, Enum.reverse(keys), tenant, page, admit, progress, {nil, {[], []}})

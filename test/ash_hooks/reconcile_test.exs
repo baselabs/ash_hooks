@@ -45,6 +45,8 @@ defmodule AshHooks.ReconcileTest do
       data_layer: AshSqlite.DataLayer,
       extensions: [AshHooks.OutboundDelivery]
 
+    alias Ash.Error.Unknown.UnknownError
+
     sqlite do
       table("reconcile_test_deliveries")
       repo(AshHooks.Test.Repo)
@@ -84,8 +86,7 @@ defmodule AshHooks.ReconcileTest do
                   end
 
                   if Process.get(:reject_recovery_read) do
-                    {:error,
-                     Ash.Error.Unknown.UnknownError.exception(error: "recovery read refused")}
+                    {:error, UnknownError.exception(error: "recovery read refused")}
                   else
                     {:ok, rows}
                   end

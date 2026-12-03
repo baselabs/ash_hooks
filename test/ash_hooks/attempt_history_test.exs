@@ -741,12 +741,12 @@ defmodule AshHooks.AttemptHistoryTest do
 
     @tag :real_receiver
     test "attempt capture redacts a credential marker that crosses the byte cap" do
-      session = AshHooks.Test.RealReceiver.open!(body: "Context: Bearer fixture-value")
-      on_exit(fn -> AshHooks.Test.RealReceiver.close!(session) end)
+      session = RealReceiver.open!(body: "Context: Bearer fixture-value")
+      on_exit(fn -> RealReceiver.close!(session) end)
 
       endpoint =
         endpoint!(
-          url: AshHooks.Test.RealReceiver.url(session),
+          url: RealReceiver.url(session),
           response_capture: true,
           response_capture_max_bytes: 13
         )
@@ -760,12 +760,12 @@ defmodule AshHooks.AttemptHistoryTest do
     @tag :real_receiver
     test "attempt capture preserves text when the adapter cuts a multibyte response" do
       body = String.duplicate("€", 23_334)
-      session = AshHooks.Test.RealReceiver.open!(body: body)
-      on_exit(fn -> AshHooks.Test.RealReceiver.close!(session) end)
+      session = RealReceiver.open!(body: body)
+      on_exit(fn -> RealReceiver.close!(session) end)
 
       endpoint =
         endpoint!(
-          url: AshHooks.Test.RealReceiver.url(session),
+          url: RealReceiver.url(session),
           response_capture: true,
           response_capture_max_bytes: 14
         )
