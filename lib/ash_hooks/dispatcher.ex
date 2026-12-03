@@ -56,8 +56,12 @@ defmodule AshHooks.Dispatcher do
 
   Global failures (unknown outbound declaration, an invalid event or enqueue
   route, missing DSL module options, or an unreadable subscription set) return
-  `{:error, reason}`. Divergent pins or signing modes at the winning rank
-  fail the affected endpoint. Subscriptions are read through the
+  `{:error, reason}`. If a later subscription page fails to load, earlier
+  pages may already have admitted and enqueued deliveries. Re-dispatch with
+  the same source and route reuses those rows by endpoint and event identity.
+
+  Divergent pins or signing modes at the winning rank fail the affected
+  endpoint. Subscriptions are read through the
   consumer's primary read action and endpoints through their resource's
   `get`. Internal dispatcher reads bypass authorization. Application policies
   govern exposed reads; only trusted application code should call dispatch.
