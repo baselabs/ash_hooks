@@ -259,6 +259,21 @@ defmodule AshHooks.EndpointHealthTest do
              AshHooks.EndpointHealth.stats(Attempt, endpoint_id: endpoint.id, from: from, to: to)
   end
 
+  test "the default trailing window ends at the clock" do
+    endpoint = endpoint!()
+    now = DateTime.utc_now()
+
+    seed_attempt!(endpoint.id, 1, :succeeded, 10, DateTime.to_iso8601(DateTime.add(now, -60)))
+    seed_attempt!(endpoint.id, 2, :dead_letter, 20, DateTime.to_iso8601(DateTime.add(now, 60)))
+
+    assert {:ok, %{attempts: 1, succeeded: 1, failed: 0}} =
+             AshHooks.EndpointHealth.stats(Attempt,
+               endpoint_id: endpoint.id,
+               window_seconds: 3_600,
+               now: now
+             )
+  end
+
   test "an empty window reports zeros, not errors" do
     endpoint = endpoint!()
 

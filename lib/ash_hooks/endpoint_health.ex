@@ -337,7 +337,7 @@ defmodule AshHooks.EndpointHealth do
     case {opts[:from], opts[:to]} do
       {nil, nil} ->
         now = now(opts)
-        {DateTime.add(now, -(opts[:window_seconds] || 86_400), :second), nil}
+        {DateTime.add(now, -(opts[:window_seconds] || 86_400), :second), now}
 
       {from, to} ->
         {from, to}
