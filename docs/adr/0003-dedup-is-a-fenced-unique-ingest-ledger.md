@@ -80,3 +80,10 @@ ingress reads the identity under the held enrollment guard. An existing row
 counts as a duplicate. If the identity is absent, a successful create counts as
 admitted. Every newly admitted member starts in the fenced ledger's received
 state.
+
+## Amendment: December 3, 2026
+
+The original payload storage and ledger recovery decision applies to
+`payload_retention :ledger`. With `:none`, ingress keeps the fenced identity
+and handles the event from the verified request. Recovery of an incomplete
+event requires verified sender redelivery. See [receipt-only handling](../../documentation/how-to/handle-inbound-events.md#keep-only-a-receipt).

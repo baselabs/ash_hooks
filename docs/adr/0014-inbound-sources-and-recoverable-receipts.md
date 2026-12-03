@@ -98,3 +98,10 @@ source revision is checked at group admission. Recovery uses the first
 receipt's member payload, provider alias, scope and facts after the source
 has changed or disappeared. The host schedules recovery for every enrolled
 tenant.
+
+## Amendment: December 3, 2026
+
+Recovery from a first receipt's stored payload and facts applies to routes
+with ledger retention. A receipt-only route uses the current verified
+request for handler input, and an incomplete receipt needs a matching
+verified redelivery. See [receipt-only handling](../../documentation/how-to/handle-inbound-events.md#keep-only-a-receipt).

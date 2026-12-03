@@ -138,3 +138,10 @@ A generated Oban worker may insert the job there when its configured
 repository and selected binding share the physical repository instance.
 A post-commit hint and per-tenant reconciliation cover split repositories.
 See [ADR 0034](0034-event-representations-and-declaration-migration.md).
+
+## Amendment: December 3, 2026
+
+Outbound payload custody deliberately splits callback placement. Store and
+delete participate in the ledger write transaction for atomic rollback. The
+runtime calls fetch after the ledger read and checks the returned bytes
+against the row's size and digest. See [the payload custody guide](../../documentation/how-to/payload-custody.md#implement-the-store).

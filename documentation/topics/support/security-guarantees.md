@@ -28,8 +28,11 @@ verification, outbound delivery, or access to stored webhook data. See the
   after the signature verifies. For schemes that sign no timestamp, retained ledger
   identities prevent repeated handling. Leases and fencing tokens prevent a stale or
   superseded owner from marking a newer claim complete.
-- Inbound headers are not stored. Decoded payloads and a digest of the signed raw
-  body remain in the ledger until the host applies redaction or retention policies.
+- The ledger stores a signed-body digest and omits the inbound headers. With
+  ledger retention, it also stores decoded event data until the host applies
+  redaction or retention policies. Receipt-only routes handle from the verified
+  request and retain only receipt data, with protocol metadata for signed
+  confirmation controls. See [receipt-only handling](../../how-to/handle-inbound-events.md#keep-only-a-receipt).
 
 ### Local pinned-key verification
 

@@ -75,3 +75,11 @@ The ledger's `json_decoder` supplies the protected-header, claim, and delivered
 JSON decoder. Explicit formats and provider decoders follow
 [the decoding decision](0016-inbound-json-decoding-policy.md).
 Ingress calls event parsing, identity callbacks, and handlers only after verification.
+
+## Amendment: December 3, 2026
+
+Decoded inbound payload storage is the ledger-retention default. A
+[receipt-only route](../../documentation/how-to/handle-inbound-events.md#keep-only-a-receipt)
+handles the verified request without storing event data. Outbound ledgers can
+store a reference and verification metadata while exact payload bytes reside
+in [host custody](../../documentation/how-to/payload-custody.md).

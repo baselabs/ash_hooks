@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Cover custody declaration refusals and verify tenant, scope, and composite-key binding with real storage.
 - Clarify when receipt-only handlers receive verified facts.
 - Describe inline payload bytes and custody references in the outbound delivery documentation.
+- Document which retention modes recover from the ledger and where payload custody callbacks run.
 
 ## [4.3.0] - 2026-12-03
 
