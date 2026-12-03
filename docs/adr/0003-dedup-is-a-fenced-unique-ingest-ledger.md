@@ -74,9 +74,9 @@ Senders that re-sign retries need retention sized to their retry horizon.
 Member admission uses a versioned canonical digest of the selected signed
 event fields scoped to the immutable enrollment. Array position, envelope
 composition and retry metadata are outside the identity. The same
-`unique_ingest` fence applies. With a writable `id` primary key, ingress
-compares the supplied ID with the row returned by the upsert. For generated
-keys, ingress reads the identity under the held enrollment guard. An existing
-row counts as a duplicate. If the identity is absent, a successful create
-counts as admitted. Every newly admitted member starts in the fenced ledger's
-received state.
+`unique_ingest` fence applies. When writable `id` is the sole primary key,
+ingress compares the supplied ID with the row returned by the upsert. Otherwise,
+ingress reads the identity under the held enrollment guard. An existing row
+counts as a duplicate. If the identity is absent, a successful create counts as
+admitted. Every newly admitted member starts in the fenced ledger's received
+state.
