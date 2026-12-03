@@ -120,6 +120,7 @@
       "lib/ash_hooks/inbound/verified_routing.ex",
       "lib/ash_hooks/inbound/verified_subject.ex",
       "lib/ash_hooks/inbound_delivery.ex",
+      "lib/ash_hooks/inbound_delivery/changes/signed_timestamp_retention.ex",
       "lib/ash_hooks/inbound_delivery/info.ex",
       "lib/ash_hooks/inbound_delivery/legacy_adoption.ex",
       "lib/ash_hooks/inbound_delivery/payload.ex",
