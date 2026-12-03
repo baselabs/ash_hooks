@@ -28,6 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Reject oversized catalog example envelopes at compile time and check encoded
   payload size before allocating the binary.
 - Require the complete, bounded trailer section before accepting a chunked response as complete.
+- Correct the records for generated receipt-key deduplication and outbox publication statement counts.
 
 ## [4.0.0] - 2026-12-02
 

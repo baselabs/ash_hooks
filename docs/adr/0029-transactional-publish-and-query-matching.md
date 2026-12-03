@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 
 # 0029: Transactional publish through an outbox, and query-side subscription matching
 
-Status: accepted
+Status: Accepted. Amended December 2, 2026.
 
 ## Context
 
@@ -17,10 +17,12 @@ matching read every tenant subscription and matched in memory (ADR 0021).
 ## Decision
 
 1. A new outbox resource role holds accepted publications, keyed by (tenant, event_uuid), with a
-   required deduplication horizon. publish/4 and AshHooks.Changes.Publish issue exactly one
-   statement inside the caller's transaction: an upsert with no updated fields, whose returned
-   acceptance token decides accepted versus duplicate. Publish refuses before writing unless the
-   outbox shares the caller's data layer, write repository and dynamic repository instance.
+   required deduplication horizon. `publish/4` and `AshHooks.Changes.Publish` read the publication
+   identity inside the caller's transaction. An existing row resolves the retry in one statement.
+   First acceptance uses two statements, the identity read and an upsert with no updated fields.
+   The returned acceptance token distinguishes a new publication from a concurrent winner.
+   Publish refuses before writing unless the outbox shares the caller's data layer, write repository
+   and dynamic repository instance.
 2. After commit, a notifier hints a host-declared trigger route. A fenced, leased fanout runs the
    dispatch pipeline outside any caller transaction. A host-scheduled per-tenant sweep is the
    correctness path. Every committed publication ends done, decided per endpoint, or failed,
