@@ -122,6 +122,10 @@ defmodule AshHooks.Delivery do
   end
 
   @snippet_max 2_048
+  # The longest marker has five letters and five separators of up to three
+  # bytes. Allow it and 16 credential bytes to be JSON Unicode escapes (six
+  # bytes each), with each escape byte double-percent encoded (five bytes).
+  @capture_lookahead (5 + 5 * 3 + 16) * 6 * 5
   @captured_prefix "[captured] "
   @binary_placeholder "[binary]"
   @summary_max 120
@@ -2131,12 +2135,25 @@ defmodule AshHooks.Delivery do
     body = response[:body]
 
     if capture_enabled?(endpoint) and is_binary(body) do
+      cap = min(Map.get(endpoint, :response_capture_max_bytes, @snippet_max), @snippet_max)
+
       body
+      |> attempt_capture_window(cap + @capture_lookahead)
       |> redact()
-      |> AshHooks.BoundedText.cap(Map.get(endpoint, :response_capture_max_bytes, @snippet_max))
+      |> AshHooks.BoundedText.cap(cap)
       |> then(&AshHooks.BoundedText.cap(@captured_prefix <> &1, @snippet_max))
     else
       summarize(status, headers)
+    end
+  end
+
+  defp attempt_capture_window(body, bytes) do
+    window = binary_part(body, 0, min(byte_size(body), bytes))
+
+    # Either the adapter or the window can cut the last codepoint.
+    case :unicode.characters_to_binary(window) do
+      {:incomplete, prefix, _tail} -> prefix
+      _ -> window
     end
   end
 

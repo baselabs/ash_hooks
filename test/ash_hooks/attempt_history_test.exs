@@ -757,6 +757,25 @@ defmodule AshHooks.AttemptHistoryTest do
       assert [%{response_snippet: "[captured] Context: [red"}] = attempts_for(row)
     end
 
+    @tag :real_receiver
+    test "attempt capture preserves text when the adapter cuts a multibyte response" do
+      body = String.duplicate("€", 23_334)
+      session = AshHooks.Test.RealReceiver.open!(body: body)
+      on_exit(fn -> AshHooks.Test.RealReceiver.close!(session) end)
+
+      endpoint =
+        endpoint!(
+          url: AshHooks.Test.RealReceiver.url(session),
+          response_capture: true,
+          response_capture_max_bytes: 14
+        )
+
+      row = pending_row!(endpoint, "msg_hist_adapter_cut")
+
+      assert :ok = run!(endpoint, row)
+      assert [%{response_snippet: "[captured] €€€€"}] = attempts_for(row)
+    end
+
     test "a read error on the history query surfaces as an error" do
       endpoint = endpoint!()
       _row = pending_row!(endpoint, "msg_hist_read_error")
