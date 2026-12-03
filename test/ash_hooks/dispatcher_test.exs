@@ -704,7 +704,9 @@ defmodule AshHooks.DispatcherTest do
       paged = event!()
 
       assert {:ok, original} = Dispatcher.dispatch(Emitter, :order_paid, unpaged)
-      assert %{subscription_id: ^winner_id} = Enum.find(original, &(&1.endpoint_id == endpoint_id))
+
+      assert %{subscription_id: ^winner_id} =
+               Enum.find(original, &(&1.endpoint_id == endpoint_id))
 
       handler = make_ref()
       owner = self()
@@ -725,7 +727,9 @@ defmodule AshHooks.DispatcherTest do
       try do
         assert {:ok, results} = Dispatcher.dispatch(PagedEmitter, :order_paid, paged)
         assert length(results) == 2
-        assert %{subscription_id: ^winner_id} = Enum.find(results, &(&1.endpoint_id == endpoint_id))
+
+        assert %{subscription_id: ^winner_id} =
+                 Enum.find(results, &(&1.endpoint_id == endpoint_id))
 
         assert_received ^handler
         assert_received ^handler

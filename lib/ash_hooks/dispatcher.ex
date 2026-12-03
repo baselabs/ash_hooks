@@ -811,7 +811,13 @@ defmodule AshHooks.Dispatcher do
 
   defp resolve_group([], _endpoint_mod, _tenant, acc, _dispatch), do: acc
 
-  defp resolve_group([first | _] = subscriptions, endpoint_mod, tenant, {errors, results}, dispatch) do
+  defp resolve_group(
+         [first | _] = subscriptions,
+         endpoint_mod,
+         tenant,
+         {errors, results},
+         dispatch
+       ) do
     case resolve_endpoint(endpoint_mod, first.endpoint_id, tenant) do
       {:match, endpoint} ->
         pairs = Enum.map(subscriptions, &{&1, endpoint})
