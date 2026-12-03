@@ -381,12 +381,12 @@ defmodule AshHooks.AttemptHistoryTest do
   # the success arms drive REAL loopback HTTP through the destination
   # policy allow + the adapter's loopback test seam (validate_destination:
   # false is the documented loopback listener seam, :test-only at compile)
-  defp run!(endpoint, row) do
+  defp run!(endpoint, row, http_opts \\ []) do
     DeliveryRuntime.run(
       %{"endpoint_id" => endpoint.id, "event_uuid" => row.event_uuid},
       config(
         destination_policy: fn _url, _ctx -> :allow end,
-        http_opts: [validate_destination: false]
+        http_opts: Keyword.put(http_opts, :validate_destination, false)
       )
     )
   end
@@ -759,7 +759,7 @@ defmodule AshHooks.AttemptHistoryTest do
 
     @tag :real_receiver
     test "attempt capture preserves text when the adapter cuts a multibyte response" do
-      body = String.duplicate("€", 23_334)
+      body = String.duplicate("€", 50)
       session = RealReceiver.open!(body: body)
       on_exit(fn -> RealReceiver.close!(session) end)
 
@@ -772,8 +772,9 @@ defmodule AshHooks.AttemptHistoryTest do
 
       row = pending_row!(endpoint, "msg_hist_adapter_cut")
 
-      assert :ok = run!(endpoint, row)
-      assert [%{response_snippet: "[captured] €€€€"}] = attempts_for(row)
+      # The adapter's 64-byte cap cuts through the 22nd character.
+      assert :ok = run!(endpoint, row, max_body_bytes: 64)
+      assert [%{response_status: 200, response_snippet: "[captured] €€€€"}] = attempts_for(row)
     end
 
     test "a read error on the history query surfaces as an error" do
