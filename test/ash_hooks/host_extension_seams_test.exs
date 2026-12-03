@@ -26,13 +26,13 @@ defmodule AshHooks.HostExtensionSeamsTest do
     @behaviour AshHooks.Http
 
     @impl true
-    defdelegate request(method, url, headers, body, opts), to: AshHooks.Http.Httpc
+    defdelegate request(method, url, headers, body, opts), to: Httpc
 
     @impl true
     def send_prepared(request, opts) do
       {observer, opts} = Keyword.pop!(opts, :observer)
       send(observer, {:prepared_transport, request})
-      AshHooks.Http.Bounded.send_prepared(request, opts)
+      Bounded.send_prepared(request, opts)
     end
   end
 
