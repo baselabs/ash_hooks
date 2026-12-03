@@ -109,6 +109,12 @@ rotation does not stop recovery. During migration, run
 
 See [the upgrade procedure](../../UPGRADING.md) for cutover ordering.
 
+Schedule `AshHooks.Ingress.reap/2` for each tenant to recover retryable
+receipts and expired claims. For a single receipt stranded before claim,
+the reaper waits until its `:inserted_at` is older than one lease interval.
+Set that interval with `lease_seconds` in `inbound_delivery`. Without an
+insertion timestamp, recovery of that receipt relies on a sender retry.
+
 Providers may implement `parse_event_type/2`, `event_identity/2`, and
 `handle_event/3` to receive `AshHooks.Provider.DeliveryContext`. These arities
 are preferred; existing arities still work. The context documents which fields

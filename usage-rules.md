@@ -63,7 +63,11 @@ AshHooks.Ingress.ingest(MyApp.WebhookLedger, :orders, Jason.encode!(conn.body_pa
 - Map known sender event names to a fixed set of atoms. Return `{:ok, value}`,
   `{:error, :retry, reason}`, or `{:error, :permanent, reason}` from the handler.
   Make effects idempotent by logical event ID. Schedule `AshHooks.Ingress.reap/2`
-  for every tenant to recover interrupted or retryable receipts.
+  for every tenant to recover retryable receipts and expired claims.
+- Record `:inserted_at` on the ledger so the reaper can recover single receipts
+  stranded before claim. It picks them up after one interval set by
+  `lease_seconds` in `inbound_delivery`. Without an insertion timestamp,
+  recovery of those receipts relies on a sender retry.
 - Use a signed timestamp or the
   [durable replay mode](documentation/how-to/protect-against-replay.md) as the
   sender's protocol permits. Ordinary pruning releases a receipt's identity.

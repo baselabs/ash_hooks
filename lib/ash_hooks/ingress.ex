@@ -1528,16 +1528,17 @@ defmodule AshHooks.Ingress do
 
   @doc """
   Re-drives retryable failures, expired claims, and received receipts.
-  Single receipts are eligible after one lease interval, measured from
-  `:inserted_at`. On ledgers without that field, the sender can redrive a
-  single receipt stranded before claim. Received member and automated
-  confirmation receipts are eligible immediately.
-  The sweep reads candidate keys in bounded pages. Pass the authorized worker `:actor`
-  for confirmation reconciliation. Returns the number re-driven.
-  `:tenant` scopes the sweep. A
-  tenant-less global reap over a multitenant ledger is the named
-  `{:error, :tenant_required}` (the unscoped read would otherwise fail);
-  per-tenant sweeps compose with `AshHooks.reap_all/2`.
+  A single receipt stranded before claim is eligible once its `:inserted_at`
+  is older than the `lease_seconds` interval set in `inbound_delivery`.
+  Without an insertion timestamp, recovery of that receipt relies on a
+  sender retry. Received member and automated confirmation receipts are
+  eligible immediately.
+
+  The sweep reads candidate keys in bounded pages and returns the number
+  re-driven. Pass the authorized worker `:actor` for confirmation
+  reconciliation. Pass `:tenant` to scope the sweep. Omitting it on a
+  multitenant ledger returns `{:error, :tenant_required}`. To sweep multiple
+  tenants, use `AshHooks.reap_all/2`.
 
   Rows that cannot be re-driven (inbound declaration removed, provider
   unresolved) are skipped without stopping the sweep. Handler and parser
