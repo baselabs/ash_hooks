@@ -1326,6 +1326,9 @@ if Code.ensure_loaded?(Plug.Test) do
 
     defp secondary_inbound(_context), do: nil
 
+    defp payload_retention(%{receipt_only: true}), do: :none
+    defp payload_retention(_context), do: :ledger
+
     defp compile_ledger(db, enrollment, context) do
       %{ledger: ledger, source: source, tls_cacerts: local_ca} = enrollment
       anchors = if context[:rollover], do: local_ca, else: [fixture("AmazonRootCA1.pem")]
@@ -1419,7 +1422,7 @@ if Code.ensure_loaded?(Plug.Test) do
               verification_keys {:remote, :publisher}
               replay_protection {:signed_timestamp, 600, 60, 665}
               verified_control unquote(control)
-              payload_retention unquote(if context[:receipt_only], do: :none, else: :ledger)
+              payload_retention unquote(payload_retention(context))
               unquote(source_opts)
             end
           end

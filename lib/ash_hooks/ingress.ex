@@ -647,12 +647,7 @@ defmodule AshHooks.Ingress do
     |> Enum.reduce_while({:ok, %BatchResult{}, []}, fn member, {:ok, counts, work} ->
       case insert_member(request, ref, member) do
         {:ok, outcome, row} ->
-          work =
-            if request.inbound.payload_retention == :none and
-                 row.status not in [:processed, :failed_permanent],
-               do: [{member, row, ref, outcome} | work],
-               else: work
-
+          work = receipt_work(request.inbound, {member, row, ref, outcome}, work)
           {:cont, {:ok, BatchResult.add(counts, outcome, 1), work}}
 
         {:error, _} = error ->
@@ -660,6 +655,14 @@ defmodule AshHooks.Ingress do
       end
     end)
   end
+
+  # Receipt-only members are handled after their group commits; a terminal
+  # survivor needs no handling.
+  defp receipt_work(%{payload_retention: :none}, {_member, row, _ref, _outcome} = item, work)
+       when row.status not in [:processed, :failed_permanent],
+       do: [item | work]
+
+  defp receipt_work(_inbound, _item, work), do: work
 
   # The no-touch unique upsert returns the surviving row on conflict, so the
   # outcome comes from the same evidence as single deliveries: a supplied ID
@@ -1453,16 +1456,20 @@ defmodule AshHooks.Ingress do
     with {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
          {:ok, key} <- normalize_primary_key(resource, delivery_id),
          {:ok, delivery} <- read_by_key(resource, key, tenant) do
-      case Info.inbound(resource, delivery.provider) do
-        %{payload_retention: :none} ->
-          {:ok, delivery}
+      inbound = Info.inbound(resource, delivery.provider)
+      redact_retained(inbound, delivery, {resource, key, token, redactor, tenant})
+    end
+  end
 
-        _ ->
-          with :ok <- check_fence(delivery, token),
-               :ok <- allow_claimed_redaction(resource, delivery) do
-            apply_redactor(redactor, delivery.payload, resource, key, token, tenant)
-          end
-      end
+  defp redact_retained(%{payload_retention: :none}, delivery, _request), do: {:ok, delivery}
+
+  defp redact_retained(_inbound, delivery, {resource, key, token, redactor, tenant}) do
+    # the fence is checked BEFORE the redactor sees the payload; a stale
+    # token must not receive sensitive bytes through the callback even
+    # though the eventual write would be rejected
+    with :ok <- check_fence(delivery, token),
+         :ok <- allow_claimed_redaction(resource, delivery) do
+      apply_redactor(redactor, delivery.payload, resource, key, token, tenant)
     end
   end
 
