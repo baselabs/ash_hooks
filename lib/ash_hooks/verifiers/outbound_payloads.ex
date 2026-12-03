@@ -11,6 +11,8 @@ defmodule AshHooks.Verifiers.OutboundPayloads do
   alias Spark.Dsl.Verifier
   alias Spark.Error.DslError
 
+  @example_timestamp ~U[2000-01-01 00:00:00.000000Z]
+
   @impl true
   def verify(state) do
     owner = Verifier.get_persisted(state, :module)
@@ -35,16 +37,7 @@ defmodule AshHooks.Verifiers.OutboundPayloads do
     end
 
     for {version, contract} <- versions do
-      case Payload.example(contract) do
-        {:ok, _data} ->
-          :ok
-
-        {:error, :invalid_payload_data} ->
-          raise DslError,
-            module: owner,
-            path: path ++ [:payload_version, version],
-            message: "catalog example must satisfy the payload contract unchanged"
-      end
+      verify_example!(contract, owner, path ++ [:payload_version, version, :example])
     end
 
     keys = Map.keys(versions)
@@ -56,6 +49,27 @@ defmodule AshHooks.Verifiers.OutboundPayloads do
         module: owner,
         path: path,
         message: "declare exactly one transform for every ordered pair of payload versions"
+    end
+  end
+
+  defp verify_example!(contract, owner, path) do
+    with {:ok, data} <- Payload.example(contract) do
+      case Payload.encode(contract, data, @example_timestamp) do
+        {:ok, _bytes} ->
+          :ok
+
+        {:error, :invalid_payload_data} ->
+          raise DslError,
+            module: owner,
+            path: path,
+            message: "catalog example's encoded envelope exceeds the payload size limit"
+      end
+    else
+      {:error, :invalid_payload_data} ->
+        raise DslError,
+          module: owner,
+          path: path,
+          message: "catalog example must satisfy the payload contract unchanged"
     end
   end
 

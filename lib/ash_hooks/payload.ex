@@ -137,9 +137,9 @@ defmodule AshHooks.Payload do
     with {:ok, wire} <- Type.admit(contract.data, data),
          timestamp <- Type.timestamp(occurred_at, 6),
          {:ok, _datetime} <- Type.decode(:utc_datetime_usec, timestamp),
-         {:ok, bytes} <- Jason.encode(envelope(contract, timestamp, wire)),
-         true <- byte_size(bytes) <= @max_bytes do
-      {:ok, bytes}
+         {:ok, encoded} <- Jason.encode_to_iodata(envelope(contract, timestamp, wire)),
+         true <- IO.iodata_length(encoded) <= @max_bytes do
+      {:ok, IO.iodata_to_binary(encoded)}
     else
       _invalid -> {:error, :invalid_payload_data}
     end

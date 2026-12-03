@@ -37,6 +37,21 @@ defmodule AshHooks.TypedPayloadTest do
     end
   end
 
+  defmodule LargeData do
+    use Ash.TypedStruct
+
+    typed_struct do
+      field :body, :string,
+        constraints: [
+          max_length: 1_048_576,
+          length_count: :codepoints,
+          trim?: false,
+          allow_empty?: true
+        ],
+        allow_nil?: false
+    end
+  end
+
   defmodule Data do
     use Ash.TypedStruct
 
@@ -613,6 +628,63 @@ defmodule AshHooks.TypedPayloadTest do
 
       assert [{^emitter, [error]}] = errors
       assert Exception.message(error) =~ reason
+    end
+  end
+
+  test "Spark refuses a catalog example whose complete envelope exceeds the payload cap" do
+    emitter = Module.concat(__MODULE__, OversizedExampleEmitter)
+    body = String.duplicate("x", 1_048_576)
+
+    block =
+      quote do
+        payload_version 1, data: LargeData, example: %{body: unquote(body)}
+      end
+
+    assert [{^emitter, [%Spark.Error.DslError{} = error]}] =
+             Dsl.errors(fn -> compile_payload_declarations(emitter, block) end)
+
+    assert error.path == [:webhooks, :outbound, :"order.paid", :payload_version, 1, :example]
+    assert Exception.message(error) =~ "encoded envelope exceeds"
+  end
+
+  test "payload encoding counts envelope and escaping before building the binary" do
+    version = %Version{version: 1, data: LargeData, example: %{body: ""}}
+    contract = Payload.compile("order.paid", version)
+    cap = 1_048_576
+    assert {:ok, empty} = Payload.encode(contract, %LargeData{body: ""}, @occurred_at)
+
+    body = String.duplicate("x", cap - byte_size(empty) - 2)
+    assert {:ok, encoded} = Payload.encode(contract, %LargeData{body: body <> "\n"}, @occurred_at)
+    assert byte_size(encoded) == cap
+
+    session = :trace.session_create(:payload_binary_encoder, self(), [])
+
+    try do
+      # Jason.encode/2 flattens the whole envelope before returning.
+      assert 1 =
+               :trace.function(session, {Jason, :encode, 2}, [{:_, [], [{:return_trace}]}], [
+                 :global
+               ])
+
+      task =
+        Task.async(fn ->
+          receive do
+            :encode -> Payload.encode(contract, %LargeData{body: body <> "\n\n"}, @occurred_at)
+          end
+        end)
+
+      assert 1 = :trace.process(session, task.pid, true, [:call, :arity])
+      send(task.pid, :encode)
+      assert {:error, :invalid_payload_data} = Task.await(task)
+
+      pid = task.pid
+      ref = :trace.delivered(session, pid)
+      assert_receive {:trace_delivered, ^pid, ^ref}
+
+      refute_received {:trace, ^pid, :return_from, {Jason, :encode, 2}, {:ok, bytes}}
+                      when byte_size(bytes) > cap
+    after
+      :trace.session_destroy(session)
     end
   end
 

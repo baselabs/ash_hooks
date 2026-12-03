@@ -25,6 +25,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   claimed in that window is finalized instead of being left in `sending`.
 - Reject inconsistent tenant partition mappings before accessing participating resources.
 - Refuse to attach expired custody references before the registry sweep runs.
+- Reject oversized catalog example envelopes at compile time and check encoded
+  payload size before allocating the binary.
 
 ## [4.0.0] - 2026-12-02
 
