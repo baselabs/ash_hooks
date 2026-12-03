@@ -50,12 +50,16 @@ for {module, sqlite?, host?} <- [
   defmodule module do
     use ExUnit.Case, async: false
 
-    alias AshHooks.{Delivery, OutboundEvent, OutboundOutbox, PrimaryKey, Signing, TestPayload}
+    alias Ash.Error.Unknown.UnknownError
+    alias Ash.Resource.Info, as: ResourceInfo
+    alias AshHooks.{Delivery, OutboundBinding, OutboundEvent, OutboundOutbox, PrimaryKey, Signing}
+    alias AshHooks.Errors.Invalid.Publication
     alias AshHooks.OutboxAcceptance, as: Cases
     alias AshHooks.PayloadCustody.{Storage, Verifier}
     alias AshHooks.PayloadCustodyFixtures, as: Fixtures
     alias AshHooks.PayloadCustodyFixtures.{Signer, Store}
     alias AshHooks.Test.HttpReceiver
+    alias AshHooks.TestPayload
     alias Spark.Dsl.Transformer
 
     @sqlite? sqlite?
@@ -67,7 +71,7 @@ for {module, sqlite?, host?} <- [
 
     setup_all do
       Fixtures.define(__MODULE__, @sqlite?, @host?)
-      fixture = Cases.setup(__MODULE__, sqlite?: @sqlite?, oban?: false)
+      fixture = Cases.setup(__MODULE__, sqlite?: @sqlite?, oban?: false, attempts?: true)
       Store.setup(fixture)
       {:ok, fixture}
     end
@@ -150,6 +154,69 @@ for {module, sqlite?, host?} <- [
 
       assert [%{ref: ref}] = Store.rows(f)
       assert ref == logged.payload_ref
+    end
+
+    test "an event-log upsert rolls back when deleting its losing reference fails", f do
+      event = event()
+      assert {:ok, []} = AshHooks.dispatch(f.emitter, :changed, event, tenant: @tenant)
+      assert [logged] = Cases.rows(f, :event_log)
+      assert_store(logged, :event_log)
+      assert [%{ref: original_ref} = original] = Store.rows(f)
+      fields = [:event_uuid, :fact_id, :event_type, :dispatch_source, :version, :replay_context]
+
+      attrs =
+        logged
+        |> Map.take(fields)
+        |> Map.merge(%{payload: original.bytes, payload_scope: @scope})
+
+      Store.fault_next_write(:refuse_delete)
+
+      assert {:error, %Ash.Error.Unknown{errors: errors}} =
+               Ash.create(f.event_log, attrs, action: :record, authorize?: false, tenant: @tenant)
+
+      assert Enum.any?(errors, &match?(%UnknownError{value: :payload_custody_unavailable}, &1))
+
+      assert_receive {:store, unused, %{kind: :event_log, id: key}}
+      refute unused == original_ref
+      assert_receive {:delete, [^unused], %{kind: :event_log, id: [^key]}}
+      assert [^logged] = Cases.rows(f, :event_log)
+      assert [^original] = Store.rows(f)
+    end
+
+    test "the outbox publish action rejects a missing scope before storing bytes", f do
+      id = Ash.UUID.generate()
+
+      input = %{
+        event_uuid: id,
+        fact_id: id,
+        event_type: "changed",
+        payload: TestPayload.wire(:changed, "body", 2),
+        version: 2,
+        metadata: %{},
+        acceptance_token: Ash.UUID.generate(),
+        dispatch_source: OutboundBinding.source(f.emitter, :changed, f.endpoint),
+        dispatch_route: OutboundBinding.unbound_route()
+      }
+
+      assert {:error, %Ash.Error.Invalid{errors: errors}} =
+               Ash.create(f.outbox, input, action: :publish, authorize?: false, tenant: @tenant)
+
+      assert Enum.any?(errors, &match?(%Publication{reason: :invalid_payload_scope}, &1))
+      refute_received {:store, _, _}
+      assert Cases.rows(f, :outbox) == []
+      assert Store.rows(f) == []
+    end
+
+    test "publication rolls back bytes written before the store returns an error or bad ref", f do
+      for fault <- [:unavailable, :invalid_ref] do
+        Store.fault_next_write(fault)
+
+        assert {:error, %Ash.Error.Invalid{errors: errors}} = Cases.publish(f, event())
+        assert Enum.any?(errors, &match?(%Publication{reason: :payload_custody_unavailable}, &1))
+        assert_received {:store, _, %{kind: :outbox}}
+        assert Cases.rows(f, :outbox) == []
+        assert Store.rows(f) == []
+      end
     end
 
     test "missing scope refuses publication and rollback removes the stored payload", f do
@@ -293,6 +360,26 @@ for {module, sqlite?, host?} <- [
       end
     end
 
+    test "delivery retention rolls back when the attempt ledger refuses pruning", f do
+      endpoint = Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref())
+      row = admit(f, endpoint)
+      assert :ok = run(f, row, AshHooks.Http.Bounded, attempts: f.attempt)
+      assert_receive {:http_received, _request}, 2_000
+      assert [%{status: :succeeded, payload_ref: ref} = delivery] = Cases.rows(f, :delivery)
+      assert [%{delivery_pk: key} = attempt] = Cases.rows(f, :attempt)
+      assert key == PrimaryKey.encode(row)
+      stored = Enum.sort_by(Store.rows(f), & &1.ref)
+
+      assert {:error, error} =
+               Delivery.prune(f.delivery, Keyword.put(prune_options(), :attempts, f.attempt))
+
+      assert Exception.message(error) =~ "attempt history is retained"
+      assert [^delivery] = Cases.rows(f, :delivery)
+      assert [^attempt] = Cases.rows(f, :attempt)
+      assert Enum.sort_by(Store.rows(f), & &1.ref) == stored
+      refute_received {:delete, [^ref], _}
+    end
+
     test "test sends resolve the scoped bytes through the usual attempt", f do
       endpoint = Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref())
 
@@ -310,6 +397,14 @@ for {module, sqlite?, host?} <- [
       assert_context(:fetch, row, :delivery)
       assert_receive {:http_received, request}, 2_000
       assert_signature(request, row, f.key)
+    end
+
+    test "a custody ledger can omit the scope declaration" do
+      resource = Module.concat(__MODULE__, UnscopedEventLog)
+      assert {Store, []} = Storage.config(resource, :event_log)
+      assert %{allow_nil?: true} = ResourceInfo.attribute(resource, :payload_scope)
+      action = ResourceInfo.action(resource, :record)
+      refute Enum.any?(action.arguments, &(&1.name == :payload_scope))
     end
 
     test "a flow verifier refuses a custody outbox paired with a body delivery ledger", f do
@@ -347,15 +442,19 @@ for {module, sqlite?, host?} <- [
 
     defp native_ref, do: if(@host?, do: nil, else: "native-ref")
 
-    defp run(f, row, adapter) do
-      Delivery.run(
-        %{"endpoint_id" => row.endpoint_id, "event_uuid" => row.event_uuid, "tenant" => @tenant},
+    defp run(f, row, adapter, opts \\ []) do
+      config = [
         deliveries: f.delivery,
         endpoints: f.endpoint,
         secret_resolver: fn _ -> {:ok, f.key} end,
         destination_policy: fn _, _ -> :allow end,
         http: adapter,
         http_opts: [validate_destination: false]
+      ]
+
+      Delivery.run(
+        %{"endpoint_id" => row.endpoint_id, "event_uuid" => row.event_uuid, "tenant" => @tenant},
+        Keyword.merge(config, opts)
       )
     end
 

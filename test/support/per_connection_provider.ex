@@ -4,8 +4,6 @@
 
 defmodule AshHooks.TestPerConnectionProvider do
   @moduledoc false
-  # Compile-time fixture with a beam on disk, so the code-server tests can
-  # purge/delete it and observe the not-yet-loaded resolution path.
 
   @behaviour AshHooks.Provider
 

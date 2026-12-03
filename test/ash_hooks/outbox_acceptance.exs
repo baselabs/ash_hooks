@@ -39,6 +39,11 @@ defmodule AshHooks.OutboxAcceptance do
       end)
       |> Map.put(:event_log, Module.concat(namespace, :EventLog))
 
+    resources =
+      if opts[:attempts?],
+        do: Map.put(resources, :attempt, Module.concat(namespace, :Attempt)),
+        else: resources
+
     # One transaction: a pooled SQLite connection that loads the schema between
     # a table and its unique index keeps that stale schema, and an upsert then
     # fails to prepare with "ON CONFLICT clause does not match".
@@ -93,6 +98,15 @@ defmodule AshHooks.OutboxAcceptance do
     ON #{event_table} (org_id, event_uuid)
     """)
 
+    if attempt = resources[:attempt] do
+      attempt_table = table(attempt)
+
+      owner.query!("""
+      CREATE UNIQUE INDEX #{attempt_table}_unique_attempt_index
+      ON #{attempt_table} (org_id, delivery_pk, attempt)
+      """)
+    end
+
     info = if sqlite?, do: AshSqlite.DataLayer.Info, else: AshPostgres.DataLayer.Info
 
     for index <- info.custom_indexes(resources.outbox) do
@@ -128,8 +142,8 @@ defmodule AshHooks.OutboxAcceptance do
       database: database
     } = fixture
 
-    resources =
-      Map.take(fixture, [:endpoint, :subscription, :delivery, :outbox, :emitter, :event_log])
+    keys = [:endpoint, :subscription, :delivery, :outbox, :emitter, :event_log, :attempt]
+    resources = Map.take(fixture, keys)
 
     if oban_options do
       name = Keyword.fetch!(oban_options, :name)
@@ -163,8 +177,9 @@ defmodule AshHooks.OutboxAcceptance do
   end
 
   def clean(fixture) do
-    for key <- [:outbox, :delivery, :subscription, :endpoint, :emitter, :event_log] do
-      fixture.owner.query!("DELETE FROM #{table(fixture[key])}")
+    for key <- [:outbox, :delivery, :subscription, :endpoint, :emitter, :event_log, :attempt],
+        resource = fixture[key] do
+      fixture.owner.query!("DELETE FROM #{table(resource)}")
     end
 
     if fixture.oban_options do

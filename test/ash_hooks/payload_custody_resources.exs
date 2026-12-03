@@ -49,9 +49,12 @@ defmodule AshHooks.PayloadCustodyFixtures.Store do
     fixture.owner.update_all(from(row in __MODULE__, where: row.ref == ^ref), set: [fault: fault])
   end
 
+  def fault_next_write(fault), do: Process.put({__MODULE__, :write_fault}, fault)
+
   def store(bytes, context) do
     {repo, observer} = runtime()
     true = repo.in_transaction?()
+    fault = Process.delete({__MODULE__, :write_fault})
     ref = Ash.UUID.generate()
 
     repo.insert!(%__MODULE__{
@@ -60,11 +63,17 @@ defmodule AshHooks.PayloadCustodyFixtures.Store do
       kind: Atom.to_string(context.kind),
       row_key: Jason.encode!(context.id),
       scope: context.scope,
-      bytes: bytes
+      bytes: bytes,
+      fault: if(fault == :refuse_delete, do: "refuse_delete")
     })
 
     send(observer, {:store, ref, context})
-    {:ok, ref}
+
+    case fault do
+      :unavailable -> {:error, :unavailable}
+      :invalid_ref -> {:ok, ""}
+      _ -> {:ok, ref}
+    end
   end
 
   def fetch(ref, context) do
@@ -105,10 +114,15 @@ defmodule AshHooks.PayloadCustodyFixtures.Store do
 
     Enum.reduce_while(Enum.zip(refs, context.id), :ok, fn {ref, key}, :ok ->
       row = repo.one!(bound(ref, %{context | id: key}))
-      repo.delete!(row)
-
-      if row.fault == "delete", do: {:halt, {:error, :unavailable}}, else: {:cont, :ok}
+      delete_row(repo, row)
     end)
+  end
+
+  defp delete_row(_repo, %{fault: "refuse_delete"}), do: {:halt, {:error, :unavailable}}
+
+  defp delete_row(repo, row) do
+    repo.delete!(row)
+    if row.fault == "delete", do: {:halt, {:error, :unavailable}}, else: {:cont, :ok}
   end
 
   defp bound(ref, context) do
@@ -148,11 +162,19 @@ defmodule AshHooks.PayloadCustodyFixtures do
     layer = if sqlite?, do: AshSqlite.DataLayer, else: AshPostgres.DataLayer
     repo = if sqlite?, do: OutboxFixtures.SQLiteRepo, else: OutboxFixtures.Postgres.Repo
 
-    resources =
-      for name <- [Endpoint, Subscription, Delivery, EventLog, Emitter, Outbox, Domain],
-          into: %{} do
-        {name, Module.concat(namespace, name)}
-      end
+    names = [
+      Endpoint,
+      Subscription,
+      Delivery,
+      EventLog,
+      UnscopedEventLog,
+      Attempt,
+      Emitter,
+      Outbox,
+      Domain
+    ]
+
+    resources = Map.new(names, &{&1, Module.concat(namespace, &1)})
 
     common = storage_config(repo, sqlite?)
 
@@ -160,8 +182,10 @@ defmodule AshHooks.PayloadCustodyFixtures do
       domain(resources[Domain]),
       endpoint(resources, layer, common, host?),
       subscription(resources, layer, common),
-      ledger(resources, layer, common, Delivery),
-      ledger(resources, layer, common, EventLog),
+      ledger(resources, layer, common, Delivery, scope: "binding"),
+      ledger(resources, layer, common, EventLog, scope: "binding"),
+      ledger(resources, layer, common, UnscopedEventLog, []),
+      attempt(resources, layer, common),
       outbox(resources, layer, common),
       emitter(resources, layer, common)
     ]
@@ -257,8 +281,8 @@ defmodule AshHooks.PayloadCustodyFixtures do
     end
   end
 
-  defp ledger(resources, layer, storage, kind) do
-    {extension, table, options} = ledger_config(kind)
+  defp ledger(resources, layer, storage, kind, custody_opts) do
+    {extension, table, options} = ledger_config(kind, {Store, custody_opts})
 
     quote do
       defmodule unquote(resources[kind]) do
@@ -290,11 +314,11 @@ defmodule AshHooks.PayloadCustodyFixtures do
     end
   end
 
-  defp ledger_config(Delivery) do
+  defp ledger_config(Delivery, custody) do
     options =
       quote do
         outbound_delivery do
-          payload_custody {unquote(Store), scope: "binding"}
+          payload_custody unquote(custody)
           test_tracking :on
           resend_tracking :on
         end
@@ -303,16 +327,44 @@ defmodule AshHooks.PayloadCustodyFixtures do
     {AshHooks.OutboundDelivery, "payload_custody_deliveries", options}
   end
 
-  defp ledger_config(EventLog) do
+  defp ledger_config(UnscopedEventLog, custody), do: ledger_config(EventLog, custody)
+
+  defp ledger_config(EventLog, custody) do
     options =
       quote do
         outbound_event do
-          payload_custody {unquote(Store), scope: "binding"}
+          payload_custody unquote(custody)
           replay_context :on
         end
       end
 
     {AshHooks.OutboundEvent, "payload_custody_events", options}
+  end
+
+  defp attempt(resources, layer, storage) do
+    quote do
+      defmodule unquote(resources[Attempt]) do
+        use Ash.Resource,
+          domain: unquote(resources[Domain]),
+          data_layer: unquote(layer),
+          extensions: [AshHooks.OutboundAttempt]
+
+        unquote(storage.("payload_custody_attempts"))
+        unquote(tenant())
+
+        actions do
+          defaults [:read]
+          destroy :operator_prune
+        end
+
+        # The host reserves attempt retention for its operator action.
+        validations do
+          validate action_is(:operator_prune),
+            on: [:destroy],
+            message: "attempt history is retained"
+        end
+      end
+    end
   end
 
   defp outbox(resources, layer, storage) do

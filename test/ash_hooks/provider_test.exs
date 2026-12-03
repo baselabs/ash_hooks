@@ -191,19 +191,16 @@ defmodule AshHooks.ProviderTest do
       # function_exported?/3 is false until the module is loaded (interactive
       # mode); an unloaded per-connection provider must not be misread as
       # app-level. Purge + delete, then resolve — the resolver must load it.
-      module = AshHooks.TestPerConnectionProvider
+      module = AshHooks.UnloadedProviderFixture
 
       # Load first (nothing else touches this fixture, so it may not be
       # loaded), then purge + delete so the resolver faces an unloaded module.
       {:module, ^module} = Code.ensure_loaded(module)
       :code.purge(module)
       true = :code.delete(module)
-      refute(:code.is_loaded(module) != false, "fixture should be unloaded before resolving")
+      assert :code.is_loaded(module) == false
 
       assert Provider.secret_scope(module) == :per_connection
-    after
-      {:module, AshHooks.TestPerConnectionProvider} =
-        Code.ensure_loaded(AshHooks.TestPerConnectionProvider)
     end
   end
 

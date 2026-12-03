@@ -57,7 +57,11 @@ defmodule AshHooks.MixProject do
         plt_core_path: "_build/#{Mix.env()}",
         plt_add_apps: [:mix, :ash_sqlite, :ash_postgres, :ecto_sql, :ex_unit, :earmark_parser]
       ],
-      test_coverage: [summary: [threshold: 100]]
+      test_coverage: [
+        summary: [threshold: 100],
+        # The provider-loading test unloads this fixture by design.
+        ignore_modules: [AshHooks.UnloadedProviderFixture]
+      ]
     ]
   end
 
