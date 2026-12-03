@@ -37,7 +37,7 @@ defmodule AshHooks.Verifiers.OutboundPayloads do
     end
 
     for {version, contract} <- versions do
-      verify_example!(contract, owner, path ++ [:payload_version, version, :example])
+      verify_example!(contract, owner, path ++ [:payload_version, version])
     end
 
     keys = Map.keys(versions)

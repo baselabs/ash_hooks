@@ -613,20 +613,21 @@ defmodule AshHooks.TypedPayloadTest do
   end
 
   test "Spark refuses a missing transform or an example outside its contract" do
-    for {block, reason} <- [
+    for {block, reason, path} <- [
           {quote do
              payload_version 1, data: TestPayload, example: %{body: "v1"}
              payload_version 2, data: TestPayload, example: %{body: "v2"}
              transform from: 1, to: 2, via: {TestPayload, :transform}
-           end, ~r/every ordered pair/},
+           end, ~r/every ordered pair/, [:webhooks, :outbound, :"order.paid"]},
           {quote do
              payload_version 1, data: TestPayload, example: %{body: 1}
-           end, ~r/example must satisfy/}
+           end, ~r/example must satisfy/,
+           [:webhooks, :outbound, :"order.paid", :payload_version, 1]}
         ] do
       emitter = Module.concat(__MODULE__, "BadEmitter#{System.unique_integer([:positive])}")
       errors = Dsl.errors(fn -> compile_payload_declarations(emitter, block) end)
 
-      assert [{^emitter, [error]}] = errors
+      assert [{^emitter, [%Spark.Error.DslError{path: ^path} = error]}] = errors
       assert Exception.message(error) =~ reason
     end
   end
@@ -643,8 +644,8 @@ defmodule AshHooks.TypedPayloadTest do
     assert [{^emitter, [%Spark.Error.DslError{} = error]}] =
              Dsl.errors(fn -> compile_payload_declarations(emitter, block) end)
 
-    assert error.path == [:webhooks, :outbound, :"order.paid", :payload_version, 1, :example]
-    assert Exception.message(error) =~ "encoded envelope exceeds"
+    assert error.path == [:webhooks, :outbound, :"order.paid", :payload_version, 1]
+    assert Exception.message(error) =~ "catalog example's encoded envelope exceeds"
   end
 
   test "payload encoding counts envelope and escaping before building the binary" do
@@ -660,26 +661,29 @@ defmodule AshHooks.TypedPayloadTest do
     session = :trace.session_create(:payload_binary_encoder, self(), [])
 
     try do
-      # Jason.encode/2 flattens the whole envelope before returning.
+      # Jason.encode/1 calls the flattening encode/2 locally.
       assert 1 =
                :trace.function(session, {Jason, :encode, 2}, [{:_, [], [{:return_trace}]}], [
-                 :global
+                 :local
                ])
 
       task =
         Task.async(fn ->
           receive do
-            :encode -> Payload.encode(contract, %LargeData{body: body <> "\n\n"}, @occurred_at)
+            :encode ->
+              result = Payload.encode(contract, %LargeData{body: body <> "\n\n"}, @occurred_at)
+              {result, Jason.encode("trace probe")}
           end
         end)
 
       assert 1 = :trace.process(session, task.pid, true, [:call, :arity])
       send(task.pid, :encode)
-      assert {:error, :invalid_payload_data} = Task.await(task)
+      assert {{:error, :invalid_payload_data}, {:ok, "\"trace probe\""}} = Task.await(task)
 
       pid = task.pid
       ref = :trace.delivered(session, pid)
-      assert_receive {:trace_delivered, ^pid, ^ref}
+      assert_receive {:trace_delivered, ^pid, ^ref}, 1_000
+      assert_received {:trace, ^pid, :return_from, {Jason, :encode, 2}, {:ok, "\"trace probe\""}}
 
       refute_received {:trace, ^pid, :return_from, {Jason, :encode, 2}, {:ok, bytes}}
                       when byte_size(bytes) > cap
