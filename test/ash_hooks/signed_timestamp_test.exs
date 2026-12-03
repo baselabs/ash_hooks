@@ -203,10 +203,13 @@ defmodule AshHooks.SignedTimestampTest.Cases do
         ingress = Task.async(fn -> ingest(:short, bytes, headers) end)
         assert_receive {:signed_receipt_committed, pid}, 2_000
         assert pid == ingress.pid
-        assert [%{id: id, status: :received, attempts: 0}] = Ash.read!(Ledger)
+        assert [%{id: id, status: :received, attempts: 0} = row] = Ash.read!(Ledger)
+        assert {:ok, 0} = Ingress.reap(Ledger)
+        assert %{status: :received, attempts: 0} = Ash.get!(Ledger, id)
         assert Task.shutdown(ingress, :brutal_kill) == nil
         :telemetry.detach(handler)
 
+        Ash.update!(row, %{inserted_at: DateTime.add(DateTime.utc_now(), -60)}, action: :update)
         Process.sleep(max(0, sent_at + 3_001 - now_ms()))
         assert {:error, %StaleTimestamp{}} = ingest(:short, bytes, headers)
         Process.put({unquote(__MODULE__), :paused}, true)

@@ -1111,9 +1111,13 @@ defmodule AshHooks.Test.InboundSourceCases do
     for {mutation, status} <- [delete: :received, pause: :failed_retryable, rekey: :claimed] do
       {:ok, row, _} = create(ctx, attrs: Map.put(attrs(), :account_id, Atom.to_string(mutation)))
 
-      receipt!(ctx, Atom.to_string(mutation), status, :first,
-        account_id: Atom.to_string(mutation)
-      )
+      receipt =
+        receipt!(ctx, Atom.to_string(mutation), status, :first,
+          account_id: Atom.to_string(mutation)
+        )
+
+      if status == :received,
+        do: update!(receipt, inserted_at: DateTime.add(DateTime.utc_now(), -60))
 
       case mutation do
         :delete -> Ash.destroy!(row, tenant: 17, authorize?: false)

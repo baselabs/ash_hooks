@@ -1529,7 +1529,11 @@ defmodule AshHooks.Ingress do
   end
 
   @doc """
-  Re-drives received receipts, retryable failures, and expired claims.
+  Re-drives retryable failures, expired claims, and received receipts.
+  Single receipts are eligible after one lease interval, measured from
+  `:inserted_at`. On ledgers without that field, the sender can redrive a
+  single receipt stranded before claim. Received member and automated
+  confirmation receipts are eligible immediately.
   The sweep reads candidate keys in bounded pages. Pass the authorized worker `:actor`
   for confirmation reconciliation. Returns the number re-driven.
   `:tenant` scopes the sweep. A
@@ -1553,7 +1557,7 @@ defmodule AshHooks.Ingress do
       query =
         resource
         |> claim_alias_filter(nil)
-        |> claimable_filter(cutoff)
+        |> recovery_filter(resource, cutoff)
         |> Ash.Query.sort(primary_key)
         |> Ash.Query.select(primary_key)
 
@@ -1594,6 +1598,37 @@ defmodule AshHooks.Ingress do
       query,
       status in [:received, :failed_retryable] or
         (status == :claimed and lease_expires_at < ^now)
+    )
+  end
+
+  defp recovery_filter(query, resource, now) do
+    require Ash.Expr
+
+    declarations = Info.webhooks(resource)
+
+    members =
+      for %AshHooks.Inbound{name: name, delivery: {:members, _}} <- declarations, do: name
+
+    confirmations =
+      for %AshHooks.Inbound{name: name, verified_control: {:confirm_subscription, _}} <-
+            declarations,
+          do: name
+
+    stale =
+      if ResourceInfo.attribute(resource, :inserted_at) do
+        cutoff = DateTime.add(now, -lease_seconds(resource), :second)
+        Ash.Expr.expr(inserted_at < ^cutoff)
+      else
+        false
+      end
+
+    Ash.Query.filter(
+      query,
+      status == :failed_retryable or
+        (status == :claimed and lease_expires_at < ^now) or
+        (status == :received and
+           (^stale or provider in ^members or
+              (provider in ^confirmations and external_event_type == "SubscriptionConfirmation")))
     )
   end
 
