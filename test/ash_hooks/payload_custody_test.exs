@@ -372,6 +372,51 @@ for {module, sqlite?, host?} <- [
       end
     end
 
+    test "outbox custody refusals stop fanout before event or delivery creation", f do
+      Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref())
+
+      for {fault, reason} <- custody_faults() do
+        event = event()
+        assert {:ok, :accepted} = Cases.publish(f, event)
+        publication = Cases.publication(f, event.id)
+        damage(f, publication, fault)
+
+        outcome = if fault == "unavailable", do: {:pending, reason}, else: :failed
+        assert Cases.fanout(f, event.id) == outcome
+        assert_context(:fetch, publication, :outbox)
+        assert Cases.publication(f, event.id).last_error == Atom.to_string(reason)
+        assert Cases.rows(f, :event_log) == []
+        assert Cases.rows(f, :delivery) == []
+        refute_received {:store, _, %{kind: :delivery}}
+        refute_received {:store, _, %{kind: :event_log}}
+      end
+    end
+
+    test "event-log custody refusals stop replay before creating a delivery", f do
+      original = Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref())
+      admit(f, original)
+      target = Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref())
+      [logged] = Cases.rows(f, :event_log)
+      deliv_before = Cases.rows(f, :delivery)
+
+      for {fault, reason} <- Enum.reverse(custody_faults()) do
+        damage(f, logged, fault)
+
+        assert {:ok, %{created: 0, errors: [^reason]}} =
+                 OutboundEvent.replay(f.event_log, target,
+                   declaration: {f.emitter, :changed},
+                   deliveries: f.delivery,
+                   endpoints: f.endpoint,
+                   event_uuid: logged.event_uuid,
+                   requested_by: "operator",
+                   tenant: @tenant
+                 )
+
+        assert_context(:fetch, logged, :event_log)
+        assert Cases.rows(f, :delivery) == deliv_before
+      end
+    end
+
     test "resend and missing-row replay preserve scope and the signed body", f do
       endpoint = Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref())
       row = admit(f, endpoint)
@@ -484,6 +529,29 @@ for {module, sqlite?, host?} <- [
       assert [^attempt] = Cases.rows(f, :attempt)
       assert Enum.sort_by(Store.rows(f), & &1.ref) == stored
       refute_received {:delete, [^ref], _}
+    end
+
+    test "prune rolls back a prior scope's successful custody delete on a later refusal", f do
+      for scope <- [@scope, "scope-2"] do
+        event = Cases.event(Ash.UUID.generate(), %{"binding" => scope})
+        assert {:ok, :accepted} = Cases.publish(f, event)
+        assert :done = Cases.fanout(f, event.id)
+      end
+
+      ledger = Enum.sort_by(Cases.rows(f, :event_log), & &1.payload_ref)
+      stored = Enum.sort_by(Store.rows(f), & &1.ref)
+      Store.refuse_second_delete()
+
+      assert {:error, :payload_custody_unavailable} = prune(f, :event_log)
+      assert_received {:delete, [_], %{scope: first_scope}}
+      assert_received {:delete, [_], %{scope: second_scope}}
+      assert Enum.sort([first_scope, second_scope]) == [@scope, "scope-2"]
+      assert Enum.sort_by(Cases.rows(f, :event_log), & &1.payload_ref) == ledger
+      assert Enum.sort_by(Store.rows(f), & &1.ref) == stored
+
+      assert {:ok, 2} = prune(f, :event_log)
+      assert Cases.rows(f, :event_log) == []
+      refute Enum.any?(Store.rows(f), &(&1.kind == "event_log"))
     end
 
     test "test sends resolve the scoped bytes through the usual attempt", f do
@@ -611,6 +679,14 @@ for {module, sqlite?, host?} <- [
     end
 
     defp damage(f, row, fault), do: Store.fault(f, row.payload_ref, fault)
+
+    defp custody_faults do
+      [
+        {"missing", :payload_custody_missing},
+        {"mismatch", :payload_custody_mismatch},
+        {"unavailable", :payload_custody_unavailable}
+      ]
+    end
 
     defp prune_options, do: [tenant: @tenant, older_than: DateTime.add(DateTime.utc_now(), 1)]
 

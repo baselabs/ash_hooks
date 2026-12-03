@@ -52,6 +52,7 @@ defmodule AshHooks.PayloadCustodyFixtures.Store do
   def fault_next_write(fault), do: Process.put({__MODULE__, :write_fault}, fault)
 
   def pause_next_fetch, do: Process.put({__MODULE__, :pause_fetch}, true)
+  def refuse_second_delete, do: Process.put({__MODULE__, :deletes_until_refusal}, 2)
 
   def store(bytes, context) do
     {repo, observer} = runtime()
@@ -120,10 +121,24 @@ defmodule AshHooks.PayloadCustodyFixtures.Store do
     true = repo.in_transaction?()
     send(observer, {:delete, refs, context})
 
-    Enum.reduce_while(Enum.zip(refs, context.id), :ok, fn {ref, key}, :ok ->
-      row = repo.one!(bound(ref, %{context | id: key}))
-      delete_row(repo, row)
-    end)
+    if refuse_delete?() do
+      {:error, :unavailable}
+    else
+      Enum.reduce_while(Enum.zip(refs, context.id), :ok, fn {ref, key}, :ok ->
+        row = repo.one!(bound(ref, %{context | id: key}))
+        delete_row(repo, row)
+      end)
+    end
+  end
+
+  defp refuse_delete? do
+    case Process.delete({__MODULE__, :deletes_until_refusal}) do
+      nil -> false
+      1 -> true
+      remaining ->
+        Process.put({__MODULE__, :deletes_until_refusal}, remaining - 1)
+        false
+    end
   end
 
   defp delete_row(_repo, %{fault: "refuse_delete"}), do: {:halt, {:error, :unavailable}}

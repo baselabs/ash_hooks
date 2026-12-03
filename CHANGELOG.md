@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Release the ledger transaction before fetching an outbound payload from custody.
 - Dead-letter deliveries whose custody payload is missing or corrupt before queue admission.
 - Delete custody references inside the generated outbound prune actions and roll back when deletion fails.
+- Cover custody fetch failures across fanout, replay, and queue admission, and rollback across prune scopes.
 
 ## [4.3.0] - 2026-12-03
 
