@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Refuse to attach expired custody references before the registry sweep runs.
 - Reject oversized catalog example envelopes at compile time and check encoded
   payload size before allocating the binary.
+- Require the complete, bounded trailer section before accepting a chunked response as complete.
 
 ## [4.0.0] - 2026-12-02
 

@@ -8,6 +8,7 @@ defmodule AshHooks.Http.Engine do
   alias AshHooks.Http.{CertificatePin, CertSan, Headers, Request, Target}
 
   @slice 8 * 1024
+  @max_header_bytes 32_768
   @methods ~w(CONNECT DELETE GET HEAD OPTIONS PATCH POST PUT TRACE)
 
   def init(opts, callback \\ nil, acc \\ nil) do
@@ -151,7 +152,7 @@ defmodule AshHooks.Http.Engine do
         state = %{state | sent: :possible, bytes_sent: byte_size(bytes)}
         checked(send_all(transport, bytes), state)
         state = %{state | phase: :head, last_activity: now()}
-        read_final(transport, "", state.opts[:max_header_bytes] || 32_768, 0, state)
+        read_final(transport, "", header_limit(state), 0, state)
       after
         close(transport)
       end
@@ -313,6 +314,8 @@ defmodule AshHooks.Http.Engine do
     end
   end
 
+  defp header_limit(state), do: state.opts[:max_header_bytes] || @max_header_bytes
+
   defp parse_head(head) do
     [status_line | lines] = String.split(head, "\r\n", trim: false)
 
@@ -393,17 +396,37 @@ defmodule AshHooks.Http.Engine do
         chunked(socket, buffer <> bytes, state)
 
       {index, _} ->
+        rest = binary_part(buffer, index + 2, byte_size(buffer) - index - 2)
+
         case buffer |> binary_part(0, index) |> Integer.parse(16) do
           {0, _} ->
-            done(state, :complete)
+            read_trailers(socket, rest, header_limit(state), state)
 
           {size, _} when size > 0 ->
-            rest = binary_part(buffer, index + 2, byte_size(buffer) - index - 2)
             chunk_data(socket, rest, size, state)
 
           _ ->
             fail(:malformed_chunked, state)
         end
+    end
+  end
+
+  defp read_trailers(socket, buffer, allowance, state) do
+    case :binary.match(buffer, "\r\n") do
+      {0, 2} when allowance >= 2 ->
+        done(state, :complete)
+
+      {index, 2} when index + 2 <= allowance ->
+        size = index + 2
+        rest = binary_part(buffer, size, byte_size(buffer) - size)
+        read_trailers(socket, rest, allowance - size, state)
+
+      :nomatch when byte_size(buffer) < allowance ->
+        {bytes, state} = receive_body(socket, state, :truncated_body)
+        read_trailers(socket, buffer <> bytes, allowance, state)
+
+      _too_large ->
+        fail(:header_block_too_large, state)
     end
   end
 

@@ -593,6 +593,49 @@ defmodule AshHooks.BoundedHttpTest do
                Bounded.request(:get, base <> "/whole", %{}, nil, opts)
     end
 
+    test "chunked framing requires the trailer section's final CRLF" do
+      for partial <- ["", "x-checksum: par", "x-checksum: abc\r\n"] do
+        {base, opts} =
+          scripted_server(
+            send:
+              "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n" <> partial,
+            close: true
+          )
+
+        assert {:error, :truncated_body} = Bounded.request(:get, base, %{}, nil, opts)
+      end
+    end
+
+    test "chunked framing consumes split trailers without adding them to the headers" do
+      {base, opts} =
+        scripted_server(
+          send: "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nx-check",
+          pause: 60,
+          send: "sum: abc\r\nx-other: def\r\n\r\n",
+          close: true
+        )
+
+      assert {:ok, %{status: 200, body: "abc", headers: [{"transfer-encoding", "chunked"}]}} =
+               Bounded.request(:get, base, %{}, nil, opts)
+    end
+
+    test "chunked framing bounds trailer bytes with or without a line ending" do
+      head = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n0\r\n"
+
+      for trailer <- ["x-big: " <> String.duplicate("x", 64), String.duplicate("x-a: b\r\n", 9)] do
+        {base, opts} = scripted_server(send: head <> trailer <> "\r\n", close: true)
+
+        assert {:error, :header_block_too_large} =
+                 Bounded.request(:get, base, %{}, nil, Keyword.put(opts, :max_header_bytes, 64))
+      end
+
+      {base, opts} =
+        scripted_server(send: head <> "x-big: " <> String.duplicate("x", 64), close: true)
+
+      assert {:error, :header_block_too_large} =
+               Bounded.request(:get, base, %{}, nil, Keyword.put(opts, :max_header_bytes, 64))
+    end
+
     test "a size line delivered in a later pull is awaited, not misread" do
       {base, opts} =
         scripted_server(
