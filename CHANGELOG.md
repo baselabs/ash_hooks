@@ -12,12 +12,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Fixed
-
-- Retry SQLite lock contention when opening a key lifecycle transaction, before
-  any writes or lifecycle hooks run. A stale key reference still returns
-  `RolledUnderneath`, and a commit with an unknown outcome is never retried.
-
 ## [4.0.1] - 2026-12-03
 
 ### Changed
@@ -64,6 +58,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   that already selected the subscription can still complete.
 - Fanout admits deliveries page by page and resolves each endpoint once.
   Each completed page renews the lease and restarts the no-progress deadline.
+- Retry SQLite lock contention when opening a key lifecycle transaction, before
+  any writes or lifecycle hooks run. A stale key reference still returns
+  `RolledUnderneath`, and a commit with an unknown outcome is never retried.
 
 ## [4.0.0] - 2026-12-02
 
