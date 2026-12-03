@@ -107,7 +107,7 @@ defmodule AshHooks.PayloadCustody.Storage do
   defp fetch({module, opts}, %resource{} = row, kind, tenant) do
     with {:ok, context} <-
            context(resource, kind, tenant, PrimaryKey.map(row), row.payload_scope, opts) do
-      Phase.run(resource, tenant, fn -> fetch_verified(module, row, context) end)
+      fetch_verified(module, row, context)
     end
   end
 

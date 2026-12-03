@@ -51,6 +51,8 @@ defmodule AshHooks.PayloadCustodyFixtures.Store do
 
   def fault_next_write(fault), do: Process.put({__MODULE__, :write_fault}, fault)
 
+  def pause_next_fetch, do: Process.put({__MODULE__, :pause_fetch}, true)
+
   def store(bytes, context) do
     {repo, observer} = runtime()
     true = repo.in_transaction?()
@@ -79,6 +81,12 @@ defmodule AshHooks.PayloadCustodyFixtures.Store do
   def fetch(ref, context) do
     {repo, observer} = runtime()
     send(observer, {:fetch, ref, context})
+
+    if Process.delete({__MODULE__, :pause_fetch}) do
+      receive do
+        :resume_fetch -> :ok
+      end
+    end
 
     case repo.one(bound(ref, context)) do
       nil ->

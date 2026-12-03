@@ -262,6 +262,36 @@ for {module, sqlite?, host?} <- [
       assert Store.rows(f) == []
     end
 
+    @tag skip: not @sqlite?
+    test "a slow custody fetch leaves the SQLite writer lock available", f do
+      endpoint = Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref())
+      row = admit(f, endpoint)
+      ref = row.payload_ref
+
+      reader =
+        Task.async(fn ->
+          Store.pause_next_fetch()
+          Storage.fetch(row, :delivery, @tenant)
+        end)
+
+      assert_receive {:fetch, ^ref, _}
+      owner = self()
+
+      writer =
+        Task.async(fn ->
+          f.repo.transaction(fn -> send(owner, :custody_writer_acquired) end, mode: :immediate)
+        end)
+
+      try do
+        assert_receive :custody_writer_acquired, 2_000
+      after
+        send(reader.pid, :resume_fetch)
+        assert {:ok, bytes} = Task.await(reader)
+        assert Storage.equal?(row, bytes)
+        assert {:ok, :custody_writer_acquired} = Task.await(writer)
+      end
+    end
+
     test "a refused or corrupt fetch records its bounded outcome and sends no request", f do
       endpoint = Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref())
 

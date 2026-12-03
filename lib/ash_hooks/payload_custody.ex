@@ -14,6 +14,8 @@ defmodule AshHooks.PayloadCustody do
   Store and delete run inside the ledger transaction. To guarantee atomic
   deletion, the custody store must participate in that transaction. A host
   that stores outside the transaction owns orphan cleanup after rollback.
+  Fetch runs after the ledger read and must establish any store-specific
+  tenant context from the callback context.
   """
 
   @type ref :: String.t()
