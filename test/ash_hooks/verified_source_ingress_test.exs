@@ -2370,6 +2370,42 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
           refute_received {:batch_handled, _, _}
         end
 
+        @tag skip: @layer != AshPostgres.DataLayer
+        test "handles a committed receipt-only group before a later group times out", ctx do
+          enroll(ctx, :receipt_members, 1, "10", Members.topic(), :member)
+          enroll(ctx, :receipt_members, 2, "20", Members.topic(), :member)
+
+          owner = self()
+
+          holder =
+            Task.async(fn ->
+              @owner_repo.transaction(fn ->
+                @owner_repo.query!("SELECT id FROM #{@table}_source WHERE tenant_id = 2 FOR UPDATE")
+                send(owner, :second_enrollment_locked)
+
+                receive do
+                  :release_second_enrollment -> :ok
+                end
+              end)
+            end)
+
+          try do
+            assert_receive :second_enrollment_locked, 4_000
+            raw = Jason.encode!([member(20), member(10)])
+            request = %{batch_request(ctx, raw) | route_binding: route(:receipt_members, nil, nil)}
+
+            assert {:ok, %BatchResult{admitted: 1, retryable: 1}} =
+                     Ingress.ingest_batch(ctx.ledger, :receipt_members, raw, request)
+
+            assert_received {:batch_handled, %{"portalId" => 10}, _}
+            assert [%{status: :processed, attempts: 1}] = receipts(ctx, 1)
+            assert [] = receipts(ctx, 2)
+          after
+            send(holder.pid, :release_second_enrollment)
+            assert {:ok, :ok} = Task.await(holder)
+          end
+        end
+
         @tag skip: System.get_env("ASH_HOOKS_NO_OPTIONAL") == "1"
         test "a member interrupted after claim needs a fresh request after the lease expires",
              ctx do

@@ -491,12 +491,11 @@ defmodule AshHooks.Ingress do
         {groups, result, pending}
       end)
 
-    {result, work, 0} =
+    {result, 0} =
       groups
       |> Enum.sort_by(&elem(&1, 0))
-      |> Enum.reduce({result, [], pending}, fn {_key, group}, {result, work, pending} ->
-        {result, accepted} = persist_member_group(request, group, result)
-        work = accepted ++ work
+      |> Enum.reduce({result, pending}, fn {_key, group}, {result, pending} ->
+        {result, work} = persist_member_group(request, group, result)
         pending = pending - length(group.members)
         progress.(result, pending + length(work))
 
@@ -506,15 +505,16 @@ defmodule AshHooks.Ingress do
           %{}
         )
 
-        {result, work, pending}
+        result = handle_admitted_members(request, Enum.reverse(work), result, pending, progress)
+        {result, pending}
       end)
 
-    handle_admitted_members(request, Enum.reverse(work), result, progress)
+    {:ok, result}
   end
 
-  defp handle_admitted_members(_request, [], result, _progress), do: {:ok, result}
+  defp handle_admitted_members(_request, [], result, _pending, _progress), do: result
 
-  defp handle_admitted_members(request, [item | rest], result, progress) do
+  defp handle_admitted_members(request, [item | rest], result, pending, progress) do
     {member, delivery, ref, outcome} = item
 
     env = %{
@@ -535,8 +535,8 @@ defmodule AshHooks.Ingress do
         _ -> BatchResult.add(result, :dependency_unavailable, 1)
       end
 
-    progress.(result, length(rest))
-    handle_admitted_members(request, rest, result, progress)
+    progress.(result, pending + length(rest))
+    handle_admitted_members(request, rest, result, pending, progress)
   end
 
   defp resolve_member_source(
