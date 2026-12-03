@@ -53,18 +53,19 @@ defmodule AshHooks.Verifiers.OutboundPayloads do
   end
 
   defp verify_example!(contract, owner, path) do
-    with {:ok, data} <- Payload.example(contract) do
-      case Payload.encode(contract, data, @example_timestamp) do
-        {:ok, _bytes} ->
-          :ok
+    case Payload.example(contract) do
+      {:ok, data} ->
+        case Payload.encode(contract, data, @example_timestamp) do
+          {:ok, _bytes} ->
+            :ok
 
-        {:error, :invalid_payload_data} ->
-          raise DslError,
-            module: owner,
-            path: path,
-            message: "catalog example's encoded envelope exceeds the payload size limit"
-      end
-    else
+          {:error, :invalid_payload_data} ->
+            raise DslError,
+              module: owner,
+              path: path,
+              message: "catalog example's encoded envelope exceeds the payload size limit"
+        end
+
       {:error, :invalid_payload_data} ->
         raise DslError,
           module: owner,
