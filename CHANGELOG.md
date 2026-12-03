@@ -12,6 +12,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Retry SQLite lock contention when opening a key lifecycle transaction, before
+  any writes or lifecycle hooks run. A stale key reference still returns
+  `RolledUnderneath`, and a commit with an unknown outcome is never retried.
+
 ## [4.0.1] - 2026-12-03
 
 ### Changed

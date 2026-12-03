@@ -5,9 +5,11 @@
 defmodule AshHooks.InboundSourceTest do
   use ExUnit.Case, async: false
   alias AshHooks.Errors.Unknown.{ReplayStoreUnavailable, UnknownError}
+  alias AshHooks.InboundSource
   alias AshHooks.Test.InboundSourceCases, as: Cases
   alias AshHooks.Test.KeyIssuingCases
   alias AshHooks.Test.KeyLifecycleHookCases
+  alias AshHooks.Test.KeyRegistryCases
   alias AshHooks.Test.RegistryOtherRepo
 
   setup_all do
@@ -38,14 +40,7 @@ defmodule AshHooks.InboundSourceTest do
     {:ok, _, disclosure} = Cases.create_signed_time(ctx)
     body = signed_body()
     owner = self()
-    %{rows: [[timeout]]} = ctx.repo.query!("PRAGMA busy_timeout")
-    ctx.repo.query!("PRAGMA busy_timeout = 50")
-    on_exit(fn -> ctx.repo.query!("PRAGMA busy_timeout = #{timeout}") end)
-
-    start_supervised!(
-      {RegistryOtherRepo,
-       database: ctx.repo.config()[:database], pool_size: 1, journal_mode: :wal}
-    )
+    instance = KeyRegistryCases.start_contending_repo(ctx.repo)
 
     gate_admission(fn ->
       send(owner, {:verified, self()})
@@ -55,38 +50,53 @@ defmodule AshHooks.InboundSourceTest do
       end
     end)
 
-    handler = {__MODULE__, make_ref()}
-
-    :ok =
-      :telemetry.attach(
-        handler,
-        ctx.repo.config()[:telemetry_prefix] ++ [:query],
-        fn
-          _, _, %{result: {:error, %Exqlite.Error{message: message}}}, sink ->
-            if String.downcase(message) in ["database busy", "database is locked"],
-              do: send(sink, :admission_busy)
-
-          _, _, _, _ ->
-            :ok
-        end,
-        owner
-      )
-
-    on_exit(fn -> :telemetry.detach(handler) end)
-
     request =
-      Task.async(fn -> Cases.ingest(ctx, disclosure, source: :signed_time, body: body) end)
+      Task.async(fn ->
+        ctx.repo.put_dynamic_repo(instance)
+        Cases.ingest(ctx, disclosure, source: :signed_time, body: body)
+      end)
 
     assert_receive {:verified, ingress}, 5_000
     assert ingress == request.pid
 
-    RegistryOtherRepo.transaction(fn ->
-      RegistryOtherRepo.query!("UPDATE #{ctx.source_table} SET paused = paused")
-      send(ingress, :admit)
-      assert_receive :admission_busy, 5_000
-    end)
+    ctx.repo.transaction(
+      fn ->
+        send(ingress, :admit)
+        assert_receive {:sqlite_begin_busy, ^ingress}, 5_000
+      end,
+      mode: :immediate
+    )
 
     assert {:ok, :created, %{status: :processed}} = Task.await(request, 5_000)
+  end
+
+  test "a lifecycle write preserves the storage error when SQLite remains busy", ctx do
+    {:ok, original, _} = Cases.create(ctx)
+
+    {:ok, rolled, _} =
+      InboundSource.roll_secret(original, tenant: 17, generate: original.secret_kind)
+
+    instance = KeyRegistryCases.start_contending_repo(ctx.repo)
+
+    assert {:ok, {:error, %Ash.Error.Unknown{}}} =
+             ctx.repo.transaction(
+               fn ->
+                 task =
+                   Task.async(fn ->
+                     ctx.repo.put_dynamic_repo(instance)
+                     InboundSource.expire_previous_secret(rolled, tenant: 17)
+                   end)
+
+                 pid = task.pid
+                 assert_receive {:sqlite_begin_busy, ^pid}, 5_000
+                 assert_receive {:sqlite_begin_busy, ^pid}, 5_000
+                 Task.await(task, 10_000)
+               end,
+               mode: :immediate
+             )
+
+    assert {:ok, %{previous_secret_ref: nil}} =
+             InboundSource.expire_previous_secret(rolled, tenant: 17)
   end
 
   test "local receipt admission contains a lost source commit reply", ctx do

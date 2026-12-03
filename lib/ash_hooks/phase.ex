@@ -7,6 +7,7 @@ defmodule AshHooks.Phase do
 
   alias Ash.Error.Unknown.UnknownError
   alias Ash.Scope.ToOpts
+  alias AshHooks.Contention
   alias Spark.Options.ValidationError
 
   @read_options [:action, :actor, :authorize?, :context, :scope, :tracer]
@@ -68,13 +69,14 @@ defmodule AshHooks.Phase do
     end
   end
 
-  def run(input, tenant, operation) when is_function(operation, 1) do
-    query = Ash.Query.new(input)
-    run(query.resource, tenant, fn -> operation.(query(query)) end)
-  end
+  def run(resources, tenant, operation)
+      when is_function(operation, 0) or is_function(operation, 1),
+      do: run(resources, tenant, operation, [])
 
-  def run(resources, tenant, operation) when is_function(operation, 0),
-    do: run(resources, tenant, operation, [])
+  def run(input, tenant, operation, opts) when is_function(operation, 1) do
+    query = Ash.Query.new(input)
+    run(query.resource, tenant, fn -> operation.(query(query)) end, opts)
+  end
 
   def run(resources, tenant, operation, opts) do
     resources = Enum.filter(List.wrap(resources), &Ash.DataLayer.can?(:transact, &1))
@@ -89,13 +91,23 @@ defmodule AshHooks.Phase do
   # The reason of an Ash.transact names no resource, so the repository's
   # transaction-begin callback cannot convert the tenant itself. Every
   # resource in the phase converts the caller's tenant; they must agree.
-  defp transact(resources, tenant, operation, opts) do
+  defp transact([resource | _] = resources, tenant, operation, opts) do
     joined? = Enum.any?(resources, &Ash.DataLayer.in_transaction?/1)
+    {retry_begin?, opts} = Keyword.pop(opts, :retry_begin?, false)
 
     with {:ok, key} <- tenant_key(resources, tenant) do
-      resources
-      |> Ash.transact(fn -> result(operation.(), joined?) end, [tenant: key] ++ opts)
-      |> transacted(joined?)
+      transaction = fn body -> Ash.transact(resources, body, [tenant: key] ++ opts) end
+      body = fn -> result(operation.(), joined?) end
+
+      result =
+        if retry_begin? and not joined? and
+             Ash.DataLayer.data_layer(resource) == AshSqlite.DataLayer do
+          Contention.retry_transaction_begin(transaction, body)
+        else
+          transaction.(body)
+        end
+
+      transacted(result, joined?)
     end
   end
 
@@ -126,8 +138,8 @@ defmodule AshHooks.Phase do
   defp original_error(%UnknownError{field: __MODULE__, value: error}), do: error
   defp original_error(error), do: error
 
-  def bulk(input, tenant, operation) do
-    case run(input, tenant, operation) do
+  def bulk(input, tenant, operation, opts \\ []) do
+    case run(input, tenant, operation, opts) do
       {:error, error} -> %Ash.BulkResult{status: :error, errors: [error]}
       result -> result
     end

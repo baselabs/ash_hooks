@@ -5,7 +5,7 @@
 defmodule AshHooks.Test.KeyRegistryCases do
   @moduledoc false
   import ExUnit.Assertions
-  import ExUnit.Callbacks, only: [on_exit: 1]
+  import ExUnit.Callbacks, only: [on_exit: 1, start_supervised!: 1]
   alias Ash.Resource.Info
   alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.KeyRegistry
@@ -154,6 +154,38 @@ defmodule AshHooks.Test.KeyRegistryCases do
     Process.delete(:registry_destroy_answers)
     :ok
   end
+
+  def start_contending_repo(repo) do
+    instance = start_supervised!({repo, name: nil, busy_timeout: 0})
+    %{rows: [[1]]} = Ecto.Adapters.SQL.query!(instance, "SELECT 1")
+    handler = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        repo.config()[:telemetry_prefix] ++ [:query],
+        &__MODULE__.observe_busy_begin/4,
+        self()
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+    instance
+  end
+
+  def observe_busy_begin(
+        _event,
+        _measurements,
+        %{
+          result:
+            {:error, %Exqlite.Error{statement: "BEGIN IMMEDIATE TRANSACTION", message: message}}
+        },
+        sink
+      )
+      when message in ["database busy", "database is locked"] do
+    send(sink, {:sqlite_begin_busy, self()})
+  end
+
+  def observe_busy_begin(_event, _measurements, _metadata, _sink), do: :ok
 
   def schema(ctx) do
     if ctx.storage == :sqlite, do: assert(ctx.repo.min_sqlite_version().major == 3)

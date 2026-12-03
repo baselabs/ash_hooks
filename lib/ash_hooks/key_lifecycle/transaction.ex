@@ -53,7 +53,9 @@ defmodule AshHooks.KeyLifecycle.Transaction do
     query = if lock?, do: lock(query), else: query
 
     # Internal consistency read. The owner write runs under caller policy.
-    Phase.run(query, tenant, &Ash.read_one(&1, authorize?: false, tenant: tenant))
+    Phase.run(query, tenant, &Ash.read_one(&1, authorize?: false, tenant: tenant),
+      retry_begin?: true
+    )
   end
 
   def atomic_write(query, action, params, opts, context \\ %{}) do
@@ -170,14 +172,19 @@ defmodule AshHooks.KeyLifecycle.Transaction do
     completed = make_ref()
 
     try do
-      Phase.run(resources(resource), opts[:tenant], fn ->
-        with :ok <- Hooks.before(resource, record, operation, opts),
-             {:ok, updated, retired} <- body.(),
-             :ok <- Hooks.after_write(resource, record, operation, updated, retired, opts) do
-          Process.put(completed, true)
-          {:ok, updated}
-        end
-      end)
+      Phase.run(
+        resources(resource),
+        opts[:tenant],
+        fn ->
+          with :ok <- Hooks.before(resource, record, operation, opts),
+               {:ok, updated, retired} <- body.(),
+               :ok <- Hooks.after_write(resource, record, operation, updated, retired, opts) do
+            Process.put(completed, true)
+            {:ok, updated}
+          end
+        end,
+        retry_begin?: true
+      )
       |> policy_class()
     rescue
       error ->

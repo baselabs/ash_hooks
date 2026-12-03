@@ -377,7 +377,8 @@ defmodule AshHooks.KeyLifecycle do
           return_errors?: true,
           strategy: [:atomic],
           tenant: tenant
-        )
+        ),
+        retry_begin?: true
       )
 
     case result do
@@ -427,7 +428,9 @@ defmodule AshHooks.KeyLifecycle do
 
     with :ok <- Storage.check(Storage.registry(resource), resource),
          {:ok, rows} <-
-           AshHooks.Phase.run(query, tenant, &Ash.read(&1, authorize?: false, tenant: tenant)) do
+           AshHooks.Phase.run(query, tenant, &Ash.read(&1, authorize?: false, tenant: tenant),
+             retry_begin?: true
+           ) do
       Enum.reduce_while(rows, {:ok, 0}, &expire_candidate(&1, &2, fields, tenant, now, opts))
     end
   end

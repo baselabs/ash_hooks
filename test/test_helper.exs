@@ -4,8 +4,8 @@
 
 # Test bootstrap: the fenced-ledger tests run on a real sqlite unique index
 # (probe 2026-08-21: ETS cannot express storage-level uniqueness or
-# conditional-update atomicity). One throwaway db per run, WAL on so
-# concurrent writers serialize instead of erroring; per-test-file tables are
+# conditional-update atomicity). One throwaway db per run, with WAL and a
+# busy timeout so writers can wait for the lock. Per-test-file tables are
 # created by each file's setup.
 
 db_path = Path.join(System.tmp_dir!(), "ash_hooks_test_#{Ash.UUID.generate()}.sqlite3")

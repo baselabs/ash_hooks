@@ -59,7 +59,9 @@ defmodule AshHooks.KeyRegistry.Storage do
 
   def phase(registry, owner, tenant, fun) do
     with :ok <- check(registry, owner) do
-      AshHooks.Phase.run([owner, registry], tenant, fn -> phase_result(fun.()) end)
+      AshHooks.Phase.run([owner, registry], tenant, fn -> phase_result(fun.()) end,
+        retry_begin?: true
+      )
     end
   end
 

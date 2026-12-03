@@ -490,7 +490,7 @@ defmodule AshHooks.Test.InboundSourceCases do
   def concurrent_rolls(ctx) do
     {:ok, row, _} = create(ctx)
 
-    race([
+    KeyIssuingCases.race(ctx, [
       fn -> InboundSource.roll_secret(row, tenant: 17, generate: @kind) end,
       fn -> InboundSource.roll_secret(row, tenant: 17, generate: @kind) end
     ])
@@ -527,7 +527,7 @@ defmodule AshHooks.Test.InboundSourceCases do
   def concurrent_reissue_roll(ctx) do
     {:ok, row, _} = create(ctx)
 
-    race([
+    KeyIssuingCases.race(ctx, [
       fn -> InboundSource.reissue_secret(row, tenant: 17) end,
       fn -> InboundSource.roll_secret(row, tenant: 17, generate: @kind) end
     ])
@@ -1836,12 +1836,6 @@ defmodule AshHooks.Test.InboundSourceCases do
       lease_expires_at: Keyword.get(opts, :lease, DateTime.add(DateTime.utc_now(), -60))
     })
     |> Ash.create!(authorize?: false)
-  end
-
-  defp race(operations) do
-    results = operations |> Enum.map(&Task.async/1) |> Enum.map(&Task.await(&1, 15_000))
-    assert Enum.count(results, &match?({:ok, _, _}, &1)) == 1
-    assert Enum.count(results, &match?({:error, %RolledUnderneath{}}, &1)) == 1
   end
 
   defp plug(ctx, body, opts \\ []) do

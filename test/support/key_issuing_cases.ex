@@ -583,7 +583,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
   def concurrent_rolls(ctx) do
     {:ok, owner, _} = create(ctx)
 
-    race([
+    race(ctx, [
       fn -> Endpoint.roll_secret(owner, tenant: 17, generate: @kind) end,
       fn -> Endpoint.roll_secret(owner, tenant: 17, generate: @kind) end
     ])
@@ -669,7 +669,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
   def concurrent_reissue_roll(ctx) do
     {:ok, owner, _} = create(ctx)
 
-    race([
+    race(ctx, [
       fn -> Endpoint.reissue_secret(owner, tenant: 17) end,
       fn -> Endpoint.roll_secret(owner, tenant: 17, generate: @kind) end
     ])
@@ -1327,8 +1327,33 @@ defmodule AshHooks.Test.KeyIssuingCases do
     "whpk_" <> Base.encode64(public)
   end
 
-  defp race(operations) do
-    results = operations |> Enum.map(&Task.async/1) |> Enum.map(&Task.await(&1, 15_000))
+  def race(%{storage: :sqlite, repo: repo}, [first, second]) do
+    instance = KeyRegistryCases.start_contending_repo(repo)
+
+    # Hold the writer lock until the contender has actually failed to begin.
+    {:ok, tasks} =
+      repo.transaction(
+        fn ->
+          contender =
+            Task.async(fn ->
+              repo.put_dynamic_repo(instance)
+              first.()
+            end)
+
+          pid = contender.pid
+          assert_receive {:sqlite_begin_busy, ^pid}, 5_000
+          [contender, Task.async(second)]
+        end,
+        mode: :immediate
+      )
+
+    assert_race(tasks)
+  end
+
+  def race(_ctx, operations), do: operations |> Enum.map(&Task.async/1) |> assert_race()
+
+  defp assert_race(tasks) do
+    results = Enum.map(tasks, &Task.await(&1, 15_000))
     assert Enum.count(results, &match?({:ok, _, _}, &1)) == 1
     assert Enum.count(results, &match?({:error, %RolledUnderneath{}}, &1)) == 1
   end
