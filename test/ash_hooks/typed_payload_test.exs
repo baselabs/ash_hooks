@@ -685,8 +685,11 @@ defmodule AshHooks.TypedPayloadTest do
       assert_receive {:trace_delivered, ^pid, ^ref}, 1_000
       assert_received {:trace, ^pid, :return_from, {Jason, :encode, 2}, {:ok, "\"trace probe\""}}
 
-      refute_received {:trace, ^pid, :return_from, {Jason, :encode, 2}, {:ok, bytes}}
-                      when byte_size(bytes) > cap
+      refute_received(
+        {:trace, ^pid, :return_from, {Jason, :encode, 2}, {:ok, bytes}}
+        when byte_size(bytes) > cap,
+        "Jason produced an oversized payload binary"
+      )
     after
       :trace.session_destroy(session)
     end
