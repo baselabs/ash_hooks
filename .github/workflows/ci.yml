@@ -47,8 +47,6 @@ jobs:
       # .github/covering.toml declares this job's commands; the covering
       # command runs them first, in the same order.
       GATE_CLASS: edit-computable
-      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when the pinned Elixir includes the build-lock port fix (elixir-lang/elixir#15765).
-      MIX_ENV: test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,6 +67,9 @@ jobs:
       - name: Check covering parity
         run: python3 scripts/covering_parity.py check
       - name: Check the candidate before building it
+        env:
+          MIX_OS_CONCURRENCY_LOCK: "0" # Remove when the pinned Elixir includes the build-lock port fix (elixir-lang/elixir#15765).
+          MIX_ENV: "test"
         run: bash scripts/check-edit.sh
       - name: Scan tracked files with the private confidentiality policy
         env:

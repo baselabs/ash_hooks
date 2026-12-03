@@ -58,10 +58,3 @@ job = "gate"
 step = "Scan tracked files with the private confidentiality policy"
 reason = "Reads the private confidentiality policy from a CI secret; Quick runs the same scan before covering."
 
-[[ignore_env]]
-name = "MIX_ENV"
-reason = "The job runs in the test environment; mix covering_tests refuses any other."
-
-[[ignore_env]]
-name = "MIX_OS_CONCURRENCY_LOCK"
-reason = "Runner workaround for the Mix build-lock port; it changes no check result."
