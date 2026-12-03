@@ -6,12 +6,13 @@ defmodule AshHooks.Outbound.Message do
   @moduledoc """
   An encoded outbound representation passed to enqueue callbacks.
 
-  The delivery row owns the message ID, selected version and exact bytes.
-  Older delivery rows may have an unknown version. A message reconstructed
-  from a delivery has empty metadata.
+  The delivery row owns the message ID, selected version and payload
+  identity. The callback receives the exact bytes. Older rows may have an
+  unknown version. A message reconstructed from a delivery has empty metadata.
   """
 
-  alias AshHooks.{Event, Info, Payload}
+  alias AshHooks.{Event, Payload}
+  alias AshHooks.PayloadCustody.Storage
   alias AshHooks.Type.EventType
 
   defstruct [:id, :fact_id, :type, :version, :payload, metadata: %{}]
@@ -33,11 +34,10 @@ defmodule AshHooks.Outbound.Message do
   end
 
   @doc false
-  def delivery(row) do
-    payload = Map.fetch!(row, Info.payload_attribute(row.__struct__))
-
+  def delivery(row, tenant) do
     with {:ok, id} <- Event.validate_id(row.event_uuid),
          true <- EventType.valid?(row.event_type),
+         {:ok, payload} <- Storage.fetch(row, :delivery, tenant),
          true <- is_binary(payload) and byte_size(payload) > 0 do
       {:ok,
        %__MODULE__{
@@ -54,13 +54,13 @@ defmodule AshHooks.Outbound.Message do
   end
 
   @doc false
-  def publication(row, metadata) do
+  def publication(row, metadata, bytes) do
     %__MODULE__{
       id: row.event_uuid,
       fact_id: row.fact_id,
       type: row.event_type,
       version: row.version,
-      payload: row.payload,
+      payload: bytes,
       metadata: metadata
     }
   end

@@ -88,6 +88,7 @@ defmodule AshHooks.Dispatcher do
   alias AshHooks.Errors.Unknown.UnknownError
   alias AshHooks.Outbound.Message
   alias AshHooks.OutboundOutbox.Metadata
+  alias AshHooks.PayloadCustody.Storage
   alias AshHooks.Subscription.Query
   alias AshHooks.Type.EventType
   alias Spark.Dsl.Extension
@@ -171,6 +172,7 @@ defmodule AshHooks.Dispatcher do
            ),
          {:ok, message, decoded_base} <-
            represent(identity, event, entity, contracts, deliv_mod, tenant),
+         {:ok, scope} <- payload_scope(identity, deliv_mod, message, opts),
          keys = Enum.uniq([:endpoint_id | Ash.Resource.Info.primary_key(subs_mod)]),
          query =
            subs_mod
@@ -182,10 +184,11 @@ defmodule AshHooks.Dispatcher do
         source: OutboundBinding.source(resource, name, endpoint_mod),
         route: route,
         contracts: contracts,
-        decoded_base: decoded_base
+        decoded_base: decoded_base,
+        payload_scope: scope
       }
 
-      record_dispatched_event(entity, message, binding.source, tenant)
+      record_dispatched_event(entity, message, binding, tenant)
 
       dispatch = &dispatch_one(deliv_mod, message, &1, opts, entity, binding, tenant)
 
@@ -198,6 +201,12 @@ defmodule AshHooks.Dispatcher do
       dispatch_pages(query, Enum.reverse(keys), tenant, page, admit, progress, {nil, {[], []}})
     end
   end
+
+  defp payload_scope({:wire, _decoded_base}, _deliveries, _message, opts),
+    do: {:ok, opts[:payload_scope]}
+
+  defp payload_scope(:fact, deliveries, message, _opts),
+    do: Storage.scope(Storage.config(deliveries, :delivery), message.metadata)
 
   defp represent(
          {:wire, decoded_base},
@@ -225,7 +234,7 @@ defmodule AshHooks.Dispatcher do
   # The event log: exactly one row per dispatched event, best-effort; a
   # failed log write never stops the fanout (the delivery ledger remains
   # the delivery contract); it surfaces as telemetry instead.
-  defp record_dispatched_event(entity, event, source, tenant) do
+  defp record_dispatched_event(entity, event, binding, tenant) do
     case Map.get(entity, :events) do
       nil ->
         :ok
@@ -235,10 +244,12 @@ defmodule AshHooks.Dispatcher do
           event_uuid: event.id,
           fact_id: event.fact_id,
           event_type: event.type,
-          dispatch_source: source,
-          version: event.version || entity.version,
-          payload: event.payload
+          dispatch_source: binding.source,
+          version: event.version || entity.version
         }
+
+        storage = Storage.input(events_mod, :event_log, event.payload, binding.payload_scope)
+        input = Map.merge(input, storage)
 
         input =
           if Extension.get_opt(events_mod, [:outbound_event], :replay_context, :off) == :on do
@@ -433,13 +444,15 @@ defmodule AshHooks.Dispatcher do
       signing_mode: mode,
       dispatch_source: binding.source,
       dispatch_route: binding.route,
-      payload: payload
+      payload: payload,
+      payload_scope: binding.payload_scope
     }
   end
 
   defp insert_delivery(deliv_mod, input, tenant) do
     {payload, input} = Map.pop!(input, :payload)
-    input = Map.put(input, Info.payload_attribute(deliv_mod), payload)
+    {scope, input} = Map.pop!(input, :payload_scope)
+    input = Map.merge(input, Storage.input(deliv_mod, :delivery, payload, scope))
 
     if Info.writable_id?(deliv_mod) and Ash.Resource.Info.primary_key(deliv_mod) == [:id] do
       dispatch_with_supplied_id(deliv_mod, input, tenant)
@@ -510,7 +523,7 @@ defmodule AshHooks.Dispatcher do
     do: enqueue_dispatch(deliv_mod, row, [enqueue: enqueue], tenant)
 
   defp enqueue_dispatch(deliv_mod, row, opts, tenant) do
-    case enqueue_result(opts[:enqueue], row) do
+    case enqueue_result(opts[:enqueue], row, tenant) do
       :ok ->
         %{status: :created, error: nil}
 
@@ -553,7 +566,7 @@ defmodule AshHooks.Dispatcher do
               reconcile_enqueue_result(
                 deliv_mod,
                 claimed,
-                enqueue_result(opts[:enqueue], claimed),
+                enqueue_result(opts[:enqueue], claimed, tenant),
                 tenant
               )
 
@@ -584,10 +597,10 @@ defmodule AshHooks.Dispatcher do
   end
 
   @doc false
-  def enqueue_result(nil, _row), do: :deferred
+  def enqueue_result(nil, _row, _tenant), do: :deferred
 
-  def enqueue_result(enqueuer, row) when is_function(enqueuer, 2) do
-    with {:ok, message} <- Message.delivery(row) do
+  def enqueue_result(enqueuer, row, tenant) when is_function(enqueuer, 2) do
+    with {:ok, message} <- Message.delivery(row, tenant) do
       case safe_enqueuer(enqueuer, row, message) do
         :ok -> :ok
         {:error, reason} -> {:error, error_string(reason)}
@@ -596,8 +609,8 @@ defmodule AshHooks.Dispatcher do
     end
   end
 
-  def enqueue_result({m, f}, row) when is_atom(m) and is_atom(f) do
-    enqueue_result(&apply(m, f, [&1, &2]), row)
+  def enqueue_result({m, f}, row, tenant) when is_atom(m) and is_atom(f) do
+    enqueue_result(&apply(m, f, [&1, &2]), row, tenant)
   end
 
   defp safe_enqueuer(enqueuer, row, event) do
@@ -1133,7 +1146,7 @@ defmodule AshHooks.Dispatcher do
     reconcile_enqueue_result(
       deliv_mod,
       claimed,
-      enqueue_result(opts[:enqueue], claimed),
+      enqueue_result(opts[:enqueue], claimed, tenant),
       tenant
     )
   end

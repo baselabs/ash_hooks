@@ -5,9 +5,9 @@
 defmodule AshHooks.OutboundEvent do
   @moduledoc """
   Turns the consumer's resource into the outbound EVENT log: exactly one
-  row per dispatched event (its id, type, declared payload version, time,
-  and exact payload bytes), recorded whether or not any endpoint was
-  enabled (or existed), with its own retention.
+  row per dispatched event, with its ID, type, declared payload version,
+  time, and payload storage fields. The log records events independently
+  of endpoint availability and has its own retention.
 
 
   <!-- not-run: These fragments require a host event resource and the enclosing producer declaration. -->
@@ -29,8 +29,9 @@ defmodule AshHooks.OutboundEvent do
   is the source of record for what was EMITTED, the answer behind "what
   did we send, ever, that endpoint X never received?".
 
-  Rows carry the exact payload bytes you dispatched; govern read access
-  with your own policies. The resource needs `timestamps()` (the event's
+  Rows carry the dispatched bytes or a payload custody reference and
+  integrity fields. Govern read access with your own policies.
+  The resource needs `timestamps()` (the event's
   time is `inserted_at`), and your migration carries the table plus the
   `unique_event` index on `[:event_uuid]`.
 
@@ -57,6 +58,7 @@ defmodule AshHooks.OutboundEvent do
   alias AshHooks.Outbound.Message
   alias AshHooks.OutboundOutbox.Metadata
   alias AshHooks.Payload
+  alias AshHooks.PayloadCustody.Storage
   alias Spark.Dsl.Extension
 
   # ────────────────────────── queries + retention ──────────────────────────
@@ -181,33 +183,20 @@ defmodule AshHooks.OutboundEvent do
 
   defp prune_batches(resource, older_than, tenant, batch_size, total)
        when is_integer(batch_size) and batch_size > 0 and batch_size <= 5_000 do
-    result =
-      AshHooks.Phase.bulk(
-        resource
-        |> Ash.Query.filter(inserted_at < ^older_than)
-        |> Ash.Query.limit(batch_size),
-        tenant,
-        &Ash.bulk_destroy(&1, :prune, %{},
-          authorize?: false,
-          return_records?: true,
-          return_errors?: true,
-          strategy: [:atomic],
-          tenant: tenant
-        )
-      )
+    query =
+      resource
+      |> Ash.Query.filter(inserted_at < ^older_than)
+      |> Ash.Query.limit(batch_size)
 
-    case result do
-      %Ash.BulkResult{status: :success, records: []} ->
-        {:ok, total}
-
-      %Ash.BulkResult{status: :success, records: rows} when length(rows) < batch_size ->
+    case Storage.prune(query, :event_log, tenant) do
+      {:ok, rows} when length(rows) < batch_size ->
         {:ok, total + length(rows)}
 
-      %Ash.BulkResult{status: :success, records: rows} ->
+      {:ok, rows} ->
         prune_batches(resource, older_than, tenant, batch_size, total + length(rows))
 
-      %Ash.BulkResult{} = result ->
-        {:error, List.first(result.errors || []) || result}
+      {:error, _reason} = error ->
+        error
     end
   end
 
@@ -384,7 +373,7 @@ defmodule AshHooks.OutboundEvent do
 
     with {:match, endpoint} <-
            Dispatcher.resolve_endpoint(endpoint.__struct__, endpoint_id, tenant),
-         {:ok, event, context} <- replay_event(logged),
+         {:ok, event, context} <- replay_event(logged, tenant),
          {:ok, subscription, version, mode} <-
            Dispatcher.replay_subscription(entity, endpoint, event, context, tenant, contracts),
          {:ok, payload} <- Catalog.render(event, entity, contracts, version, tenant) do
@@ -393,6 +382,7 @@ defmodule AshHooks.OutboundEvent do
       else
         event = %{event | payload: payload, version: version}
         selection = {subscription, mode}
+        opts = Keyword.put(opts, :payload_scope, Map.get(logged, :payload_scope))
         persist_replay(deliveries, endpoint, selection, event, requested_by, opts, tenant)
       end
     else
@@ -434,7 +424,7 @@ defmodule AshHooks.OutboundEvent do
     end
   end
 
-  defp replay_event(%resource{} = logged) do
+  defp replay_event(%resource{} = logged, tenant) do
     context =
       case {AshHooks.OutboundEvent.Info.outbound_event_replay_context!(resource),
             Map.get(logged, :replay_context)} do
@@ -442,7 +432,9 @@ defmodule AshHooks.OutboundEvent do
         _ -> nil
       end
 
-    {:ok, Message.publication(logged, decode_metadata(context)), context}
+    with {:ok, bytes} <- Storage.fetch(logged, :event_log, tenant) do
+      {:ok, Message.publication(logged, decode_metadata(context), bytes), context}
+    end
   end
 
   defp decode_metadata(%{metadata_json: encoded}) when is_binary(encoded) do
@@ -534,7 +526,7 @@ defmodule AshHooks.OutboundEvent do
         dispatch_source: opts[:dispatch_source],
         dispatch_route: opts[:dispatch_route]
       }
-      |> Map.put(AshHooks.Info.payload_attribute(deliveries), event.payload)
+      |> Map.merge(Storage.input(deliveries, :delivery, event.payload, opts[:payload_scope]))
 
     changeset =
       Ash.Changeset.for_create(deliveries, :dispatch, input, authorize?: false, tenant: tenant)
@@ -632,6 +624,11 @@ defmodule AshHooks.OutboundEvent do
     name: :outbound_event,
     describe: "Configuration of the outbound event log.",
     schema: [
+      payload_custody: [
+        type: {:tuple, [:atom, :keyword_list]},
+        doc:
+          "Host payload custody as {module, options}. Options may name a routing metadata key with :scope."
+      ],
       replay_context: [
         type: {:in, [:off, :on]},
         default: :off,
@@ -647,5 +644,9 @@ defmodule AshHooks.OutboundEvent do
       AshHooks.OutboundEvent.Transformers.AddEventIdentity,
       AshHooks.OutboundEvent.Transformers.AddEventActions
     ],
-    verifiers: [AshHooks.Verifiers.InjectedAttributes, AshHooks.Verifiers.MultitenancyNoBypass]
+    verifiers: [
+      AshHooks.Verifiers.InjectedAttributes,
+      AshHooks.PayloadCustody.Verifier,
+      AshHooks.Verifiers.MultitenancyNoBypass
+    ]
 end

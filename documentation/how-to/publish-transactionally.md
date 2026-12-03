@@ -59,7 +59,9 @@ Ash invalid error. The action rolls back. Direct calls to `AshHooks.publish/4`
 return `{:ok, :accepted}`, `{:ok, :duplicate}`, or `{:error, reason}`. In an
 enclosing transaction on another resource, supply `:caller_resource` and
 the `:dynamic_repo` when selecting a dynamic instance. The outbox and
-producer must share the connection, repository, and instance.
+producer must share the connection, repository, and instance. With
+[payload custody](payload-custody.md), the publish transaction writes the
+outbox reference and integrity fields and invokes the host store.
 
 When opening a SQLite write transaction directly with the repository,
 pass `mode: :immediate`. Publication reads the accepted version before its

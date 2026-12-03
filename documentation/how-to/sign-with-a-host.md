@@ -18,6 +18,8 @@ with `delivery`, `endpoint`, `attempt`, `event_id`, `tenant` and `custody_tenant
 Native signatures and `delivery_headers` are already present. The callback runs
 outside package database phases and inside the common attempt deadline.
 Dispatch, generated workers, test sends, resends and replay all use this path.
+With [payload custody](payload-custody.md), the claimed attempt fetches and
+checks its body before native or host signing.
 
 Return a nonempty ordered list of new header lines and metadata containing
 `key_refs` in `{:ok, headers, %{key_refs: refs}}`. Supply one to eight

@@ -6,6 +6,8 @@ defmodule AshHooks.OutboundOutbox.Notifier do
   @moduledoc false
   use Ash.Notifier
 
+  alias AshHooks.PayloadCustody.Storage
+
   @impl true
   def notify(%{action: %{name: :publish}, data: row, changeset: changeset}) do
     unless Ash.DataLayer.in_transaction?(row.__struct__) do
@@ -25,19 +27,23 @@ defmodule AshHooks.OutboundOutbox.Notifier do
       :dispatch_source,
       :dispatch_route,
       :event_type,
-      :payload,
       :metadata,
       :format_version
     ]
 
     submitted = Map.new(keys, &{&1, Ash.Changeset.get_attribute(changeset, &1)})
 
-    if Map.take(row, keys) === submitted do
+    if Map.take(row, keys) === submitted and matching_payload?(row, changeset) do
       AshHooks.Outbox.emit(:publish, row, outcome, changeset.tenant)
       if outcome == :accepted and row.state == :pending, do: trigger(row, changeset.tenant)
     end
 
     :ok
+  end
+
+  defp matching_payload?(row, changeset) do
+    field = if Storage.config(row.__struct__, :outbox), do: :payload_sha256, else: :payload
+    Map.fetch!(row, field) === Ash.Changeset.get_attribute(changeset, field)
   end
 
   defp trigger(row, tenant) do

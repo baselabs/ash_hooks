@@ -13,6 +13,7 @@ defmodule AshHooks.Outbox do
   alias AshHooks.Outbound.Message
   alias AshHooks.OutboundOutbox.{Metadata, Notifier}
   alias AshHooks.Payload
+  alias AshHooks.PayloadCustody.Storage
   alias Spark.Dsl.Extension
 
   def option(resource, key),
@@ -135,6 +136,7 @@ defmodule AshHooks.Outbox do
     with {:ok, emitter, name, entity, endpoint} <- catalog_entry(catalog, declaration),
          {:ok, event} <- event(event, name),
          :ok <- Metadata.validate(event.metadata),
+         {:ok, _scope} <- Storage.scope(Storage.config(resource, :outbox), event.metadata),
          {:ok, tenant} <- tenant(resource, entity, endpoint, opts),
          :ok <- atomicity(resource, opts[:caller_resource], opts),
          {:ok, route} <- publication_route(resource, Keyword.get(opts, :route, :default)),
@@ -222,7 +224,7 @@ defmodule AshHooks.Outbox do
         tenant: entry.tenant,
         context: context,
         return_notifications?: true,
-        rollback_on_error?: false
+        rollback_on_error?: not is_nil(Storage.config(resource, :outbox))
       )
 
     case result do
@@ -280,7 +282,7 @@ defmodule AshHooks.Outbox do
     with true <- Map.take(existing, keys) === Map.take(entry.input, keys),
          true <- is_nil(entry.event.version) or existing.version == entry.event.version,
          {:ok, input} <- encode_input(entry, existing.version),
-         true <- input.payload == existing.payload do
+         true <- Storage.equal?(existing, input.payload) do
       :ok
     else
       _mismatch -> {:error, :publication_conflict}
@@ -493,7 +495,8 @@ defmodule AshHooks.Outbox do
 
   defp dispatch(row, tenant, progress) do
     with {:ok, emitter, name, _entity, _endpoint} <- stored_declaration(row),
-         message = Message.publication(row, row.metadata),
+         {:ok, bytes} <- Storage.fetch(row, :outbox, tenant),
+         message = Message.publication(row, row.metadata, bytes),
          {:ok, decoded_base} <- publication_source(row, message, Payload.contracts(emitter, name)),
          {:ok, callback} <- stored_route(row) do
       AshHooks.Dispatcher.dispatch_publication(
@@ -501,7 +504,7 @@ defmodule AshHooks.Outbox do
         name,
         message,
         decoded_base,
-        [tenant: tenant, enqueue: callback],
+        [tenant: tenant, enqueue: callback, payload_scope: Map.get(row, :payload_scope)],
         progress
       )
     end
@@ -532,7 +535,9 @@ defmodule AshHooks.Outbox do
     :invalid_publication_content,
     :invalid_payload_data,
     :invalid_variant,
-    :retired_payload_version
+    :retired_payload_version,
+    :payload_custody_missing,
+    :payload_custody_mismatch
   ]
 
   defp complete(row, tenant, {:ok, results}) do
@@ -708,20 +713,7 @@ defmodule AshHooks.Outbox do
         |> Ash.Query.filter(state == :done and completed_at < ^cutoff)
         |> Ash.Query.limit(limit)
 
-      case Phase.bulk(
-             query,
-             tenant,
-             &Ash.bulk_destroy(&1, :prune, %{},
-               authorize?: false,
-               tenant: tenant,
-               strategy: [:atomic],
-               return_records?: true,
-               return_errors?: true
-             )
-           ) do
-        %Ash.BulkResult{status: :success, records: rows} -> {:ok, length(rows)}
-        %Ash.BulkResult{} = result -> {:error, List.first(result.errors || []) || result}
-      end
+      with {:ok, rows} <- Storage.prune(query, :outbox, tenant), do: {:ok, length(rows)}
     end
   end
 

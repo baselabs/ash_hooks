@@ -22,8 +22,8 @@ defmodule AshHooks.OutboundDelivery do
         payload_attribute :event_bytes
       end
 
-  The extension injects the immutable webhook ID (`event_uuid`), the exact
-  `payload` bytes to sign, and the `endpoint_id` and `subscription_id`.
+  The extension injects the immutable webhook ID (`event_uuid`),
+  payload storage fields, and the `endpoint_id` and `subscription_id`.
   The row also stores `dispatch_source`, `dispatch_route`, `status`,
   `attempts`, fenced send and enqueue tokens and leases, the 410 endpoint
   snapshot, `response_status`, `response_snippet`, `next_attempt_at`, and
@@ -50,8 +50,8 @@ defmodule AshHooks.OutboundDelivery do
   Explicit capture adds a redacted body marked `[captured]`. Request and
   response headers stay outside this resource.
 
-  Rows contain the exact payload bytes you dispatched. Define read policies
-  in your domain; the extension does not inject them.
+  Rows carry the exact dispatched bytes or the reference and integrity
+  fields declared by payload custody. Define read policies in your domain.
 
   Policy obligation: the package injects write actions; your application
   defines their authorization.
@@ -97,6 +97,11 @@ defmodule AshHooks.OutboundDelivery do
     Configuration of this resource as the outbound delivery ledger.
     """,
     schema: [
+      payload_custody: [
+        type: {:tuple, [:atom, :keyword_list]},
+        doc:
+          "Host payload custody as {module, options}. Options may name a routing metadata key with :scope."
+      ],
       payload_attribute: [
         type: :atom,
         default: :payload,
@@ -161,6 +166,7 @@ defmodule AshHooks.OutboundDelivery do
     ],
     verifiers: [
       AshHooks.Verifiers.InjectedAttributes,
+      AshHooks.PayloadCustody.Verifier,
       AshHooks.Verifiers.MultitenancyNoBypass,
       AshHooks.Verifiers.OutboundDeliveryFields
     ]

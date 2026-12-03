@@ -16,6 +16,9 @@ and access to retained payloads.
 
 Add this resource and register it in `MyApp.Domain`. It records an event even
 when no endpoint is subscribed or enabled. It needs its own retention policy.
+The migration below uses inline payload storage. If your ledgers use
+[payload custody](payload-custody.md), generate the storage columns from
+the resource declarations and use the same retention helpers.
 
 <!-- tested: recovery-event-resource -->
 ```elixir
@@ -116,7 +119,9 @@ subscription matches the event's type, wildcard policy and filters. Replay
 checks the logged declaration source.
 
 A missing row keeps the wire ID and selects its version under the current
-pins. An existing terminal delivery is rearmed with its saved bytes and version. Nonterminal deliveries and missing
+pins. An existing terminal delivery is rearmed with its saved bytes and version.
+A custody-backed replay verifies the stored bytes before rendering a missing
+delivery. Nonterminal deliveries and missing
 deliveries without an eligible endpoint or subscription count as `skipped`.
 Dry-run `count` reports eligible new deliveries.
 

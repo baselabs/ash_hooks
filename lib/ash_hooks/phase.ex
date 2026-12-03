@@ -135,6 +135,10 @@ defmodule AshHooks.Phase do
   defp unwrap({:ok, result}, true), do: result
   defp unwrap(result, false), do: result
 
+  def rollback(resource, reason) do
+    Ash.DataLayer.rollback(resource, UnknownError.exception(field: __MODULE__, value: reason))
+  end
+
   defp original_error(%UnknownError{field: __MODULE__, value: error}), do: error
   defp original_error(error), do: error
 

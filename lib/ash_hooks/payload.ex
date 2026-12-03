@@ -13,6 +13,8 @@ defmodule AshHooks.Payload do
 
   defstruct [:type, :version, :data, :example]
 
+  def max_bytes, do: @max_bytes
+
   def contracts(emitter, name) do
     emitter
     |> Extension.get_persisted(:ash_hooks_payloads, %{})

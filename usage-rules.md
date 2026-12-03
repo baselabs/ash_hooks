@@ -186,6 +186,10 @@ AshHooks.Delivery.list(MyApp.OutboundDelivery, after: 20)
   outboxes, history, inbound sources, and key registries. Use the full primary
   key for ledgers. Endpoint and subscription references need one
   UUID-compatible key.
+- Set the same [payload custody](documentation/how-to/payload-custody.md)
+  configuration on every ledger used by an outbound declaration. Supply
+  the configured scope in event metadata and use the ledger retention
+  helpers to delete references with their rows.
 - Define narrow host actions and read policies for payload-bearing resources.
   The extension adds machine actions. Reserve them for trusted code.
 - Preserve DNS and address checks, TLS identity, body limits, and finite

@@ -12,6 +12,7 @@ defmodule AshHooks.OutboundDelivery.Transformers.AddDeliveryActions do
 
   alias Ash.Resource.Builder
   alias Ash.Resource.Change.Builtins
+  alias AshHooks.PayloadCustody.Storage
   alias Spark.Dsl.{Extension, Transformer}
 
   def before?(Ash.Resource.Transformers.DefaultAccept), do: true
@@ -87,33 +88,28 @@ defmodule AshHooks.OutboundDelivery.Transformers.AddDeliveryActions do
   # Retrying deliveries mutate rows only through the runtime's gated
   # updates.
   defp build_dispatch(dsl_state, payload_attribute, id_accepted) do
-    accept =
-      maybe_accept_id(id_accepted, [
-        :event_uuid,
-        :fact_id,
-        :payload_version,
-        :event_type,
-        payload_attribute,
-        :endpoint_id,
-        :subscription_id,
-        :signing_mode,
-        :dispatch_source,
-        :dispatch_route
-      ])
+    inputs =
+      Storage.action_inputs(Storage.config(dsl_state, :delivery), payload_attribute, :delivery)
 
-    accept =
-      if Extension.get_opt(dsl_state, [:outbound_delivery], :test_tracking, :off) == :on do
-        accept ++ [:test]
-      else
-        accept
-      end
+    inputs = Keyword.update!(inputs, :accept, &dispatch_accept(dsl_state, &1, id_accepted))
 
-    Builder.build_action(:create, :dispatch,
-      upsert?: true,
-      upsert_identity: :unique_delivery,
-      upsert_fields: [],
-      accept: accept
+    Builder.build_action(
+      :create,
+      :dispatch,
+      [upsert?: true, upsert_identity: :unique_delivery, upsert_fields: []] ++ inputs
     )
+  end
+
+  defp dispatch_accept(state, payload, id_accepted) do
+    accept =
+      [:event_uuid, :fact_id, :payload_version, :event_type] ++
+        payload ++ [:endpoint_id, :subscription_id, :signing_mode, :dispatch_source, :dispatch_route]
+
+    accept = maybe_accept_id(id_accepted, accept)
+
+    if Extension.get_opt(state, [:outbound_delivery], :test_tracking, :off) == :on,
+      do: accept ++ [:test],
+      else: accept
   end
 
   # `:id` rides the accept list exactly when the resource HAS a

@@ -10,13 +10,18 @@ defmodule AshHooks.Changes.ValidatePayload do
   alias AshHooks.Errors.Invalid.Publication
   alias AshHooks.{Info, OutboundBinding, Outbox, Payload}
   alias AshHooks.OutboundOutbox.Metadata
+  alias AshHooks.PayloadCustody.Storage
   alias Spark.Dsl.Extension
 
   @impl true
   def change(changeset, opts, _context) do
     Ash.Changeset.before_action(changeset, fn changeset ->
-      case validate(changeset, opts[:storage]) do
-        :ok ->
+      kind = opts[:storage]
+      config = Storage.config(changeset.resource, kind)
+      bytes = payload(changeset, kind, config)
+
+      case validate_and_store(changeset, kind, bytes, config) do
+        %Ash.Changeset{} = changeset ->
           changeset
 
         {:error, reason} ->
@@ -25,12 +30,24 @@ defmodule AshHooks.Changes.ValidatePayload do
     end)
   end
 
-  defp validate(changeset, storage) do
+  defp validate_and_store(changeset, kind, bytes, config) do
+    with :ok <- validate(changeset, kind, bytes) do
+      if config, do: Storage.store(changeset, kind, bytes, config), else: changeset
+    end
+  end
+
+  defp payload(changeset, kind, nil) do
+    attribute = if kind == :delivery, do: Info.payload_attribute(changeset.resource), else: :payload
+    Ash.Changeset.get_attribute(changeset, attribute)
+  end
+
+  defp payload(changeset, _kind, _config), do: Ash.Changeset.get_argument(changeset, :payload)
+
+  defp validate(changeset, storage, bytes) do
     source = Ash.Changeset.get_attribute(changeset, :dispatch_source)
     type = Ash.Changeset.get_attribute(changeset, :event_type)
-    {version_attribute, payload_attribute} = attributes(changeset.resource, storage)
+    version_attribute = if storage == :delivery, do: :payload_version, else: :version
     version = Ash.Changeset.get_attribute(changeset, version_attribute)
-    bytes = Ash.Changeset.get_attribute(changeset, payload_attribute)
 
     with :ok <- validate_metadata(changeset, storage),
          {:ok, emitter, name} <- OutboundBinding.declaration(source),
@@ -57,13 +74,10 @@ defmodule AshHooks.Changes.ValidatePayload do
 
   defp validate_metadata(_changeset, _storage), do: :ok
 
-  defp attributes(resource, :delivery), do: {:payload_version, Info.payload_attribute(resource)}
-  defp attributes(_resource, _storage), do: {:version, :payload}
-
   defp owns_storage?(:delivery, resource, _emitter, declaration),
     do: declaration.deliveries == resource
 
-  defp owns_storage?(:event, resource, _emitter, declaration), do: declaration.events == resource
+  defp owns_storage?(:event_log, resource, _emitter, declaration), do: declaration.events == resource
 
   defp owns_storage?(:outbox, resource, emitter, declaration),
     do: {emitter, declaration.name} in Outbox.option(resource, :declarations)

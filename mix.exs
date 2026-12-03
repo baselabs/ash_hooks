@@ -30,6 +30,7 @@ defmodule AshHooks.MixProject do
         ~r{\Atest/consumer/(deps|_build)/},
         ~r{\Atest/consumer/(mix|verify)\.exs\z},
         ~r{\Atest/ash_hooks/outbox_(acceptance|process|resources|type_resources)\.exs\z},
+        ~r{\Atest/ash_hooks/payload_custody_resources\.exs\z},
         ~r{\Atest/ash_hooks/remote_key_support\.exs\z}
       ],
       deps: deps(),
@@ -176,6 +177,7 @@ defmodule AshHooks.MixProject do
           "documentation/how-to/observe-deliveries.md",
           "documentation/how-to/outbound-recovery.md",
           "documentation/how-to/key-custody.md",
+          "documentation/how-to/payload-custody.md",
           "documentation/how-to/bind-databases.md",
           "documentation/how-to/tenancy-adoption-checklist.md",
           "documentation/topics/delivery/delivery-lifecycle.md",
@@ -260,6 +262,7 @@ defmodule AshHooks.MixProject do
           AshHooks.OutboundEvent,
           AshHooks.OutboundBinding,
           AshHooks.OutboundOutbox,
+          AshHooks.PayloadCustody,
           AshHooks.Changes.Publish,
           AshHooks.Dispatcher,
           AshHooks.Delivery,

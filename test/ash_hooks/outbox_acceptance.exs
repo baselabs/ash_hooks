@@ -9,8 +9,8 @@ defmodule AshHooks.OutboxAcceptance do
   @moduledoc false
   import ExUnit.Assertions
 
-  def setup(namespace) do
-    sqlite? = namespace == AshHooks.OutboxFixtures.SQLite
+  def setup(namespace, opts \\ []) do
+    sqlite? = Keyword.get(opts, :sqlite?, namespace == AshHooks.OutboxFixtures.SQLite)
 
     repo =
       if sqlite?,
@@ -45,7 +45,8 @@ defmodule AshHooks.OutboxAcceptance do
     {:ok, _} = owner.transaction(fn -> create_tables(resources, owner, sqlite?) end)
 
     roles = if sqlite?, do: nil, else: setup_roles(resources, repo, owner)
-    oban_options = setup_oban(namespace, repo, owner, roles, sqlite?)
+    oban_options =
+      if Keyword.get(opts, :oban?, true), do: setup_oban(namespace, repo, owner, roles, sqlite?)
 
     fixture =
       Map.merge(resources, %{

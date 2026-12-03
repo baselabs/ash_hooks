@@ -6,6 +6,7 @@ defmodule AshHooks.OutboundOutbox.Verifier do
   @moduledoc false
   use Spark.Dsl.Verifier
 
+  alias AshHooks.PayloadCustody.Verifier, as: PayloadCustody
   alias Spark.Dsl.{Extension, Verifier}
   alias Spark.Error.DslError
 
@@ -45,7 +46,18 @@ defmodule AshHooks.OutboundOutbox.Verifier do
         error(state, "fanout_base_backoff_seconds must not exceed fanout_max_backoff_seconds")
 
       true ->
+        verify_custody(state)
         verify_routes(state)
+    end
+  end
+
+  defp verify_custody(state) do
+    resource = Verifier.get_persisted(state, :module)
+
+    for {emitter, name} <- option(state, :declarations),
+        Code.ensure_compiled(emitter) == {:module, emitter},
+        declaration = AshHooks.Info.outbound(emitter, name) do
+      PayloadCustody.verify_flow!(resource, [:outbox, :declarations], declaration, resource)
     end
   end
 

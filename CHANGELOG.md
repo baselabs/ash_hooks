@@ -12,6 +12,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in [outbound payload custody](documentation/how-to/payload-custody.md)
+  stores a scoped reference, SHA-256 digest, and size in each outbound
+  ledger. Delivery attempts verify the bytes once before signing and sending.
+
 ## [4.2.0] - 2026-12-03
 
 ### Added

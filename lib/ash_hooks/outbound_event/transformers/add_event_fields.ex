@@ -10,6 +10,7 @@ defmodule AshHooks.OutboundEvent.Transformers.AddEventFields do
 
   alias Ash.Resource.Builder
   alias AshHooks.OutboundOutbox.Metadata
+  alias AshHooks.PayloadCustody.Storage
   alias Spark.Dsl.Extension
   alias Spark.Dsl.Transformer
 
@@ -45,14 +46,15 @@ defmodule AshHooks.OutboundEvent.Transformers.AddEventFields do
   end
 
   def attributes_spec(state) do
+    storage = Storage.attributes(Storage.config(state, :event_log), :payload)
+
     [
       {:event_uuid, :string, [allow_nil?: false, constraints: [max_length: 255]]},
       {:fact_id, :string, [constraints: [max_length: 255, length_count: :bytes, trim?: false]]},
       {:event_type, AshHooks.Type.EventType, [allow_nil?: false]},
       {:dispatch_source, :string, [allow_nil?: false]},
-      {:version, :integer, [constraints: [min: 1]]},
-      {:payload, :binary, [allow_nil?: false]}
-    ] ++ replay_fields(state)
+      {:version, :integer, [constraints: [min: 1]]}
+    ] ++ storage ++ replay_fields(state)
   end
 
   defp replay_fields(state) do

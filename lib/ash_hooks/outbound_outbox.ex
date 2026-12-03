@@ -33,8 +33,8 @@ defmodule AshHooks.OutboundOutbox do
   Publishing reads the publication identity inside the caller's transaction.
   First acceptance uses two statements, the read and an upsert. A duplicate
   that already exists uses one statement. The upsert requires both INSERT and
-  UPDATE grants and row security policies. Host hooks, notifiers, and database
-  triggers may issue additional statements.
+  UPDATE grants and row security policies. Host hooks, notifiers, database
+  triggers, and payload custody may issue additional statements.
 
   Schedule `AshHooks.fanout_pending/3` separately for every tenant. The trigger
   only reduces latency. Raw repository transactions, returned notifications the
@@ -54,6 +54,11 @@ defmodule AshHooks.OutboundOutbox do
     name: :outbox,
     describe: "Transactional publications and their host-declared fanout routes.",
     schema: [
+      payload_custody: [
+        type: {:tuple, [:atom, :keyword_list]},
+        doc:
+          "Host payload custody as {module, options}. Options may name a routing metadata key with :scope."
+      ],
       declarations: [
         type: {:list, {:tuple, [:atom, :atom]}},
         required: true,
@@ -109,6 +114,7 @@ defmodule AshHooks.OutboundOutbox do
     transformers: [AshHooks.OutboundOutbox.Transformers.AddOutbox],
     verifiers: [
       AshHooks.Verifiers.InjectedAttributes,
+      AshHooks.PayloadCustody.Verifier,
       AshHooks.Verifiers.MultitenancyNoBypass,
       AshHooks.OutboundOutbox.Verifier
     ]

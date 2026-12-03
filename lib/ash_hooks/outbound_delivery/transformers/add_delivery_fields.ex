@@ -17,6 +17,7 @@ defmodule AshHooks.OutboundDelivery.Transformers.AddDeliveryFields do
 
   alias Ash.Resource.Builder
   alias AshHooks.OutboundDelivery.Info
+  alias AshHooks.PayloadCustody.Storage
   alias Spark.Dsl.{Extension, Transformer}
   alias Spark.Error.DslError
 
@@ -47,7 +48,8 @@ defmodule AshHooks.OutboundDelivery.Transformers.AddDeliveryFields do
         do: [{:test, :boolean, [allow_nil?: false, default: false, public?: true]}],
         else: []
 
-    base_attributes_spec(payload) ++ resend ++ test
+    storage = Storage.attributes(Storage.config(state, :delivery), payload)
+    base_attributes_spec(storage) ++ resend ++ test
   end
 
   defp resend_attributes_spec do
@@ -70,7 +72,7 @@ defmodule AshHooks.OutboundDelivery.Transformers.AddDeliveryFields do
     payload_attribute = Info.outbound_delivery_payload_attribute!(dsl_state)
 
     reserved =
-      (Enum.map(base_attributes_spec(payload_attribute), &elem(&1, 0)) -- [payload_attribute]) ++
+      Enum.map(base_attributes_spec([]), &elem(&1, 0)) ++
         Enum.map(resend_attributes_spec(), &elem(&1, 0)) ++ [:test]
 
     if payload_attribute in [:id | reserved] do
@@ -159,13 +161,13 @@ defmodule AshHooks.OutboundDelivery.Transformers.AddDeliveryFields do
     end
   end
 
-  defp base_attributes_spec(payload_attribute) do
+  defp base_attributes_spec(storage) do
     [
       {:event_uuid, :string, [allow_nil?: false, constraints: [max_length: 255]]},
       {:fact_id, :string, [constraints: [max_length: 255, length_count: :bytes, trim?: false]]},
       {:payload_version, :integer, [constraints: [min: 1]]},
-      {:event_type, AshHooks.Type.EventType, [allow_nil?: false]},
-      {payload_attribute, :binary, [allow_nil?: false]},
+      {:event_type, AshHooks.Type.EventType, [allow_nil?: false]}
+    ] ++ storage ++ [
       {:endpoint_id, :uuid, [allow_nil?: false]},
       {:subscription_id, :uuid, []},
       {:signing_mode, :atom, [constraints: [one_of: [:legacy, :dual, :standard]]]},

@@ -97,6 +97,7 @@ defmodule AshHooks.Delivery do
   alias AshHooks.Outbound.Message
   alias AshHooks.OutboundAttempt.Info, as: AttemptInfo
   alias AshHooks.OutboundDelivery.TestNotifier
+  alias AshHooks.PayloadCustody.Storage
   alias Spark.Dsl.Extension
 
   # Secret markers are
@@ -360,30 +361,18 @@ defmodule AshHooks.Delivery do
   end
 
   defp prune_delivery_batch(deliv_mod, older_than, tenant, batch_size, attempts_mod) do
-    operation = fn ->
-      result =
-        AshHooks.Phase.bulk(
-          deliv_mod
-          |> Ash.Query.filter(status in [:succeeded, :dead_letter] and inserted_at < ^older_than)
-          |> Ash.Query.limit(batch_size),
-          tenant,
-          &Ash.bulk_destroy(&1, :prune, %{},
-            authorize?: false,
-            return_records?: true,
-            return_errors?: true,
-            strategy: [:atomic],
-            tenant: tenant
-          )
-        )
+    query =
+      deliv_mod
+      |> Ash.Query.filter(status in [:succeeded, :dead_letter] and inserted_at < ^older_than)
+      |> Ash.Query.limit(batch_size)
 
-      # A history failure inside the transaction rolls the batch back
-      # within the bulk action itself; a returned failure ends here.
-      with %Ash.BulkResult{status: :success, records: rows} <- result,
-           %Ash.BulkResult{status: :success} <- prune_attempt_history(attempts_mod, rows, tenant) do
-        {:ok, rows}
-      else
-        %Ash.BulkResult{} = failure -> bulk_failure(failure)
-      end
+    operation = fn ->
+      Storage.prune(query, :delivery, tenant, fn rows ->
+        case prune_attempt_history(attempts_mod, rows, tenant) do
+          %Ash.BulkResult{status: :success} -> :ok
+          %Ash.BulkResult{} = failure -> bulk_failure(failure)
+        end
+      end)
     end
 
     if attempts_mod do
@@ -1161,6 +1150,8 @@ defmodule AshHooks.Delivery do
   defp catalog_test_message(emitter, entity, endpoint, subscription, tenant, opts) do
     contracts = Payload.contracts(emitter, entity.name)
     occurred_at = Keyword.get_lazy(opts, :occurred_at, &DateTime.utc_now/0)
+    metadata =
+      if Storage.config(entity.deliveries, :delivery), do: opts[:metadata] || %{}, else: %{}
 
     with {:ok, base} <- Payload.fetch(contracts, entity.version),
          {:ok, data} <- test_data(base, opts),
@@ -1169,7 +1160,8 @@ defmodule AshHooks.Delivery do
              type: entity.name,
              data: data,
              occurred_at: occurred_at,
-             version: entity.version
+             version: entity.version,
+             metadata: metadata
            ),
          {:ok, message} <- Message.encode(event, contracts, event.version, event.id),
          {rank, version} <- Dispatcher.payload_pin(subscription, endpoint, message, entity),
@@ -1253,6 +1245,12 @@ defmodule AshHooks.Delivery do
   end
 
   defp create_test_row(deliveries, endpoint, event, mode, tenant, binding) do
+    with {:ok, scope} <- Storage.scope(Storage.config(deliveries, :delivery), event.metadata) do
+      persist_test_row(deliveries, endpoint, event, mode, tenant, binding, scope)
+    end
+  end
+
+  defp persist_test_row(deliveries, endpoint, event, mode, tenant, binding, scope) do
     input =
       %{test: true}
       |> Map.merge(%{
@@ -1265,7 +1263,7 @@ defmodule AshHooks.Delivery do
         dispatch_route: binding.route,
         signing_mode: mode
       })
-      |> Map.put(Info.payload_attribute(deliveries), event.payload)
+      |> Map.merge(Storage.input(deliveries, :delivery, event.payload, scope))
       |> Map.drop(if ResourceInfo.attribute(deliveries, :test), do: [], else: [:test])
 
     AshHooks.Phase.run(
@@ -1481,7 +1479,7 @@ defmodule AshHooks.Delivery do
 
         # a raise/exit/throw is an enqueue failure, never a resend failure;
         # the re-arm is durable and the reason is classified as dispatch's
-        case Dispatcher.enqueue_result(opts[:enqueue], updated) do
+        case Dispatcher.enqueue_result(opts[:enqueue], updated, tenant) do
           {:error, reason} ->
             {:ok, %{status: :resent, delivery: updated, enqueue: {:error, reason}}}
 
@@ -1710,25 +1708,28 @@ defmodule AshHooks.Delivery do
     # resolution.
     adapter_opts = config[:http_opts] || []
 
-    with {:ok, endpoint, headers, used_refs} <-
-           signing_headers_with_refresh(row, endpoint, config, tenant),
+    with {:ok, bytes} <- Storage.fetch(row, :delivery, tenant),
+         {:ok, endpoint, headers, used_refs} <-
+           signing_headers_with_refresh(row, endpoint, config, tenant, bytes),
          {:ok, adapter_opts} <- endpoint_http_opts(adapter_opts, endpoint, config, tenant),
          :ok <- pin_adapter(adapter, adapter_opts),
          {:ok, headers} <- delivery_headers(headers, row, endpoint, config, tenant),
          :ok <- prepared_capability(adapter, endpoint),
          {:ok, prepared, host_refs} <-
-           prepare_and_sign(adapter, headers, row, endpoint, config, tenant),
+           prepare_and_sign(adapter, headers, row, endpoint, config, tenant, bytes),
          :ok <- require_signature(used_refs, host_refs) do
       stamp_key_first_used(endpoint, used_refs, config, tenant)
       provenance = signing_provenance(row, used_refs, host_refs)
-      request = request_function(adapter, prepared, resolution)
+      request = {request_function(adapter, prepared, resolution), bytes}
       send_signed(request, endpoint, headers, row, adapter_opts, config, tenant, provenance)
     else
       {:error, reason}
       when reason in [
              :certificate_pin_resolution_failed,
              :certificate_pin_requires_bounded,
-             :adapter_cannot_send_prepared
+             :adapter_cannot_send_prepared,
+             :payload_custody_missing,
+             :payload_custody_mismatch
            ] ->
         dead_letter(row, error_string(reason), config, tenant)
 
@@ -1764,9 +1765,9 @@ defmodule AshHooks.Delivery do
        else: :ok
   end
 
-  defp prepare_and_sign(adapter, headers, row, endpoint, config, tenant) do
+  defp prepare_and_sign(adapter, headers, row, endpoint, config, tenant, bytes) do
     if prepared_adapter?(adapter) do
-      with {:ok, request} <- Request.new(:post, endpoint.url, headers, payload_bytes(row)) do
+      with {:ok, request} <- Request.new(:post, endpoint.url, headers, bytes) do
         host_sign(request, row, endpoint, config, tenant)
       end
     else
@@ -1946,7 +1947,7 @@ defmodule AshHooks.Delivery do
   end
 
   defp send_signed(request, endpoint, headers, row, adapter_opts, config, tenant, provenance) do
-    case send_request(request, endpoint, headers, row, adapter_opts) do
+    case send_request(request, endpoint, headers, adapter_opts) do
       {:ok, response, started} ->
         history = Map.merge(attempt_history(endpoint, response, started), provenance)
         record(row, endpoint, response, config, tenant, history)
@@ -2032,11 +2033,11 @@ defmodule AshHooks.Delivery do
   # EVERY outcome: a request that failed still RAN for a measurable time,
   # and the attempt history records it (failed_request_history). The try
   # is explicit so the stamp (bound before it) stays visible in rescue.
-  defp send_request(request, endpoint, headers, row, adapter_opts) do
+  defp send_request({request, bytes}, endpoint, headers, adapter_opts) do
     started = System.monotonic_time(:millisecond)
 
     try do
-      case request.(:post, endpoint.url, headers, payload_bytes(row), adapter_opts) do
+      case request.(:post, endpoint.url, headers, bytes, adapter_opts) do
         {:ok, response} -> {:ok, response, started}
         {:error, reason} -> {:error, reason, started}
       end
@@ -2256,10 +2257,6 @@ defmodule AshHooks.Delivery do
   defp attempt_snippet({_status, snippet}, _history), do: snippet
   defp attempt_snippet(nil, _history), do: nil
 
-  # The exact-bytes column is configured by `payload_attribute`; every
-  # runtime read goes through the row's own resource configuration.
-  defp payload_bytes(row), do: Map.get(row, AshHooks.Info.payload_attribute(row.__struct__))
-
   defp record(row, _endpoint, %{status: status} = response, config, tenant, history)
        when status in 200..299 do
     mark_succeeded(row, response, config, tenant, history)
@@ -2339,10 +2336,10 @@ defmodule AshHooks.Delivery do
 
   # ────────────────────────── signing ──────────────────────────
 
-  defp signing_headers_with_refresh(row, endpoint, config, tenant) do
-    case signing_headers(row, endpoint, config, tenant) do
+  defp signing_headers_with_refresh(row, endpoint, config, tenant, bytes) do
+    case signing_headers(row, endpoint, config, tenant, bytes) do
       {:error, %UnknownKey{ref: ref} = reason} when is_binary(ref) ->
-        refresh_signing_headers(row, endpoint, config, tenant, reason)
+        refresh_signing_headers(row, endpoint, config, tenant, bytes, reason)
 
       {:ok, {headers, refs}} ->
         {:ok, endpoint, headers, refs}
@@ -2352,7 +2349,7 @@ defmodule AshHooks.Delivery do
     end
   end
 
-  defp refresh_signing_headers(row, endpoint, config, tenant, %UnknownKey{ref: ref} = reason) do
+  defp refresh_signing_headers(row, endpoint, config, tenant, bytes, %UnknownKey{ref: ref} = reason) do
     with {:ok, {fresh, canonical}} <-
            AshHooks.Phase.run(
              config[:endpoints],
@@ -2365,7 +2362,7 @@ defmodule AshHooks.Delivery do
       snapshot = Map.merge(endpoint, Map.take(fresh, fields))
       refreshed_config = Keyword.put(config, :custody_tenant, canonical)
 
-      with {:ok, {headers, refs}} <- signing_headers(row, snapshot, refreshed_config, tenant),
+      with {:ok, {headers, refs}} <- signing_headers(row, snapshot, refreshed_config, tenant, bytes),
            do: {:ok, snapshot, headers, refs}
     else
       true -> {:error, reason}
@@ -2390,7 +2387,7 @@ defmodule AshHooks.Delivery do
     end)
   end
 
-  defp signing_headers(row, endpoint, config, tenant) do
+  defp signing_headers(row, endpoint, config, tenant, bytes) do
     # the worker macro's :tenant_aware_secrets switch: the resolver
     # contract becomes f(ref, tenant): explicit, no arity magic
     mode = row.signing_mode || :standard
@@ -2445,7 +2442,7 @@ defmodule AshHooks.Delivery do
           mode,
           row.event_uuid,
           System.system_time(:second),
-          payload_bytes(row),
+          bytes,
           opts
         )
 

@@ -31,6 +31,7 @@ if your application needs its first inbound ledger or outbound declaration.
 - [Inspect deliveries and endpoint health](observe-deliveries.md)
 - [Retain events and recover deliveries](outbound-recovery.md)
 - [Manage keys with custody](key-custody.md)
+- [Keep outbound payloads in host custody](payload-custody.md)
 - [Adopt attribute multitenancy](tenancy-adoption-checklist.md)
 - [Bind work to physical databases](bind-databases.md)
 - [Bind PostgreSQL row security](../tutorials/row-security.md)

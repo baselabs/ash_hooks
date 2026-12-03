@@ -8,6 +8,7 @@ defmodule AshHooks.OutboundOutbox.Transformers.AddOutbox do
 
   alias Ash.Resource.Builder
   alias Ash.Resource.Change.Builtins
+  alias AshHooks.PayloadCustody.Storage
   alias Spark.Dsl.{Extension, Transformer}
 
   require Ash.Expr
@@ -68,14 +69,16 @@ defmodule AshHooks.OutboundOutbox.Transformers.AddOutbox do
     end)
   end
 
-  def attributes_spec(_state) do
+  def attributes_spec(state) do
+    storage = Storage.attributes(Storage.config(state, :outbox), :payload)
+
     [
       {:id, :uuid, [primary_key?: true, allow_nil?: false, default: &Ash.UUID.generate/0]},
       {:event_uuid, :string, [allow_nil?: false, constraints: [max_length: 255]]},
       {:fact_id, :string, [constraints: [max_length: 255, length_count: :bytes, trim?: false]]},
       {:event_type, AshHooks.Type.EventType, [allow_nil?: false]},
-      {:version, :integer, [allow_nil?: false, constraints: [min: 1]]},
-      {:payload, :binary, [allow_nil?: false]},
+      {:version, :integer, [allow_nil?: false, constraints: [min: 1]]}
+    ] ++ storage ++ [
       {:metadata, :map, [allow_nil?: false, default: %{}]},
       {:format_version, :integer, [allow_nil?: false, default: 2]},
       {:dispatch_source, :string, [allow_nil?: false]},
@@ -155,26 +158,7 @@ defmodule AshHooks.OutboundOutbox.Transformers.AddOutbox do
     prune_filter = Ash.Expr.expr(state == :done and completed_at < ago(^horizon, :second))
 
     [
-      {:create, :publish,
-       [
-         upsert?: true,
-         upsert_identity: :unique_publication,
-         upsert_fields: [],
-         notifiers: [AshHooks.OutboundOutbox.Notifier],
-         accept: [
-           :event_uuid,
-           :fact_id,
-           :event_type,
-           :version,
-           :payload,
-           :metadata,
-           :format_version,
-           :dispatch_source,
-           :dispatch_route,
-           :acceptance_token,
-           :next_attempt_at
-         ]
-       ]},
+      {:create, :publish, publish_opts(state)},
       update(
         :claim,
         [claim_token: :uuid, lease_expires_at: :utc_datetime_usec],
@@ -221,6 +205,25 @@ defmodule AshHooks.OutboundOutbox.Transformers.AddOutbox do
       ),
       {:destroy, :prune, [accept: [], changes: [change(Builtins.filter(prune_filter))]]}
     ]
+  end
+
+  defp publish_opts(state) do
+    inputs = Storage.action_inputs(Storage.config(state, :outbox), :payload, :outbox)
+
+    inputs =
+      Keyword.update!(inputs, :accept, fn payload ->
+        [:event_uuid, :fact_id, :event_type, :version] ++
+          payload ++
+          [:metadata, :format_version, :dispatch_source, :dispatch_route, :acceptance_token,
+           :next_attempt_at]
+      end)
+
+    [
+      upsert?: true,
+      upsert_identity: :unique_publication,
+      upsert_fields: [],
+      notifiers: [AshHooks.OutboundOutbox.Notifier]
+    ] ++ inputs
   end
 
   defp live_filter do

@@ -9,6 +9,7 @@ defmodule AshHooks.Verifiers.OutboundReferences do
 
   alias Ash.Resource.Info, as: ResourceInfo
   alias AshHooks.Changes.Publish
+  alias AshHooks.PayloadCustody.Verifier, as: PayloadCustody
   alias Spark.Dsl.{Extension, Verifier}
   alias Spark.Error.DslError
 
@@ -30,6 +31,7 @@ defmodule AshHooks.Verifiers.OutboundReferences do
         %{change: {Publish, opts}} <- Map.get(action, :changes, []) do
       outbox = publish_outbox!(opts, owner, action.name)
       Code.ensure_compiled!(outbox)
+      verify_publish_custody!(state, outbox, owner, action.name)
       outbox_layer = Ash.DataLayer.data_layer(outbox)
 
       owner_repo =
@@ -47,6 +49,15 @@ defmodule AshHooks.Verifiers.OutboundReferences do
           message:
             "Publish requires the same transactional data layer and write repository as its outbox"
       end
+    end
+  end
+
+  defp verify_publish_custody!(state, outbox, owner, action) do
+    bindings = AshHooks.Outbox.option(outbox, :declarations) || []
+
+    for %AshHooks.Outbound{} = declaration <- Verifier.get_entities(state, [:webhooks]),
+        {owner, declaration.name} in bindings do
+      PayloadCustody.verify_flow!(owner, [:actions, action], declaration, outbox)
     end
   end
 
@@ -128,6 +139,7 @@ defmodule AshHooks.Verifiers.OutboundReferences do
        ) do
     path = [:webhooks, :outbound, declaration.name]
     verify_outbound_identity!(declaration, owner, path)
+    PayloadCustody.verify_flow!(owner, path, declaration)
 
     if resource?(subscriptions) and resource?(deliveries) do
       endpoint = Extension.get_opt(subscriptions, [:subscription], :endpoint_resource, nil)
