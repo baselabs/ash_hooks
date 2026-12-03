@@ -650,8 +650,8 @@ defmodule AshHooks.Ingress do
           work =
             if request.inbound.payload_retention == :none and
                  row.status not in [:processed, :failed_permanent],
-              do: [{member, row, ref, outcome} | work],
-              else: work
+               do: [{member, row, ref, outcome} | work],
+               else: work
 
           {:cont, {:ok, BatchResult.add(counts, outcome, 1), work}}
 
@@ -1446,7 +1446,8 @@ defmodule AshHooks.Ingress do
   `{:ok, delivery}` unchanged without invoking the redactor.
   """
   @spec redact_payload(module(), term(), non_neg_integer(), term(), keyword()) ::
-          :ok | {:ok, struct()}
+          :ok
+          | {:ok, struct()}
           | {:error, :stale_token | :redactor_crash | :invalid_redactor_result | term()}
   def redact_payload(resource, delivery_id, token, redactor, opts \\ []) do
     with {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
@@ -1923,7 +1924,10 @@ defmodule AshHooks.Ingress do
   defp handling_outcome(_parsed_type, _env), do: {:failed, "invalid_handler_result", false}
 
   defp handler_error_class(%{payload_retention: :none}, :retry, _term), do: "handler_retry"
-  defp handler_error_class(%{payload_retention: :none}, :permanent, _term), do: "handler_permanent"
+
+  defp handler_error_class(%{payload_retention: :none}, :permanent, _term),
+    do: "handler_permanent"
+
   defp handler_error_class(_inbound, _outcome, term), do: error_class_string(term)
 
   defp row_env(resource, row, tenant, request_event) do

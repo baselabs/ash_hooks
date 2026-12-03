@@ -2198,6 +2198,7 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
           Process.put(:receipt_signing_material, ctx.material)
           payload = %{"id" => "same", "type" => "orders", "receipt_test" => "event body"}
           raw = Jason.encode!(payload)
+
           request = fn bytes ->
             ingest(ctx, :receipt_single, bytes, %{
               headers: [{"x-signature", signature(ctx, bytes)}],
@@ -2303,6 +2304,7 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
 
           assert [%{status: :claimed, attempts: 1} = row] = receipts(ctx, 1)
           redactor = fn _ -> flunk("receipt-only redaction must skip the callback") end
+
           assert {:ok, ^row} =
                    Ingress.redact_payload(ctx.ledger, row.id, row.fencing_token, redactor,
                      tenant: 1
@@ -2343,6 +2345,7 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
           refute_received {:batch_handled, _, _}
 
           :telemetry.detach({self(), :kill})
+
           assert {:ok, %BatchResult{duplicates: 1, reason: nil}} =
                    Ingress.ingest_batch(ctx.ledger, :receipt_members, raw, request)
 
@@ -2350,12 +2353,14 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
         end
 
         @tag skip: System.get_env("ASH_HOOKS_NO_OPTIONAL") == "1"
-        test "a single receipt cannot be acknowledged by a custom response while retryable", ctx do
+        test "a single receipt cannot be acknowledged by a custom response while retryable",
+             ctx do
           Process.put(:receipt_signing_material, ctx.material)
           Process.put(:receipt_result, {:error, :retry, :transient})
 
           raw = Jason.encode!(%{"id" => "same", "type" => "orders", "receipt_test" => "value"})
           binding = %{source: :receipt_single, tenant: 1, scope: %{topic: "orders"}}
+
           options = [
             resource: ctx.ledger,
             resolve: {VerifiedRoutingHost, :plug_route, [binding]}

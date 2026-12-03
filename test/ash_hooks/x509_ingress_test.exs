@@ -733,6 +733,7 @@ if Code.ensure_loaded?(Plug.Test) do
       assert path == ctx.cert_path
 
       assert [receipt] = Ash.read!(ctx.ledger, authorize?: false)
+
       assert %{"confirmation_reference" => _, "Type" => "SubscriptionConfirmation"} =
                receipt.payload
 

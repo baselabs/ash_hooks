@@ -342,6 +342,7 @@ defmodule AshHooks.InboundLegacyAdoptionTest do
              Ingress.adopt_legacy_identity(Ledger, :receipt_only, options)
 
     assert unresolved.reason == :canonical_identity_required
+
     assert {:ok, _plan} =
              Ingress.adopt_legacy_identity(
                Ledger,
