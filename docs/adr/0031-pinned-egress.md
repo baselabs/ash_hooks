@@ -8,11 +8,17 @@ SPDX-License-Identifier: MIT
 
 Status: amended November 28, 2026
 
+Use one pinned HTTP engine for webhook delivery and host egress. Check each
+host request against its enrolled destination and report whether bytes may
+have left.
+
 ## Context
 
 Webhook delivery resolves each destination once, validates every address
 against the SSRF policy, connects to a validated address and keeps the
-original host for the Host header, TLS SNI and certificate verification. Hosts
+original host for the Host header, TLS SNI and certificate verification.
+
+Hosts
 also send other outbound requests, such as calls to model providers through Req
 and ReqLLM, buffered and streaming. They need the same protection, no redirect
 to another host, no hidden resend, and a way to tell whether request bytes may
@@ -25,7 +31,9 @@ pools and ReqLLM's native stream path, but Finch telemetry carries the full
 request and response headers to every handler, Finch replays HTTP/2
 `:read_only` failures with no switch, dynamically started pools can be
 recreated from defaults without the pin, and whether bytes left could only be
-inferred from telemetry. Mint as the protocol engine beneath ash_hooks would
+inferred from telemetry.
+
+Mint as the protocol engine beneath ash_hooks would
 give the package two engines, adds headers that the prepared-request contract
 forbids, and encodes and writes in one call.
 

@@ -7,6 +7,10 @@ SPDX-License-Identifier: CC-BY-4.0
 
 # Contributor Covenant Code of Conduct
 
+This code of conduct applies to people who contribute to AshHooks, report
+issues, or participate in project discussions or reviews. It describes the
+standards for participation and how to report harmful conduct.
+
 ## Our Pledge
 
 We as members, contributors, and leaders pledge to make participation in our

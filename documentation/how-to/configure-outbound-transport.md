@@ -100,4 +100,7 @@ redirect, and failover. Connect to an address returned by
 
 ## Next steps
 
+Review the [security guarantees](../topics/support/security-guarantees.md) for the verification,
+transport, and storage boundaries AshHooks enforces.
+
 Use [telemetry and attempt history](observe-deliveries.md) to track failures.

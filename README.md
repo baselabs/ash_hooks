@@ -28,25 +28,31 @@ In an Ash application with Igniter, run:
 mix igniter.install ash_hooks
 ```
 
-Before compiling resources, set `config :ash, default_string_length_count: :codepoints`
-in your application's `config/config.exs`.
+Follow the [tutorial setup](documentation/tutorials/get-started.md#configure-ash)
+for the Ash configuration required before compiling resources.
 
 ## Receive a webhook
 
-With the ledger and provider from [Get started](documentation/tutorials/get-started.md#verify-and-handle-an-incoming-event),
-pass the original body, request headers, and the ledger's required scope.
+Use the ledger, provider, and migration from [Get started](documentation/tutorials/get-started.md).
+The [signed-order example](documentation/tutorials/get-started.md#verify-and-handle-an-incoming-event)
+binds the original body as `raw_body` and the verification context as `ctx`.
+Use those bindings to run the first ingest.
 
 <!-- not-run: This call needs the registered ledger, provider, and a real signed request. -->
 ```elixir
-AshHooks.Ingress.ingest(MyApp.WebhookLedger, :orders, raw_body, %{
-  headers: request_headers,
-  scope: %{account_id: account_id}
-})
+{:ok, :created, %{status: :processed}} =
+  AshHooks.Ingress.ingest(MyApp.WebhookLedger, :orders, raw_body, ctx)
 ```
 
 ## Documentation
 
-Tutorials ([Get started](documentation/tutorials/get-started.md) · [Livebook](documentation/livebooks/get-started.livemd)) · [Topics](documentation/topics/delivery/delivery-lifecycle.md) · [How-to](documentation/how-to/index.md) · [Reference](documentation/dsls/DSL-AshHooks.md)
+- **Tutorials** [Get started](documentation/tutorials/get-started.md) and the
+  [guided Livebook](documentation/livebooks/get-started.livemd).
+- **Topics** [Delivery lifecycle](documentation/topics/delivery/delivery-lifecycle.md),
+  [Security guarantees](documentation/topics/support/security-guarantees.md), and
+  [Upgrading](documentation/topics/support/upgrading.md).
+- **How-to** [Integration guides](documentation/how-to/index.md).
+- **Reference** [DSL, modules, and tasks](documentation/reference/reference.md).
 
 See [Compatibility](documentation/topics/support/compatibility.md) for supported runtimes and dependencies.
 

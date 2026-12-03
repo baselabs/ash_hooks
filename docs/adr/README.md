@@ -49,3 +49,6 @@ Records are repository documentation and are not part of the Hex package.
 | [0030: Visible worker outcomes](0030-visible-worker-outcomes.md) | Accepted | Cancel absent, failed and invalid work visibly; preserve row-owned recovery. |
 | [0031: Pinned egress for host requests](0031-pinned-egress.md) | Amended | One pinned streaming engine for delivery and host egress, explicit outcomes, and optional Req integration. |
 | [0032: Ingress-owned remote verification](0032-ingress-owned-remote-verification.md) | Accepted | Enrolled remote public keys, bounded refresh and a tenant receipt guard. |
+| [0033: Host actions in key lifecycle transactions](0033-key-lifecycle-host-transaction-hooks.md) | Accepted | Authorized host writes in the key attachment transaction. |
+| [0034: Event representations and declaration migration](0034-event-representations-and-declaration-migration.md) | Accepted | Stable fact and wire identities across outbound declarations. |
+| [0035: Typed outbound payloads and the owned envelope](0035-typed-outbound-payloads-and-the-owned-envelope.md) | Accepted | Typed payload versions and generated schemas for the Standard Webhooks envelope. |

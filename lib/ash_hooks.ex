@@ -35,7 +35,7 @@ defmodule AshHooks do
   including attempt history and the event log. Pass `:tenant` or `ctx[:tenant]`
   to every entry point. `AshHooks.Tenancy.resolve/2` validates the resource
   modules touched by each operation, including optional history and event logs.
-  The [adoption checklist](../tutorials/tenancy-adoption-checklist.md)
+  The [adoption checklist](../how-to/tenancy-adoption-checklist.md)
   explains the transition.
   """
 

@@ -12,6 +12,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Move [Upgrading](documentation/topics/support/upgrading.md) into Support and
+  the [tenancy adoption checklist](documentation/how-to/tenancy-adoption-checklist.md)
+  into How-to. Add a reference index and document local and enrolled remote
+  verification in [Security guarantees](documentation/topics/support/security-guarantees.md).
+
 ### Fixed
 
 - Recover retryable single inbound receipts and receipts stranded before claim past the lease interval.
@@ -78,7 +85,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   struct and name each version transform's callback with `via:`. Publishing,
   dispatch, replay and test admission enforce the typed contract and AshHooks
   emits the closed Standard Webhooks body. Follow the
-  [typed outbound cutover](UPGRADING.md#typed-outbound-cutover).
+  [typed outbound cutover](documentation/topics/support/upgrading.md#typed-outbound-cutover).
 - **Breaking:** Operational history reads and endpoint health statistics
   follow their Ash domain's authorization default and accept Ash scope,
   context, and tracer options.
@@ -245,7 +252,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   to retaining exact-body replay identities in the inbound ledger. Compact
   terminal payloads and handler metadata while keeping the receipt and its
   identity across duplicate deliveries and key rotation.
-  See the [migration and cutover instructions](UPGRADING.md#durable-replay-identities).
+  See the [migration and cutover instructions](documentation/topics/support/upgrading.md#durable-replay-identities).
 - Durable Plug routes reuse a single tenant-scoped source lookup for delivery
   verification. Lookup failures follow the provider and host response policy.
   The DSL rejects providers with pre-verification handshakes on these routes.
@@ -256,7 +263,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `created` or `re_sent`. It appends `{:enqueue_failed, reason}` to `errors`,
   marks a created row `:enqueue_failed` as dispatch does, and keeps a re-armed
   terminal row re-armed for `reconcile_pending/3`. See
-  [UPGRADING.md](UPGRADING.md#replay-enqueue-failures).
+  [Upgrading](documentation/topics/support/upgrading.md#replay-enqueue-failures).
 
 ## [3.8.0] - 2026-11-28
 
@@ -266,7 +273,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Oban instance for its physical database and restore that database binding
   on execution. Jobs with unknown bindings are canceled.
 - Event logs can opt in to bounded replay context for subscription filters and
-  payload-version pins. See [UPGRADING.md](UPGRADING.md#event-log-replay).
+  payload-version pins. See [Upgrading](documentation/topics/support/upgrading.md#event-log-replay).
 - `AshHooks.Subscription.validate_filters/2` checks filter values before importing
   or rewriting subscription rows.
 
@@ -274,7 +281,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Subscription filter checks reject undeclared keys, containers that cannot
   cast to a plain map or `nil`, and empty or improper any-of lists. See
-  [UPGRADING.md](UPGRADING.md#check-subscription-filters-before-writing).
+  [Upgrading](documentation/topics/support/upgrading.md#check-subscription-filters-before-writing).
 
 ### Fixed
 
@@ -293,7 +300,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   releases affected by [EEF-CVE-2026-124283](https://osv.dev/vulnerability/EEF-CVE-2026-124283)
   (fixed in 3.38.0) and [EEF-CVE-2026-120299](https://osv.dev/vulnerability/EEF-CVE-2026-120299)
   (fixed in 3.38.1). Increasing the minimum supported dependency version is a
-  minor change. See [UPGRADING.md](UPGRADING.md#upgrade-3-7).
+  minor change. See [Upgrading](documentation/topics/support/upgrading.md#upgrade-3-7).
 
 ## [3.6.0] - 2026-11-22
 
@@ -747,7 +754,7 @@ Inbound webhooks get an HTTP entry point: `AshHooks.Plug` takes a request from
 the router to the ledger and answers it, with no controller code. The minimum
 supported Ash version increases to 3.37.2 to exclude versions affected by three
 published advisories. No schema change and no breaking API
-change; see [UPGRADING.md](UPGRADING.md).
+change; see [Upgrading](documentation/topics/support/upgrading.md).
 
 ### Added
 
@@ -773,7 +780,7 @@ change; see [UPGRADING.md](UPGRADING.md).
   (HIGH, fixed in 3.37.2), EEF-CVE-2026-114214 (MEDIUM, 3.37.1) and
   EEF-CVE-2026-101028 (MEDIUM, 3.34.6) all affect releases the 3.0.0 floor
   (3.34.3) admitted. Increasing the minimum supported dependency version is a minor change; see
-  [UPGRADING.md](UPGRADING.md).
+  [Upgrading](documentation/topics/support/upgrading.md).
 - Previous signing keys remain active until their stored references are removed.
 - Inbound pruning excludes tracked `:failed_verification` rows.
 - Replay dry runs count a limited batch; skipped rows can appear in repeated calls.
@@ -824,7 +831,7 @@ change; see [UPGRADING.md](UPGRADING.md).
 Inbound verification becomes generic: describe any sender's signature scheme in
 configuration, or write one callback with public primitives. The package no
 longer ships vendor-specific verifiers. Two breaking changes are listed below with
-their replacements; [UPGRADING.md](UPGRADING.md) gives the configuration for
+their replacements; [Upgrading](documentation/topics/support/upgrading.md) gives the configuration for
 each removed module. No schema or dependency changes.
 
 ### Added
@@ -949,7 +956,7 @@ No new dependencies or schema changes.
 A minor under the public support policy: everything new is additive opt-in surface; no
 existing column, action, default, or event changes shape. Adopt what you
 need; each block names its DSL declaration and migration. Read
-[UPGRADING.md](UPGRADING.md) before adopting.
+[Upgrading](documentation/topics/support/upgrading.md) before adopting.
 
 ### Added
 
@@ -1146,7 +1153,7 @@ is covered surface and its documented DNS-failure vocabulary changed
 (`:unresolvable` → `:nxdomain` | `:resolve_timeout`), and `use
 AshHooks.Worker` now refuses previously-compiling misfit configurations at
 compile time. No schema, DSL, or success-path change; read
-[UPGRADING.md](UPGRADING.md) before adopting.
+[Upgrading](documentation/topics/support/upgrading.md) before adopting.
 
 ### Changed
 
@@ -1297,7 +1304,7 @@ and recover unfinished work after queue exhaustion or an interrupted endpoint di
 The former `AshHooks.Provider.HubSpotV3` module used a stable batch identity for
 retries. The default transport bounds the complete HTTP operation.
 **Existing installations require the ordered schema and identity migration in
-[UPGRADING.md](UPGRADING.md) before running 2.0.1 workers or ingress.**
+[Upgrading](documentation/topics/support/upgrading.md) before running 2.0.1 workers or ingress.**
 
 ### Changed
 
@@ -1536,7 +1543,7 @@ from before 1.2.0 passes unchanged over tenant-less fixtures.
 ### Changed
 
 - Multitenancy adopters follow the
-  [1.x minor upgrades](UPGRADING.md#upgrade-1-3) guide before enabling it.
+  [1.x minor upgrades](documentation/topics/support/upgrading.md#upgrade-1-3) guide before enabling it.
 
 ## [1.1.1] - 2026-09-16
 
@@ -1771,7 +1778,7 @@ concurrent-ingest and HTTP-buffering regression tests:
 
 1.0.0 is the semantic-versioning baseline: no public API
 removals or renames from 0.2.0 through 0.2.2. Three behavior corrections follow;
-see migration notes in [UPGRADING.md](UPGRADING.md).
+see migration notes in [Upgrading](documentation/topics/support/upgrading.md).
 
 ### Fixed
 

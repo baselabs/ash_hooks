@@ -8,6 +8,9 @@ SPDX-License-Identifier: MIT
 
 Status: Accepted November 16, 2026.
 
+Report failed observation reads to callers. Track unread endpoint history
+separately from measured health.
+
 ## Context
 
 `Ingress.counts/2` and `EndpointHealth.sweep/3` read stored observations: ledger

@@ -12,8 +12,10 @@ Status: Accepted August 20, 2026; amended August 21, 2026.
 
 Emit Standard Webhooks natively, using the schemes in
 [the signing decision](0006-v1-and-v1a-signing-day-one.md).
+
 A subscription's `signing_mode` selects `:legacy`, `:dual`, or `:standard`;
 a nil value falls back to the outbound declaration, then to `:standard`.
+
 Dual mode also emits the byte-identical legacy envelope with a separate legacy
 secret and independent rotation lifecycle. Cutover is operator-driven:
 a 2xx response cannot reveal which signature the receiver verified.

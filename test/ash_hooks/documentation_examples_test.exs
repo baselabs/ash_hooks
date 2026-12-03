@@ -1393,7 +1393,7 @@ defmodule AshHooks.DocumentationGateTest do
       )
 
       blocks =
-        "documentation/tutorials/tenancy-adoption-checklist.md"
+        "documentation/how-to/tenancy-adoption-checklist.md"
         |> Docs.blocks()
         |> Enum.filter(&(&1.language == "sql" and is_nil(&1.reason)))
         |> Enum.map(mutate)

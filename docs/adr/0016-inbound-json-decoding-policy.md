@@ -8,6 +8,9 @@ SPDX-License-Identifier: MIT
 
 Status: Accepted November 15, 2026.
 
+Use the inbound ledger's configured JSON decoder for protected headers,
+claims, and delivered payloads. Contain invalid results and callback faults.
+
 ## Context
 
 One host JSON policy must cover protected headers, claims, and delivered payloads.
@@ -25,8 +28,10 @@ error; malformed results and callback faults are contained.
 for the protected header before authentication and for claim inspection after
 authentication. Header rejection fails verification. Claims are checked only
 when the authenticated payload decodes to an object; a claim-decode rejection
-does not itself reject the returned authenticated bytes. The subsequent
-policy-aware payload decode applies the decoder again and refuses a rejected
+does not itself reject the returned authenticated bytes.
+
+The subsequent policy-aware payload decode applies the decoder again and
+refuses a rejected
 payload for handling. Host-defined callbacks must honor the supplied policy.
 The exact verification boundary is recorded in ADR-0005.
 
@@ -43,7 +48,9 @@ Payload decoding has explicit precedence in
 Ledgers that explicitly configure `json_decoder` refuse host-defined
 `decode_payload/1` without `/2` on every provider that can reach them: a
 declaration's `provider`, and every module in the provider allowlist of a
-declaration's `source_record`, since a row's alias selects among them. Generated
+declaration's `source_record`, since a row's alias selects among them.
+
+Generated
 `/1` callbacks are exempt because ingress uses their scheme with the supplied
 decoder directly; direct calls to generated `/1` retain the default decoder.
 `Scheme.decode_payload/3` also accepts the decoder.

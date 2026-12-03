@@ -62,7 +62,7 @@ with the resource model.
 - Single-tenant resources retain their ordinary behavior.
 - Drain tenant-less queued work before multitenant dispatch. For populated tables,
   backfill tenants and rebuild indexes before enabling tenancy, following the
-  [adoption checklist](../../documentation/tutorials/tenancy-adoption-checklist.md).
+  [adoption checklist](../../documentation/how-to/tenancy-adoption-checklist.md).
   Null-tenant rows can form a separate partition and permit repeated processing.
 - Only attribute tenancy is supported; context and substring strategies are refused.
 - The [row-security guide](../../documentation/tutorials/row-security.md) defines

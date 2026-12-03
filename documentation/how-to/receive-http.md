@@ -97,11 +97,17 @@ forward "/webhooks/billing", AshHooks.Plug,
 A resolver may instead return `:signature_header` with the source. Exactly one
 line of that header must be present; none or several are refused as unsigned.
 
-Provider `handshake/1` can answer challenges before method and signature checks.
+The Plug calls the provider's `handshake/1` only on legacy delivery routes,
+before method and signature checks. Configure a separate legacy route if
+your sender needs this callback.
+
 Response precedence is provider `response/1`, then the plug's `respond:` callback,
 then `AshHooks.Plug.default_response/2`. A `refuse:` callback can customize refusal
 headers and body while preserving the status and required headers.
 
 ## Next steps
+
+Review the [security guarantees](../topics/support/security-guarantees.md) for the verification,
+transport, and storage boundaries AshHooks enforces.
 
 Set up [handler callbacks](handle-inbound-events.md) or [resolve source records](configure-inbound-sources.md) for scoped routes.

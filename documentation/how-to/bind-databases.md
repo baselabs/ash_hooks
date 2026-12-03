@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT
 Use an application binding when your deployments choose a physical database at
 runtime. Start with compatible attribute tenancy and named, supervised write
 repositories. For an existing deployment, first follow the
-[tenant adoption tutorial](../tutorials/tenancy-adoption-checklist.md).
+[tenant adoption checklist](tenancy-adoption-checklist.md).
 
 ## Physical database bindings
 

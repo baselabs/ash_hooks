@@ -98,9 +98,10 @@ Pass `actor: current_user` to `AshHooks.Ingress.list/2`, `AshHooks.Ingress.count
 `AshHooks.OutboundEvent.list/2`, `AshHooks.Delivery.list/2`,
 `AshHooks.OutboundAttempt.list/2`, `AshHooks.EndpointHealth.stats/2`,
 `AshHooks.OutboundOutbox.list/2`, or `AshHooks.KeyRegistry.pending/2`. On
-multitenant resources, also supply a tenant. The primary read action is the
-default. To select another read action, pass `action: :your_read_action`. Use
-actions that can run without required arguments.
+multitenant resources, also supply a tenant.
+
+The primary read action is the default. To select another read action, pass
+`action: :your_read_action`. Use actions that can run without required arguments.
 
 For history lists, enable `pagination keyset?: true` on custom actions. Ash's
 generated read actions already support keysets. For statistics, select an

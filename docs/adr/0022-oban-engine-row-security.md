@@ -8,6 +8,9 @@ SPDX-License-Identifier: MIT
 
 Status: Accepted November 16, 2026.
 
+Under PostgreSQL row security, use separate Oban insertion and engine
+instances for tenant-bound job admission and cross-tenant queue execution.
+
 ## Context
 
 ADR-0015 requires tenant-bound queue insertion on the ledger repository. That

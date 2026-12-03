@@ -25,8 +25,9 @@ config :ash, default_string_length_count: :codepoints
 ```
 
 Ordinary tests use the repository's SQLite test application. PostgreSQL tests
-require a real PostgreSQL 16 or later service and run only when
-`ASH_HOOKS_POSTGRES=1` is set. Configure the connection with
+require a real service on a
+[supported PostgreSQL version](documentation/topics/support/compatibility.md)
+and run only when `ASH_HOOKS_POSTGRES=1` is set. Configure the connection with
 `ASH_HOOKS_TEST_PG_HOST`, `ASH_HOOKS_TEST_PG_PORT`, `ASH_HOOKS_TEST_PG_USER`,
 `ASH_HOOKS_TEST_PG_PASSWORD`, and `ASH_HOOKS_TEST_PG_DATABASE`.
 
@@ -39,21 +40,9 @@ disposable fixtures on exit.
 Row-security cases create admin-owned tables, force row security, and grant
 each test login access through the fixture policies.
 
-The PostgreSQL delivery qualification also uses a real WebHook Tester receiver.
-For first-time setup, start the receiver from the repository root:
-
-<!-- not-run: This starts a persistent receiver service and requires an available local port. -->
-```sh
-docker compose -f ops/local/webhook-tester.compose.yaml up -d
-curl -fsS http://127.0.0.1:52871/api/version
-```
-
-Set `ASH_HOOKS_REAL_RECEIVER_PORT` to `52871` to include these tests. Set
-`LOCAL_WEBHOOK_TESTER_PORT` on the Compose command and match it in the test
-variable to use a different free loopback port. Reuse an existing receiver
-when available; do not restart another user's service or remove capture data.
-See the [receiver
-guide](https://github.com/baselabs/ash_hooks/blob/main/ops/local/README.md).
+The PostgreSQL delivery qualification also uses a real WebHook Tester
+receiver. Follow the [receiver setup guide](https://github.com/baselabs/ash_hooks/blob/main/ops/local/README.md#receiver)
+to provision or reuse it and set the test receiver port.
 
 CI provides the receiver alongside PostgreSQL. Its PostgreSQL job runs the
 public platform engine checked in `.github/postgres.ref` and the compatibility
@@ -80,7 +69,9 @@ ExDoc, and packaging. The REUSE check uses `pipx` and pins reuse 6.3.0.
 
 Push your work branch outside `main` and `kci/**` for quick checks on
 GitHub-hosted runners. Read the result once after it finishes, without
-polling, and fix failures in a new commit. The covering command
+polling, and fix failures in a new commit.
+
+The covering command
 `MIX_ENV=test mix covering_tests origin/main` runs the edit checks shared with
 qualification before compiling and selecting tests. Quick CI also runs the
 build and documentation checks. The selector covers changed tests and tests for
@@ -193,7 +184,7 @@ optional-service runs remain focused unless their flags are enabled.
   and delivery ownership before changing those paths.
 - Record user-visible changes in `CHANGELOG.md` and set the version and publication date at release.
   Update `mix.exs`, the comparison link, and install constraints. Document required adopter
-  changes to code, schema, or operations in `UPGRADING.md`.
+  changes to code, schema, or operations in [Upgrading](documentation/topics/support/upgrading.md).
 
 ## Bugs and security reports
 
@@ -213,8 +204,8 @@ identity through the [shared Hex action](https://github.com/baselabs/.github/tre
 
 1. Choose the version under the [support policy](https://github.com/baselabs/ash_hooks/blob/main/docs/adr/0010-semver-and-support-policy.md).
    Update `@version` in `mix.exs`, the dated changelog heading and comparison
-   link, and the release heading and anchor in `UPGRADING.md`. Keep any sections
-   above the version's changelog heading empty.
+   link, and the release heading and anchor in [Upgrading](documentation/topics/support/upgrading.md).
+   Keep any sections above the version's changelog heading empty.
 2. Update the install constraints in the get-started tutorial and documentation
    examples test. Update the notebook's package pin and release links, and keep
    the supported release line on the

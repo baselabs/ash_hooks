@@ -8,7 +8,7 @@ SPDX-License-Identifier: MIT
 
 Use this guide to update an existing AshHooks integration and migrate its data
 and configuration. Apply the instructions for each intervening release. See
-[Compatibility](documentation/topics/support/compatibility.md) for current
+[Compatibility](compatibility.md) for current
 dependency requirements.
 
 ## Contents
@@ -40,7 +40,7 @@ and for failed inbound source pause, unpause, and public-key registration
 writes when the source is absent from the selected tenant.
 
 Handle `{:error, %AshHooks.Errors.Unknown.CommitUnknown{}}` before
-retrying. See the [key custody guide](documentation/how-to/key-custody.md)
+retrying. See the [key custody guide](../../how-to/key-custody.md)
 for commit reconciliation and the optional `before_key_attach` and
 `after_key_attach` options in the owner section.
 
@@ -99,7 +99,7 @@ Ash's `{:atomic, value}` form in a query bulk update bypasses its type checks.
    `payload_version` and `transform` declarations. Specify each transform's
    callback with `via: {Module, :function}`. Pass typed `data` and the fact's
    persisted UTC `occurred_at` to `AshHooks.Event.new/1`. Use the
-   [outbound contract guide](documentation/how-to/outbound-contracts.md).
+   [outbound contract guide](../../how-to/outbound-contracts.md).
 4. Change custom enqueue callbacks that match the event struct to match
    `%AshHooks.Outbound.Message{}`. Change test sends to select a declaration
    and supply typed `:data` only when overriding its example.
@@ -291,7 +291,7 @@ through a host Ash action and enroll its location with
 database migration.
 
 See the [remote sender
-recipe](documentation/how-to/verify-remote-keys.md#verify-with-a-remote-jwks).
+recipe](../../how-to/verify-remote-keys.md#verify-with-a-remote-jwks).
 
 ### Signed timestamp replay protection
 
@@ -311,7 +311,7 @@ the package.
 Apply the same check before widening the accepted age or future skew. If the
 sender freshly signs retries, include its entire retry horizon in retention.
 See [the provider
-recipe](documentation/how-to/protect-against-replay.md#enforce-a-signed-send-time).
+recipe](../../how-to/protect-against-replay.md#enforce-a-signed-send-time).
 
 <a id="upgrade-3-9"></a>
 
@@ -327,7 +327,7 @@ index, including the tenant and every scope slot. Add `inserted_at` and
 
 Apply the migration before deploying `inbound_delivery retain_replay_identities
 :on`. Update host Ash policies and database privileges as described in the
-[sender tutorial](documentation/how-to/protect-against-replay.md#retain-replay-identities).
+[sender tutorial](../../how-to/protect-against-replay.md#retain-replay-identities).
 Deploy the prune protection to every running copy before enabling protected
 admission. This includes any independent cleanup job.
 
@@ -379,7 +379,7 @@ enabling it in the processes that enqueue them.
 Select the database in the calling process before publishing, sending returned
 notifications, or running a sweep. Keep binding names valid while jobs
 reference them. This change requires no schema migration. See the
-[physical database guide](documentation/how-to/bind-databases.md#physical-database-bindings).
+[physical database guide](../../how-to/bind-databases.md#physical-database-bindings).
 
 ### Event-log replay
 
@@ -428,8 +428,8 @@ filters before writing the rows.
 ## 3.6.0 → 3.7.0
 
 Adjust your Ash requirement and lockfile to meet the floor listed for this
-release in the [changelog](CHANGELOG.md#370---2026-11-24). See
-[Compatibility](documentation/topics/support/compatibility.md) for the current floor.
+release in the [changelog](../../../CHANGELOG.md#370---2026-11-24). See
+[Compatibility](compatibility.md) for the current floor.
 
 <!-- not-run: This changes an adopter's project dependencies and lockfile. -->
 ```sh
@@ -441,7 +441,7 @@ mix deps.update ash
 ## 3.5.0 → 3.6.0
 
 No migration is required. To adopt `AshHooks.Egress` or its optional Req
-adapter, follow the [pinned egress guide](documentation/tutorials/pinned-egress.md).
+adapter, follow the [pinned egress guide](../../tutorials/pinned-egress.md).
 
 <a id="upgrade-3-5"></a>
 
@@ -472,7 +472,7 @@ tenant. Payloads and metadata contents are omitted.
 A hidden row looks absent. Alarm on cancellations and missing telemetry, and
 bind the tenant in the repository's transaction-begin callback for every
 tenant-bearing phase. See the [row-security
-guide](documentation/tutorials/row-security.md). Fanout `:busy`, `:stale`, and
+guide](../../tutorials/row-security.md). Fanout `:busy`, `:stale`, and
 persisted pending retries still complete the job without re-enqueueing it.
 
 The required per-tenant `AshHooks.fanout_pending/3` sweep finishes that work;
@@ -771,7 +771,7 @@ to immediate dispatch and transactional fanout alike.
 ## 3.2.0 → 3.3.0
 
 If you use HTTP ingress, update Plug to the minimum in
-[Compatibility](documentation/topics/support/compatibility.md). Update Spark
+[Compatibility](compatibility.md). Update Spark
 alongside Ash if your lock holds Spark below the supported minimum.
 
 ### Host extension seams
@@ -844,13 +844,13 @@ disabling a reconfigured endpoint.
 
 ### Oban with forced row security
 
-Meet the [Oban requirement](documentation/topics/support/compatibility.md)
+Meet the [Oban requirement](compatibility.md)
 before using the service configuration below.
 
 If Oban currently runs queues through the ledger's runtime repository with
 only a tenant-keyed job policy, separate insertion from execution before
 resuming queues. Follow the [row-security
-guide](documentation/tutorials/row-security.md) to provision a restricted
+guide](../../tutorials/row-security.md) to provision a restricted
 engine role and repository, force row security on both `oban_jobs` and
 `oban_peers`, and apply their role-specific grants and policies.
 
@@ -864,8 +864,8 @@ Existing job arguments and delivery rows need no conversion.
 
 ## 3.1.0 → 3.2.0
 
-For a first implementation, read [key custody and lifecycle](documentation/how-to/key-custody.md)
-and run the [Livebook](documentation/livebooks/get-started.livemd). This section
+For a first implementation, read [key custody and lifecycle](../../how-to/key-custody.md)
+and run the [Livebook](../../livebooks/get-started.livemd). This section
 covers the schema and operational changes for existing applications.
 
 To adopt the inbound lifecycle:
@@ -1053,7 +1053,7 @@ Configure the worker's Oban instance for insertion on the ledger repo, with
 tenant-keyed runtime policies on `args->>'tenant'`. Run queues and maintenance
 on a separate engine-role repo with policies over all rows of both Oban
 tables. Bind an enclosing host transaction once, with the same tenant. See the
-[row-level security guide](documentation/tutorials/row-security.md).
+[row-level security guide](../../tutorials/row-security.md).
 
 On AshPostgres and transactional AshSqlite resources, package reads now use
 the write repository inside their phase. If the host's `repo` function routes
@@ -1344,8 +1344,8 @@ perform system writes after the same tenancy preflight as the standard slot.
 ## 3.0.0 → 3.1.0
 
 If your lock holds Ash below the floor listed for this release in the
-[changelog](CHANGELOG.md#310---2026-11-14), update Ash first. See
-[Compatibility](documentation/topics/support/compatibility.md) for the current floor.
+[changelog](../../../CHANGELOG.md#310---2026-11-14), update Ash first. See
+[Compatibility](compatibility.md) for the current floor.
 
 <!-- not-run: This changes an adopter's project dependencies and lockfile. -->
 ```sh
@@ -1357,7 +1357,7 @@ Nothing else changes for this reason: no schema change and no API change.
 `AshHooks.Plug` is new and optional. An existing controller that calls
 `AshHooks.Ingress.ingest/4` keeps working unchanged. To move to the plug,
 forward the webhook route to it and delete the controller; the [HTTP
-guide](documentation/how-to/receive-http.md#mounting-the-plug) shows both the
+guide](../../how-to/receive-http.md#mounting-the-plug) shows both the
 fixed-source and the resolver form.
 
 If that controller passes `ctx.signature` itself for a hand-written provider,
@@ -1478,10 +1478,10 @@ Pass the exact raw body and ordered request headers to ingress. For a scheme
 that signs the URL or method, also pass the original HTTP method and public
 request URI, preserving percent encodings, query order, scheme, host, and port.
 Behind a proxy, use the application's configured public base URL as described in
-the [verification guide](documentation/how-to/verify-any-sender.md).
+the [verification guide](../../how-to/verify-any-sender.md).
 
 The blocks below are executed by the known-answer recipe tests. The [generic
-verification guide](documentation/how-to/verify-any-sender.md) covers scheme
+verification guide](../../how-to/verify-any-sender.md) covers scheme
 options and host integration.
 
 The historical 2.3.0 [event-type mapping
@@ -2122,7 +2122,7 @@ sources keep working.
   Pins require HTTPS and the bounded adapter; normal TLS and SSRF checks stay on.
   Mismatch and configuration failures are non-retryable and send no body bytes.
 
-See [README.md](README.md) for examples.
+See [README.md](../../../README.md) for examples.
 
 ## 2.2.0 → 2.2.1
 
@@ -2410,8 +2410,8 @@ New options, all opt-in: rename the exact-bytes column
 (`payload_attribute`), omit the retention destroy action
 (`prune_action :none`), map the durable enable/disable onto your own
 switch (`endpoint do status_attribute ... end`), and atom-typed
-subscription registers now match. The README's "Fitting the extensions
-to your domain" section shows each.
+subscription registers now match. The [guided tour](../../livebooks/get-started.livemd#fit-the-extensions-to-your-domain)
+shows each option.
 
 ## 1.1.1 → 1.2.0 or 1.2.1
 
@@ -2419,8 +2419,8 @@ to your domain" section shows each.
 
 Declare the same attribute multitenancy contract on every resource used by an
 operation, including optional attempt-history and event-log resources. If you
-do, read the adoption checklist
-(`documentation/how-to/tenancy-adoption-checklist.md`); the ordered transition
+do, read the [adoption checklist](../../how-to/tenancy-adoption-checklist.md).
+The ordered transition
 for populated tables is **backfill the tenant attribute → regenerate identity
 indexes → enable multitenant dispatch**.
 
@@ -2451,7 +2451,7 @@ container is now a typespec'd public contract with one NEW status:
 ### Update Elixir
 
 Use an Elixir version listed in
-[Compatibility](documentation/topics/support/compatibility.md) before updating
+[Compatibility](compatibility.md) before updating
 AshHooks. If you stay on an older Elixir, constrain AshHooks to the 1.0 line:
 
 <!-- tested: upgrade-dependency-1-0-4 -->

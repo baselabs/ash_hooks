@@ -8,6 +8,10 @@ SPDX-License-Identifier: MIT
 
 Status: Accepted August 22, 2026; amended November 15, 2026.
 
+Use a bounded HTTP adapter that validates each destination and pins the
+connection to an approved address while preserving the original HTTP and TLS
+identity.
+
 ## Context
 
 Untrusted receivers can exhaust memory or time; DNS rebinding can change targets.
@@ -16,8 +20,10 @@ The default transport must bound reads and connect to the validated address.
 ## Decision
 
 `AshHooks.Http.Bounded` is the default adapter. It sends one HTTP/1.1 request per
-connection and never follows redirects. Its defaults cap the combined response
-headers at 32 KiB, retained body at 64 KiB, informational responses at eight, and
+connection and never follows redirects.
+
+Its defaults cap the combined response headers at 32 KiB, retained body at
+64 KiB, informational responses at eight, and
 connection setup at five seconds. One 15-second operation deadline includes DNS,
 connection setup, sending, informational responses, and body reads. The adapter
 stops reading and closes the connection once the retained-body cap is reached.
@@ -29,11 +35,14 @@ returns `{:error, :truncated_body}`. Reaching the configured capture cap is dist
 from an early close. Read-to-close framing ends when the peer closes normally.
 
 Validate endpoint URLs when written and resolve destinations again at send time.
-Registration checks are offline: scheme, hostname, and literal address. Send-time
-resolution queries both DNS families under a deadline, rejects an empty result and
+Registration checks are offline: scheme, hostname, and literal address.
+
+Send-time resolution queries both DNS families under a deadline, rejects an empty result and
 any nonpublic returned address, then selects a validated address. The connection
 uses that address; TLS SNI, certificate validation, and the `Host` header use the
-original hostname. IPv6 authorities are bracketed. Embedded IPv4 forms are checked
+original hostname.
+
+IPv6 authorities are bracketed. Embedded IPv4 forms are checked
 against the IPv4 rules; 6to4 and Teredo addresses are refused.
 
 Named HTTPS destinations use the normal certificate hostname check. A literal
@@ -71,6 +80,7 @@ It resolves both families within two seconds, shortened by an absolute deadline,
 and returns addresses only when every answer is public. There is no policy bypass.
 Hosts pin connections to a returned address and retain the hostname for TLS;
 each new connection requires fresh resolution.
+
 `resolve_public/2` uses this resolver. Unsafe answers are terminal; `:nxdomain`
 and `:resolve_timeout` retry. IPv6 classification excludes reserved and unallocated
 space, including gaps within global unicast.

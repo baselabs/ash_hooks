@@ -6,13 +6,10 @@ SPDX-License-Identifier: MIT
 
 # Local operations
 
-Local signing/transport inspection for the `ash_hooks` package against the
-machine-local WebHook-Tester inbox. One run exercises the full public loop this
-package exists for: `AshHooks.Signing.generate_secret/0`, `AshHooks.Signing.headers/4`,
-an `AshHooks.Http.Bounded.request/5` POST, the receiver's captured copy read back
-through the bounded client, and `AshHooks.Signing.verify/3` over the exact captured
-bytes and headers. It starts no application, uses no database, dispatches no
-delivery, and changes no endpoint registration.
+Use this runbook to set up the WebHook Tester receiver for local development
+or inspect a signed webhook over a real HTTP connection. The inspection
+script signs a payload, sends it to the receiver, and verifies the captured
+bytes and headers.
 
 ## Receiver
 
@@ -39,10 +36,10 @@ curl -fsS http://127.0.0.1:37524/api/version
 ```
 
 Set that same `LOCAL_WEBHOOK_TESTER_PORT` for the inspection script or notebook,
-and `ASH_HOOKS_REAL_RECEIVER_PORT` for tests. Reuse an existing service rather
-than starting a second receiver. If an owned receiver stops answering, inspect
-its Compose logs before restarting it. Never restart another user's receiver or
-delete its capture volume to recover it. The inspection scripts start no server.
+and `ASH_HOOKS_REAL_RECEIVER_PORT` for tests. Reuse an existing service.
+
+If a receiver you own stops answering, inspect its Compose logs before
+restarting it. Leave other users' receivers and capture volumes intact.
 
 ## Send and verify
 
@@ -55,15 +52,17 @@ MIX_ENV=dev elixir ops/local/send-webhook.exs
 MIX_ENV=dev elixir ops/local/send-webhook.exs /path/to/payload.json
 ```
 
-To use an existing sanctioned receiver on another loopback port, set
-`LOCAL_WEBHOOK_TESTER_PORT` for that command; the default is 52871:
+To use a receiver on a custom loopback port, set `LOCAL_WEBHOOK_TESTER_PORT`
+for the command:
 
 ```sh
 LOCAL_WEBHOOK_TESTER_PORT=37524 MIX_ENV=dev elixir ops/local/send-webhook.exs
 ```
 
-Each run opens a FRESH receiver session (auto-created on first POST) and signs
-with an EPHEMERAL key that is never persisted or printed. A passing run ends with
-`PASS: captured payload and signature verified (msg_...)` and prints the session's
-inbox URL. Use development payloads: the receiver retains captured requests
-according to its configured storage and session TTL.
+Each run opens a new receiver session on its first POST and signs with an
+ephemeral key. A passing run prints
+`PASS: captured payload and signature verified (msg_...)` and the session's
+inbox URL.
+
+Use development payloads. The receiver retains requests according to its
+configured storage and session TTL.

@@ -6,10 +6,11 @@ SPDX-License-Identifier: MIT
 
 # Retain events and recover deliveries
 
-Start with the resources, repository, migrations, and secret resolver in
-[get started](../tutorials/get-started.md). This guide extends that application. Apply the
-migration before deploying the resource declarations. The application owns
-policies, schedules, and access to retained payloads.
+Use this guide to retain published events, replay them, and reconcile pending
+deliveries in an AshHooks integration. Start with the application from
+[Get started](../tutorials/get-started.md) and apply the migration before
+deploying the resource declarations. The application owns policies, schedules,
+and access to retained payloads.
 
 ## Store events independently of deliveries
 
@@ -112,9 +113,10 @@ replay_options = [
 
 Replay creates a missing delivery when the endpoint is enabled and an active
 subscription matches the event's type, wildcard policy and filters. Replay
-checks the logged declaration source. A missing row keeps the wire ID and
-selects its version under the current pins. An existing terminal delivery is
-rearmed with its saved bytes and version. Nonterminal deliveries and missing
+checks the logged declaration source.
+
+A missing row keeps the wire ID and selects its version under the current
+pins. An existing terminal delivery is rearmed with its saved bytes and version. Nonterminal deliveries and missing
 deliveries without an eligible endpoint or subscription count as `skipped`.
 Dry-run `count` reports eligible new deliveries.
 

@@ -36,7 +36,7 @@ Generate and apply the data-layer migration. Inspect the `unique_publication`
 index for the event ID and, on a tenanted resource, its tenant attribute.
 Keep PostgreSQL outbox metadata as native `json`. A restricted database role
 needs INSERT, UPDATE, and visibility of the returned row for the upsert.
-Use the [migration details](../../UPGRADING.md#add-and-migrate-the-outbox)
+Use the [migration details](../topics/support/upgrading.md#add-and-migrate-the-outbox)
 for indexes, repository checks, policies, and grants.
 
 ## Publish from an Ash action

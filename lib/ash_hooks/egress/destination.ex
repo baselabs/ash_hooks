@@ -4,7 +4,7 @@
 
 defmodule AshHooks.Egress.Destination do
   @moduledoc """
-  The plain data returned by destination enrollment.
+  The enrolled authority and path constraints that egress checks before each send.
 
   Build it with `AshHooks.Egress.destination/2`. The scheme, lowercase host,
   explicit port, and escaped path prefix bind every send. `certificate_pin`

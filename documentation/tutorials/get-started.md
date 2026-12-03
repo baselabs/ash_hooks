@@ -31,6 +31,8 @@ For a manual install, add `:ash_hooks` to `import_deps` in `.formatter.exs`.
 For HTTP ingress, follow the [Plug guide](../how-to/receive-http.md) to
 preserve the raw request bytes.
 
+## Configure Ash
+
 Set the Ash string length counting mode in `config/config.exs` after
 `import Config` and before compiling your resources.
 

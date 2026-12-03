@@ -6,9 +6,9 @@ SPDX-License-Identifier: MIT
 
 # Version and filter outbound events
 
-Continue the application from [get started](../tutorials/get-started.md) and
-[event recovery](outbound-recovery.md). Each version declares its data type.
-Pins select the delivered version and filters select subscriptions.
+Use this guide to declare outbound payload versions, pin deliveries, and
+filter subscriptions in an AshHooks integration. It extends the application
+from [Get started](../tutorials/get-started.md) and [event recovery](outbound-recovery.md).
 Use a new declaration when a migration needs two wire identities.
 
 ## Declare versions and filterable metadata
@@ -200,9 +200,10 @@ contains up to 64 maps with a distinct `event_type` and positive `version`.
 Across matching subscriptions for an endpoint, a per-type pin outranks a
 subscription-wide pin, then the endpoint pin, then the accepted base version.
 An unpinned subscription gets the original bytes of the accepted version
-even after a new declaration default deploys. If the winning candidates
-disagree on version or signing mode, only that endpoint fails. Otherwise the
-lowest subscription ID wins the tie. Recovery uses the selected version and
+even after a new declaration default deploys.
+
+If the winning candidates disagree on version or signing mode, only that
+endpoint fails. Otherwise the lowest subscription ID wins the tie. Recovery uses the selected version and
 bytes after the delivery row exists.
 
 ## Queue a catalog test

@@ -10,7 +10,7 @@ Apply these rules when writing or reviewing an AshHooks integration. Use the
 [working tutorial](documentation/tutorials/get-started.md) for setup, the
 [DSL reference](documentation/dsls/DSL-AshHooks.md) for options and defaults,
 and [Compatibility](documentation/topics/support/compatibility.md) for
-dependency requirements. Follow [Upgrading](UPGRADING.md) when migrating.
+dependency requirements. Follow [Upgrading](documentation/topics/support/upgrading.md) when migrating.
 
 ## Receive the exact bytes
 
@@ -76,8 +76,9 @@ AshHooks.Ingress.ingest(MyApp.WebhookLedger, :orders, Jason.encode!(conn.body_pa
   `AshHooks.Ingress.adopt_legacy_identity/3`. Drain ingress and reapers first.
   Keep the reviewed scope, tenant, and overrides.
 - Use the [HTTP guide](documentation/how-to/receive-http.md) for response
-  mapping. Authenticate a provider handshake under its own protocol before
-  answering it. A handshake runs before normal signature verification.
+  mapping. The Plug calls `handshake/1` only on legacy delivery routes. If
+  your sender requires a handshake, configure a separate legacy route and
+  authenticate the handshake under the sender's protocol before answering.
 
 ## Persist outbound work before sending
 
@@ -119,8 +120,9 @@ AshHooks.Ingress.ingest(MyApp.WebhookLedger, :orders, Jason.encode!(conn.body_pa
   data override in an action transaction. Give it a recoverable enqueue route and
   schedule declaration and tenant reconciliation.
 - Add the outbound catalog to the host's generated OpenAPI document with
-  `AshHooks.OpenApi.merge/2` from its `modify_spec/1` callback, passing the
-  OTP app or its domains. Use `AshHooks.OpenApi.json_schema/3` for one
+  `AshHooks.OpenApi.merge!/2` from its
+  [`modify_spec/1` callback](documentation/how-to/outbound-contracts.md#export-the-contract).
+  Pass the OTP app or its domains. Use `AshHooks.OpenApi.json_schema/3` for one
   payload version's canonical JSON Schema. Never hand-write webhook schemas.
 
 ## Write literal filters and use Ash read policies

@@ -7,7 +7,8 @@ SPDX-License-Identifier: MIT
 # Row-level security
 
 Bind your webhook resources to PostgreSQL row-level security and separate
-Oban insertion from queue execution. Start with PostgreSQL 16 or later,
+Oban insertion from queue execution. Start with a
+[supported PostgreSQL version](../topics/support/compatibility.md),
 attribute-tenanted resources, and the ability to create database roles.
 
 AshHooks opens a bounded Ash transaction for each database phase. It converts
@@ -26,9 +27,9 @@ responsibility; these machine operations use `authorize?: false`.
 ## Bind the outermost transaction
 
 Add a transaction-begin callback to the repository used by the package
-resources. This example targets PostgreSQL 16 or later; declare your
-application's actual minimum version. Configure and supervise the repo as
-usual. The setting name belongs to the application and must match its policies.
+resources. Set `min_pg_version/0` to your application's minimum supported
+version. Configure and supervise the repo as usual. The setting name belongs
+to the application and must match its policies.
 
 <!-- tested: row-security-repo-binding -->
 ```elixir
@@ -295,4 +296,4 @@ to use transaction phases; SQLite itself does not provide PostgreSQL policies.
 
 ## Next steps
 
-Check the [tenancy adoption guide](tenancy-adoption-checklist.md) before moving traffic, and [inspect delivery history](../how-to/observe-deliveries.md) as an authorized reader.
+Check the [tenancy adoption guide](../how-to/tenancy-adoption-checklist.md) before moving traffic, and [inspect delivery history](../how-to/observe-deliveries.md) as an authorized reader.

@@ -8,6 +8,10 @@ SPDX-License-Identifier: MIT
 
 Status: Accepted.
 
+Run optional host actions in the same transaction as key attachment.
+Authorize those writes with the caller's scope and roll them back together
+on failure.
+
 ## Context
 
 A host may need to lock an authorization row before replacing an owner's key

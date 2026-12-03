@@ -15,6 +15,7 @@ Terminal rows return `:ok`. A retryable row before `next_attempt_at` snoozes
 without consuming its row-owned allowance. Atomic claims, attempt tokens, and
 send leases fence admission and results as defined in
 [delivery ownership](0012-durable-delivery-ownership-and-recovery.md).
+
 The driver owns its deadline. Worker timeouts and attempt limits must leave
 room for that budget and finalization. Network delivery is at-least-once;
 receivers deduplicate the stable `webhook-id`, derived from `event_uuid`.
@@ -23,6 +24,7 @@ Default classification is 2xx success; 408, 429, and 5xx retry; 410 durable endp
 disablement and dead-letter; other 4xx dead-letter; and redirects refused.
 Transport and secret-resolution failures retry with backoff. Unsafe destinations,
 disabled or missing endpoints, and certificate pin failures are terminal;
+
 DNS failures retry. Backoff is capped exponential delay with jitter and a
 one-second floor. Retryable HTTP responses honor integer or HTTP-date
 `Retry-After`, clamped to `retry_after_cap_seconds` rather than the backoff cap;

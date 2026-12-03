@@ -8,6 +8,9 @@ SPDX-License-Identifier: MIT
 
 Status: Accepted November 17, 2026.
 
+Let applications preserve verified facts, pass upstream context, and sign
+prepared outbound requests while recording signing provenance.
+
 ## Context
 
 Hosts authenticate webhooks with schemes this package does not implement natively. HTTP Message

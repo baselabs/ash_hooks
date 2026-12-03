@@ -36,7 +36,7 @@ Two declarations are rejected outright with `{:error, :tenancy_mismatch}`:
 ## The ordered steps
 
 If you also upgrade AshHooks, complete the applicable schema and route
-migrations in [Upgrading](../../UPGRADING.md) before enabling tenancy.
+migrations in [Upgrading](../topics/support/upgrading.md) before enabling tenancy.
 
 **0. Drain unscoped Oban jobs.** Before enabling tenant declarations, finish
 queued deliveries whose job arguments carry no tenant. Workers refuse those
@@ -144,6 +144,7 @@ serializes the tenant from the row into job args and restores it on execution.
   enqueue: {MyWorker, :enqueue})`. The delivery resource needs
   `timestamps()` (`inserted_at` drives the staleness cutoff; the
   default is five minutes). Use the same declaration and durable queue route.
+
   Concurrent reconcilers use separate expiring enqueue claims; the enqueue callback
   receives the event reconstructed from the row (id, type, and payload)
   with an empty metadata map, so write custom callbacks accordingly.
@@ -206,9 +207,12 @@ security.
   survive Oban's JSON encoding unchanged: strings (UUIDs and slugs) and integers
   do; an atom arrives as a string. Pair a custom `parse_attribute` with
   `tenant_from_attribute` so the stored attribute and job tenant round-trip.
+
   Use `args->>'tenant'`, the tenant's text form, in the runtime role's job
   policies. The runtime role can select and insert only its tenant's jobs;
-  it cannot update jobs or access `oban_peers`. The separate engine role needs
+  it cannot update jobs or access `oban_peers`.
+
+  The separate engine role needs
   policies over all rows of `oban_jobs` and `oban_peers`, with row security
   enabled and forced on both tables. A tenant-only policy hides queued jobs
   from Oban's unbound engine.

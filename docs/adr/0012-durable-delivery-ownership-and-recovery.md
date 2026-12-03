@@ -8,6 +8,10 @@ SPDX-License-Identifier: MIT
 
 Status: Accepted October 6, 2026; amended November 17, 2026.
 
+Persist the declaration, queue route, and endpoint snapshot with each
+outbound delivery. Use separate fenced claims for sending and recovery so
+workers can resume durable obligations safely.
+
 ## Context
 
 Shared ledgers need durable declaration and route ownership, fenced attempts,
@@ -26,6 +30,7 @@ Use separate UUID tokens and expiring leases for send admission and queue
 recovery. Claims are atomic queries over the complete primary key, tenant,
 ownership, state, due time, cap, and lease. Every result must match the live send
 token. An empty matched result is stale ownership and emits no result telemetry.
+
 An owned, monitored process bounds secret resolution, destination resolution,
 transport, and result handling. Oban's timeout exceeds this driver budget and its
 finalization allowance. Application UTC time governs leases; synchronized
@@ -55,7 +60,7 @@ before execution, reject overlapping states, and cannot map a primary-key attrib
 
 Hosts migrate ownership columns and states, drain incompatible jobs, backfill
 ownership and routes, and deploy matching workers together. The ordered
-procedure is in [UPGRADING](../../UPGRADING.md).
+procedure is in [Upgrading](../../documentation/topics/support/upgrading.md).
 
 The ledger maintains one authoritative live attempt and fences its results.
 Network delivery remains at-least-once: a lease cannot retract a request already
@@ -67,13 +72,16 @@ Configured JWS-body providers use
 [Scheme.payload_identity/1](../../lib/ash_hooks/provider/scheme.ex) to hash
 full canonical JSON with sorted object keys and no omitted fields. Payload
 changes change identity; alternate signatures and object-key order do not.
+
 A declaration event extractor takes precedence, then the provider identity
 callback, then the signed-body digest. An unrecognized extractor result uses
 the body digest. An invalid provider identity fails ingress.
+
 Applications implement any custom normalization explicitly and audit identity
 adoption in a quiesced transaction, preserving payloads and digests and
 terminalizing superseded siblings. Declaration names never infer a provider. See
 [generic providers](0017-generic-providers-and-signature-primitives.md).
+
 Tenant transactions and renewed resend allowance follow
 [transaction ownership](0015-tenant-transactions-and-spawned-work.md) and
 [resend](0020-resend-replay-and-endpoint-health.md) while preserving identity

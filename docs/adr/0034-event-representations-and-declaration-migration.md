@@ -8,6 +8,10 @@ SPDX-License-Identifier: MIT
 
 Status: accepted
 
+Allow a durable fact to produce separate webhook identities during a
+declaration migration. Preserve the original wire identity and control how
+wildcard subscriptions select each new declaration.
+
 ## Context
 
 Receivers deduplicate by `webhook-id`. During a payload migration, one fact can
@@ -33,6 +37,7 @@ canonical UTF-8 text. UUIDs are lowercase and hyphenated, integers are decimal
 text, and strings keep their exact value. Case-insensitive strings are
 lowercased. Unsupported values return `:invalid_tenant`. Hash the JSON bytes
 with SHA-256.
+
 Encode the digest in lowercase Base32 without padding and prepend `msg_`.
 The resulting 56-byte value is used as `event_uuid` in storage and
 `webhook-id` on the wire. The nullable `fact_id` column correlates
@@ -82,7 +87,7 @@ because it would bind admission to subscriber state that may use another
 repository and would put subscription reads back into the producer transaction.
 
 Upgrade the event, delivery and outbox tables before deploying these resource
-declarations. The [upgrade guide](../../UPGRADING.md#outbound-representation-storage)
+declarations. The [upgrade guide](../../documentation/topics/support/upgrading.md#outbound-representation-storage)
 covers the provenance backfill.
 
 ## Amendment for typed outbound payloads

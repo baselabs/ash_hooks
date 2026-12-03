@@ -8,6 +8,9 @@ SPDX-License-Identifier: MIT
 
 Status: Accepted August 22, 2026; amended November 15, 2026.
 
+Version the public package contract with semantic versioning. The support
+policy governs deprecations, security fixes, and dependency floors.
+
 ## Context
 
 Applications need stable public contracts, predictable migrations, and a
@@ -50,12 +53,12 @@ surface. The internal database phase implementation is not a public API.
 1. Removal, rename, semantic reversal, or a new required argument on the covered
    surface is allowed in a major release.
 2. A path already deprecated keeps working with a notice for at least two
-   minor releases before removal. `UPGRADING.md` provides the migration.
+   minor releases before removal. The [upgrading guide](../../documentation/topics/support/upgrading.md) provides the migration.
 3. Safety corrections use patch or minor releases, including when an application
    depends on unsafe behavior. Record them under "Fixed" in `CHANGELOG.md`.
 4. The newest minor receives fixes. CI qualifies a locked consumer graph at the
    declared minimums. Raising a supported floor requires a minor release and an
-   [upgrade note](../../UPGRADING.md). The floors are listed on the
+   [upgrade note](../../documentation/topics/support/upgrading.md). The floors are listed on the
    [Compatibility](../../documentation/topics/support/compatibility.md) page.
 5. Security fixes ship as patches on the supported minor. See the
    [security policy](../../SECURITY.md).
@@ -63,6 +66,6 @@ surface. The internal database phase implementation is not a public API.
 ## Consequences
 
 Adopters can constrain AshHooks to their current major and use
-[Upgrading](../../UPGRADING.md) to assess migrations. The public contract includes generic provider APIs; applications
+[Upgrading](../../documentation/topics/support/upgrading.md) to assess migrations. The public contract includes generic provider APIs; applications
 supply their own sender-specific implementations as described in
 [the provider decision](0017-generic-providers-and-signature-primitives.md).

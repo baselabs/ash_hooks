@@ -465,7 +465,7 @@ overriding that decoder must add `decode_payload/2` before a ledger configures
 `json_decoder`, and decode JSON only through the supplied function. Use
 `AshHooks.Provider.Conformance` in provider tests to enforce that contract.
 
-See the tested migration example in `UPGRADING.md`.
+See the tested migration example in [Upgrading](../topics/support/upgrading.md).
 
 ### A timestamp in another format
 
@@ -686,5 +686,8 @@ Direct calls accept a `:now_ms` entry in the context to pin the clock for
 timestamp tests. Ingress never forwards it from a request.
 
 ## Next steps
+
+Review the [security guarantees](../topics/support/security-guarantees.md) for the verification,
+transport, and storage boundaries AshHooks enforces.
 
 For remote key discovery, [enroll an authority](verify-remote-keys.md). For freshness and retained identities, see [replay protection](protect-against-replay.md).

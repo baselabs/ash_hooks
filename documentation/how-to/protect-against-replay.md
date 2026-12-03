@@ -32,7 +32,7 @@ timestamp. Ordinary prune releases a deleted receipt's identity.
 With a body-only MAC, a valid signature can remain valid after payload
 retention. Enable `retain_replay_identities :on` on a SQLite or PostgreSQL
 inbound ledger after applying the
-[migration and cutover instructions](../../UPGRADING.md#durable-replay-identities).
+[migration and cutover instructions](../topics/support/upgrading.md#durable-replay-identities).
 On each enrolled route, set `replay_protection :durable_identity` and
 `source_binding :authenticated`.
 

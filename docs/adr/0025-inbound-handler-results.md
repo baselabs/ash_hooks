@@ -8,6 +8,9 @@ SPDX-License-Identifier: MIT
 
 Status: Accepted November 16, 2026.
 
+Record handler results as processed, retryable, or permanent under the
+inbound receipt's fencing token.
+
 ## Context
 
 After verification and dedup (ADR 0003, ADR 0007), ingress calls the provider's

@@ -10,6 +10,9 @@ Status: Accepted November 16, 2026.
 
 Amended: November 27, 2026.
 
+Let applications opt out of generated delivery deletion. Compact protected
+terminal inbound receipts while retaining their replay identities.
+
 ## Context
 
 Hosts own retention (ADR 0005). `Delivery.prune/2` removes old delivery rows,

@@ -107,7 +107,7 @@ rotation does not stop recovery. During migration, run
 `adopt_provider_alias/4` outside an outer transaction with the old module as
 `expected_provider:` until `remaining` is zero.
 
-See [the upgrade procedure](../../UPGRADING.md) for cutover ordering.
+See [the upgrade procedure](../topics/support/upgrading.md) for cutover ordering.
 
 Schedule `AshHooks.Ingress.reap/2` for each tenant to recover retryable
 receipts and expired claims. For a single receipt stranded before claim,

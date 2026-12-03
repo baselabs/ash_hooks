@@ -135,7 +135,7 @@ defmodule AshHooks.Endpoint do
   Rolling moves kinds with their references. Expiration and ended-window
   displacement retire custody references in the owner's transaction; the
   separately scheduled registry sweep destroys them after commit. See
-  `AshHooks.KeyRegistry` and the migration instructions in UPGRADING.md.
+  `AshHooks.KeyRegistry` and the [migration instructions](../topics/support/upgrading.md#upgrade-3-2).
 
   Create custody endpoints with `create_with_key/3`, roll with `material:` or
   `generate: kind`, recover a lost disclosure with `reissue_secret/2`, and

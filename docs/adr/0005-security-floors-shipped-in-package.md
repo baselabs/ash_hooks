@@ -8,6 +8,11 @@ SPDX-License-Identifier: MIT
 
 Status: Accepted August 20, 2026; amended November 15, 2026.
 
+AshHooks verifies webhook bytes before processing, bounds outbound requests,
+and limits the data it stores. Applications own custody, authorization, and
+business effects. See the [security guarantees](../../documentation/topics/support/security-guarantees.md)
+for the current safeguards.
+
 ## Context
 
 Webhook bytes cross untrusted authentication, storage, and HTTP boundaries.
@@ -41,6 +46,7 @@ Applications define read policies and protect generated machine actions. The
 package does not inject an authorizer or policy based on an assumed actor model.
 Internal state transitions use `authorize?: false`; exposing those functions or
 resources to application callers requires an application authorization boundary.
+
 The [tutorial](../../documentation/tutorials/get-started.md#declare-the-resources)
 includes policy guidance. [Compatibility](../../documentation/topics/support/compatibility.md)
 lists the dependency floors and their advisories.
@@ -64,6 +70,7 @@ segments and the protected header before authentication. The host pins the
 algorithm; unsupported critical headers and unencoded payloads are refused.
 Key-location headers supply no keys. Verification authenticates the exact
 encoded `header.payload` input before time claims and delivered payloads are used.
+
 The ledger's `json_decoder` supplies the protected-header, claim, and delivered
 JSON decoder. Explicit formats and provider decoders follow
 [the decoding decision](0016-inbound-json-decoding-policy.md).

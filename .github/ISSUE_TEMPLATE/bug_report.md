@@ -12,7 +12,7 @@ SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
 SPDX-License-Identifier: MIT
 -->
 
-**What happened** — the observed behavior, and the error/output if any.
+**What happened?** Describe the observed behavior and include any error output.
 
 **What did you expect?**
 
@@ -24,9 +24,9 @@ SPDX-License-Identifier: MIT
 - Elixir / OTP:
 - Data layer: ash_postgres / ash_sqlite / other:
 
-**Reproduction** — the smallest resource/DSL snippet + payload that shows it. For
-verification bugs: name the provider and link the vendor's signing docs page you
-verified against. **Never paste real secrets or signed payloads from production** —
-synthesize the smallest bytes that reproduce.
+**Reproduction** Provide the smallest resource declaration and payload that
+reproduce the behavior. For a verification bug, name the provider and link
+its signing documentation. Use synthetic payloads and newly generated
+credentials.
 
-For security reports, do NOT open an issue — see SECURITY.md.
+[Report security vulnerabilities privately](https://github.com/baselabs/ash_hooks/blob/main/SECURITY.md#report-a-vulnerability-privately).

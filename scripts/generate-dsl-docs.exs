@@ -4,6 +4,15 @@
 
 [extensions | flags] = System.argv()
 
+spdx_header = """
+<!--
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
+"""
+
 checked =
   for name <- String.split(extensions, ",") do
     extension = Module.concat([name])
@@ -75,6 +84,7 @@ checked =
         end
       end)
 
+    text = spdx_header <> text
     path = "documentation/dsls/DSL-#{name}.md"
 
     cond do

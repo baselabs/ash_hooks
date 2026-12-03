@@ -48,7 +48,7 @@ defmodule AshHooks.InboundDelivery do
   terminal `:superseded`; those rows cannot be reaped into handler execution.
 
   Applying adoption requires a transaction-capable data layer and quiesced
-  ingress and reapers. See the ordered upgrade in `UPGRADING.md`.
+  ingress and reapers. See the [ordered upgrade](../topics/support/upgrading.md#adopt-a-canonical-provider-identity).
 
   Opt in to `retain_replay_identities :on` to support timestamp-free
   authenticated routes. Migrate the nullable `replay_identity` field first.
@@ -74,7 +74,7 @@ defmodule AshHooks.InboundDelivery do
   This ledger stores decoded provider payloads, the signed-body digest,
   event IDs, and scope keys. Payloads can contain personal information.
   Define read policies in your domain; the extension does not inject them.
-  The README's retention and security section explains these obligations.
+  See [Security guarantees](../topics/support/security-guarantees.md) for stored data and host responsibilities.
 
   Configure `json_decoder` to enforce a JSON policy for this ledger, such as
   duplicate-member rejection. The MFA receives bytes followed by its configured

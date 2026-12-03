@@ -8,6 +8,10 @@ SPDX-License-Identifier: MIT
 
 Status: Accepted.
 
+Let ingress fetch and validate enrolled remote keys while the provider
+authenticates the message. Use bounded caching and bind the authenticated
+source before tenant receipt admission.
+
 ## Context
 
 An inbound sender can rotate public signing keys at an HTTPS endpoint and
@@ -63,6 +67,7 @@ redrive, with no further key lookup or source resolution.
 A provider-owned delivery plan could coordinate every protocol-specific
 decision in one callback. The pure projection keeps source binding,
 deadlines, transactional admission and fenced recovery inside the package.
+
 A single envelope transaction would couple the availability of unrelated
 tenants and would require storing or holding tenant data together. Separate
 source transactions provide bounded partial admission and allow a sender

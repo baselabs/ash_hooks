@@ -8,6 +8,9 @@ SPDX-License-Identifier: MIT
 
 Status: Accepted November 15, 2026; amended November 17, 2026.
 
+Keep the delivery row authoritative and record separate attempt and event
+history. Expose that history through tenant-aware, policy-controlled reads.
+
 ## Context
 
 Delivery state, attempts, event history, and stored rejections answer different questions.
@@ -20,6 +23,7 @@ The outbound delivery row remains the authoritative delivery contract.
 one idempotent audit row per complete delivery key and lifetime attempt number,
 after the fenced result transition succeeds. It records outcome, classified
 reason, HTTP status, request latency, signing-key reference, and test marker.
+
 No signing material is stored. Attempted requests include transport and
 certificate failures and 410 disable recovery; paths that make no request have
 no request latency or signing reference. Older stored disable obligations may
@@ -28,7 +32,9 @@ lack those fields.
 [AshHooks.OutboundEvent](../../lib/ash_hooks/outbound_event.ex) records each
 dispatched event idempotently, independently of whether any endpoint receives
 it. The row holds event identity, type, declared version, time, and exact emitted
-payload bytes. Event-log write failures do not stop fanout; attempt-history
+payload bytes.
+
+Event-log write failures do not stop fanout; attempt-history
 write failures do not fail the send. Failures emit
 `[:ash_hooks, :event, :record_failed]` or
 `[:ash_hooks, :attempt, :record_failed]` with classified reasons. Neither
@@ -44,9 +50,12 @@ Delivery, attempt, inbound receipt, and event list APIs use tenant preflight
 and newest-first Ash keyset pagination with the complete primary key as the
 tiebreak, including composite primary keys. History list actions enable
 keyset pagination and cap the page size at their `max_page_size` (default 250).
+
 An undecodable binary cursor returns `:invalid_cursor`, and a full last page
 still carries a cursor. Delivery, inbound receipt, and event lists require
-`inserted_at`. Attempt lists order by `attempted_at`. Event logs have
+`inserted_at`. Attempt lists order by `attempted_at`.
+
+Event logs have
 independent retention. Pruning deliveries with joined attempt history rolls back the batch
 if history deletion fails.
 
@@ -54,7 +63,9 @@ With `ingress_tracking :on`,
 [Ingress.counts/2](../../lib/ash_hooks/ingress.ex) counts stored rejection rows
 and persisted duplicate counters. Rejections contain a placeholder and a
 raw-body digest identity, not the rejected body. A failed rejection write
-does not change the refusal. Paused sources, custody unavailability, and unknown
+does not change the refusal.
+
+Paused sources, custody unavailability, and unknown
 callback failures create no rejection rows and do not increase the verification
 failure count. Counts therefore describe stored observations, not all requests.
 

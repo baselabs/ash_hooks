@@ -38,12 +38,15 @@ for name in ['oban', 'plug']:
 with tarfile.open(fileobj=io.BytesIO(content), mode='r:gz') as inner:
     names = set(inner.getnames())
     required = {
-        'README.md', 'CHANGELOG.md', 'usage-rules.md', 'UPGRADING.md',
+        'README.md', 'CHANGELOG.md', 'usage-rules.md',
         'SECURITY.md', 'CONTRIBUTING.md', 'LICENSE', 'LICENSES/MIT.txt',
         'documentation/tutorials/get-started.md',
-        'documentation/tutorials/tenancy-adoption-checklist.md',
         'documentation/tutorials/row-security.md',
         'documentation/how-to/key-custody.md',
+        'documentation/how-to/tenancy-adoption-checklist.md',
+        'documentation/reference/reference.md',
+        'documentation/topics/support/security-guarantees.md',
+        'documentation/topics/support/upgrading.md',
         'documentation/livebooks/get-started.livemd',
         'documentation/dsls/DSL-AshHooks.md',
         'documentation/dsls/DSL-AshHooks.Endpoint.md',

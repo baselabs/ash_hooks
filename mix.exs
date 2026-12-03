@@ -125,12 +125,11 @@ defmodule AshHooks.MixProject do
   defp package do
     [
       maintainers: ["rjpalermo"],
-      # The documentation tree ships because shipped docs (UPGRADING.md,
-      # CHANGELOG) point adopters at repo-relative paths under it. Subtrees
+      # Shipped docs point adopters at paths within the documentation tree. Subtrees
       # are named individually (not `documentation`) so untracked files at
       # its root (.DS_Store) can never ride a glob into the tarball.
       files:
-        ~w(lib .formatter.exs mix.exs README* LICENSE LICENSES/MIT.txt LICENSES/CC-BY-4.0.txt CHANGELOG* usage-rules* SECURITY* CONTRIBUTING* CODE_OF_CONDUCT.md UPGRADING* documentation/tutorials documentation/how-to documentation/topics/delivery documentation/topics/support documentation/livebooks documentation/dsls),
+        ~w(lib .formatter.exs mix.exs README* LICENSE LICENSES/MIT.txt LICENSES/CC-BY-4.0.txt CHANGELOG* usage-rules* SECURITY* CONTRIBUTING* CODE_OF_CONDUCT.md documentation/tutorials documentation/how-to documentation/topics/delivery documentation/topics/support documentation/reference documentation/livebooks documentation/dsls),
       licenses: ["MIT"],
       links: %{"GitHub" => @source_url}
     ]
@@ -162,7 +161,6 @@ defmodule AshHooks.MixProject do
           {"documentation/livebooks/get-started.livemd", filename: "guided-tour"},
           "documentation/tutorials/row-security.md",
           "documentation/tutorials/pinned-egress.md",
-          "documentation/tutorials/tenancy-adoption-checklist.md",
           {"documentation/how-to/index.md", filename: "integration-guides"},
           "documentation/how-to/receive-http.md",
           "documentation/how-to/verify-any-sender.md",
@@ -179,13 +177,16 @@ defmodule AshHooks.MixProject do
           "documentation/how-to/outbound-recovery.md",
           "documentation/how-to/key-custody.md",
           "documentation/how-to/bind-databases.md",
+          "documentation/how-to/tenancy-adoption-checklist.md",
           "documentation/topics/delivery/delivery-lifecycle.md",
-          "documentation/topics/support/compatibility.md"
+          "documentation/topics/support/compatibility.md",
+          "documentation/topics/support/security-guarantees.md",
+          {"documentation/topics/support/upgrading.md", filename: "upgrading"},
+          "documentation/reference/reference.md"
         ] ++
           dsl_extras ++
           [
             "usage-rules.md",
-            "UPGRADING.md",
             "CHANGELOG.md",
             "SECURITY.md",
             "CONTRIBUTING.md",
@@ -196,9 +197,8 @@ defmodule AshHooks.MixProject do
         "How-to guides": ~r"^documentation/how-to/",
         Delivery: ~r"^documentation/topics/delivery/",
         Support: ~r"^documentation/topics/support/",
-        Reference: ~r"^documentation/dsls/|^usage-rules[.]md$",
+        Reference: ~r"^documentation/(dsls|reference)/|^usage-rules[.]md$",
         "About AshHooks": [
-          "UPGRADING.md",
           "CHANGELOG.md",
           "SECURITY.md",
           "CONTRIBUTING.md",
@@ -254,6 +254,7 @@ defmodule AshHooks.MixProject do
           AshHooks.Endpoint.SecretRef,
           AshHooks.Endpoint.Url,
           AshHooks.Subscription,
+          AshHooks.Subscription.Pin,
           AshHooks.OutboundDelivery,
           AshHooks.OutboundAttempt,
           AshHooks.OutboundEvent,

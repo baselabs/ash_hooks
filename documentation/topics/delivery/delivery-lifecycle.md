@@ -87,4 +87,4 @@ key so a restart can recover the same scope.
 
 - [Recover deliveries and manage retention](../../how-to/outbound-recovery.md).
 - [Read delivery history under Ash policies](../../how-to/observe-deliveries.md).
-- [Review security guarantees](../../../SECURITY.md).
+- [Review security guarantees](../support/security-guarantees.md).

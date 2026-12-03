@@ -13,17 +13,21 @@ SQLite, PostgreSQL connection variables, and real receiver setup.
 
 Push a work branch outside `main` and `kci/**` to start `.github/workflows/quick.yml` on
 GitHub-hosted runners. Read its result once after it finishes, without polling. Fix failures in
-a new commit. The covering command is `MIX_ENV=test mix covering_tests origin/main`.
+a new commit.
+
+The covering command is `MIX_ENV=test mix covering_tests origin/main`.
 It runs the commands `.github/covering.toml` declares for qualification's `gate` job,
 through `python3 scripts/covering_parity.py gate`, before compiling and running the
 changed-path test slice. The first of those commands checks the declaration against
-the workflow; it needs Python 3.11 or later with PyYAML. The quick workflow uses the
-command's `--selection-file` option to start the platform PostgreSQL engine and real
-webhook receiver when the slice needs them, then runs the selected tests. The edit
-checks use the runner's Linux scanners. The tracked-file confidentiality scan reads
-the private policy from a CI secret, so it runs as its own step in both workflows.
-`scripts/covering_parity.py` is a byte-identical copy of the shared covering-parity
-helper; replace it whole, never edit it here.
+the workflow and needs Python 3.11 or later with PyYAML.
+
+The quick workflow uses the command's `--selection-file` option to start the
+platform PostgreSQL engine and real webhook receiver when the slice needs them,
+then runs the selected tests. Edit checks use the runner's Linux scanners.
+
+Each workflow scans tracked files in a separate confidentiality step using the
+private policy from a CI secret. Replace `scripts/covering_parity.py` only with a
+byte-identical copy of the shared helper.
 
 Run the CI precheck on `kci/<topic>`. Landing uses the `qualified` job on `kci/<full SHA>` for
 the exact commit. Keep builds and tests on GitHub-hosted runners.
@@ -53,11 +57,7 @@ The development default and every CI lane are pinned only in `.tool-versions` fi
 - Agents never publish, tag a version, create a release, dispatch a workflow, push an image or
   handle a registry or CI key. The version author ends at qualified `main` and the release
   handoff to the release maintainer, including the exact CI run on `kci/<full SHA>`.
-  CI builds the Hex archives with the shared action. The release maintainer dispatches from
-  `main` with `release_commit` and can select that run with `qualification_run`. Upload uses
-  workload identity. If Hex stages the release, the owner approves it on hex.pm and the
-  release maintainer dispatches again with the original run before tagging after read-back.
-  See [Releases](CONTRIBUTING.md#releases).
+  See [Releases](CONTRIBUTING.md#releases) for the handoff and publication procedure.
 - A change to `.github/`, a release script or anything that touches a secret is reviewed by the
   infrastructure repository's release maintainer before it lands.
 - A secret reaches a step only through its environment: never on a command line, in a log or in

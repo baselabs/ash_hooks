@@ -8,6 +8,10 @@ SPDX-License-Identifier: MIT
 
 Status: Accepted November 15, 2026; amended November 16, 2026.
 
+Require inbound declarations to select a provider explicitly or through a
+source allowlist. Supply validated signature schemes and primitives that
+providers can use for sender-specific protocols.
+
 ## Context
 
 Senders share cryptographic mechanisms while varying their signing contracts.
@@ -25,8 +29,10 @@ does not justify changing that name or silently changing existing identities.
 `use AshHooks.Provider, verify: [...]` generates callbacks from validated
 [Scheme](../../lib/ash_hooks/provider/scheme.ex) configuration. Supported
 primitives include HMAC, RSA with fixed padding and digest, ECDSA with fixed
-curve and signature format, Ed25519, and compact JWS. Configuration specifies
-signature source and encoding, key decoding, exact signed input, timestamps,
+curve and signature format, Ed25519, and compact JWS.
+
+Configuration specifies signature source and encoding, key decoding, exact
+signed input, timestamps,
 and tolerance. Structured headers admit a bounded number of candidate signatures.
 Generated callbacks can be overridden for a host protocol.
 
@@ -39,7 +45,9 @@ exposes the primitives for hand-written verification. JWS requires a host-pinned
 algorithm matching its protected header, unpadded base64url segments, and the
 standard encoded signing input. Unsecured algorithms, unsupported critical
 headers, and unencoded payloads fail closed; key-location headers do not supply
-trusted keys. Time claims are checked after authentication. Request-based
+trusted keys.
+
+Time claims are checked after authentication. Request-based
 signature callbacks can inspect ordered request header lines without requiring
 a separate signature context value.
 
@@ -73,7 +81,9 @@ Signed-timestamp replay protection requires an explicit provider origin and
 protocol limits. A declarative scheme proves coverage from its signed input.
 A custom verifier declares body or protected-header coverage, supplies protocol
 vectors, and returns a typed Unix millisecond projection from the successful
-verification run. Ingress checks its policy against the provider's bounds and
+verification run.
+
+Ingress checks its policy against the provider's bounds and
 uses the runtime clock for freshness. The legacy header-window contract still
 delegates freshness to the provider.
 

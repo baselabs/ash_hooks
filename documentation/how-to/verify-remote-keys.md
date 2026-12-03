@@ -206,7 +206,7 @@ For tenant or scope routes, add `source_record` to the inbound declaration,
 enable `record_provider_alias :on` on the ledger and declare
 `remote_verification :on` on the source. Use the same transactional SQLite or
 PostgreSQL write repository for both resources. Follow the [migration
-notes](../../UPGRADING.md#remote-jws-verification).
+notes](../topics/support/upgrading.md#remote-jws-verification).
 
 Create a source with a host Ash action, then call
 `AshHooks.InboundSource.enroll_remote_keys(source, url, audience, tenant:
@@ -264,5 +264,8 @@ control handling. Verification does not write a delivery receipt or run a
 handler. You can use the returned `identity` in your consumer's receipt store.
 
 ## Next steps
+
+Review the [security guarantees](../topics/support/security-guarantees.md) for the verification,
+transport, and storage boundaries AshHooks enforces.
 
 Configure [replay protection](protect-against-replay.md) and [source records](configure-inbound-sources.md) where your application needs them.

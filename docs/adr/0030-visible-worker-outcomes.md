@@ -8,6 +8,9 @@ SPDX-License-Identifier: MIT
 
 Status: accepted
 
+Use visible Oban cancellation for missing, failed, or invalid work. Keep
+row-owned retries and recovery for admitted work.
+
 ## Context
 
 The fanout worker completed missing and failed publications, and the delivery
@@ -79,9 +82,13 @@ live send lease ([`maybe_reclaim_sending/3`](../../lib/ash_hooks/delivery.ex)),
 lost compare-and-set claim ([`claim_then_attempt/3`](../../lib/ash_hooks/delivery.ex)) or result
 fence, or a persisted retryable failure ([`retry/7`](../../lib/ash_hooks/delivery.ex))
 returns `{:snooze, seconds}`. Oban snoozes the same job, and the row
-continues to own due time and attempt limits. Storage failures, finalization
+continues to own due time and attempt limits.
+
+Storage failures, finalization
 failures and failures before ownership return errors; Oban retries the same
-job within its attempt budget. The host-scheduled per-tenant
+job within its attempt budget.
+
+The host-scheduled per-tenant
 [`AshHooks.Dispatcher.reconcile_pending/3`](../../lib/ash_hooks/dispatcher.ex) path
 recovers stale pending, enqueue-failed, due retryable, expired sending and
 disable-pending rows when their trigger is stranded or exhausted. It re-admits
@@ -93,7 +100,9 @@ Hosts alarming on Oban `cancelled` jobs now see work that previously completed
 silently. Alarm on missing and failed claim outcomes and delivery missing
 events per tenant using their `tenant` identifier. Bind each tenant-bearing
 phase through the repository's transaction-begin callback, including spawned
-delivery work. A cancellation does not prove the row was deleted or that a
+delivery work.
+
+A cancellation does not prove the row was deleted or that a
 binding failed. Operators inspect
 the row and host binding before explicitly recovering work. No schema change
 or automatic tenant discovery is introduced.

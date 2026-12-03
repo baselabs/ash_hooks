@@ -71,7 +71,7 @@ repository, and matching attribute tenancy. SQLite repositories enable
 `write_transactions?/0`.
 
 Generate and apply migrations for all injected attributes before using the
-resources. [UPGRADING](../../UPGRADING.md#upgrade-3-2) lists the columns and
+resources. [Upgrading](../topics/support/upgrading.md#upgrade-3-2) lists the columns and
 database types.
 
 The registry injects `:read`, `:issue_key`, `:transition_key`, and `:prune_keys`
@@ -225,9 +225,10 @@ and clears an unusable previous key only once its deadline is due.
 An interrupted commit can return `AshHooks.Errors.Unknown.CommitUnknown`.
 Read the owner under its tenant and compare the intended current slot with
 the error's `issued_ref` before retrying. If another operation can have moved
-the slot, read the registry and any host state written by the hook. Adoption
-can issue multiple references, and an issue may belong to a previous slot.
-For operations without issuance, `issued_ref` is nil. Read the affected
+the slot, read the registry and any host state written by the hook.
+
+Adoption can issue multiple references, and an issue may belong to a previous
+slot. For operations without issuance, `issued_ref` is nil. Read the affected
 owner and host state in those cases. The registry sweep reconciles issued
 references and retires timed-out issues.
 
@@ -266,7 +267,9 @@ Unavailable destruction retries with exponential backoff capped at one hour.
 Other failures park only that reference in `:destroy_failed`. Alert on
 `[:ash_hooks, :key_registry, :destroy_failed]`, measurement `%{count: 1}`,
 metadata `registry`, `ref`, and fixed `reason`. Backend terms never enter
-telemetry or rows. Inspect `AshHooks.KeyRegistry.pending/2` with the operator's
+telemetry or rows.
+
+Inspect `AshHooks.KeyRegistry.pending/2` with the operator's
 Ash scope, repair the cause, then call `rearm/3` with the registry, reference,
 and tenant. See
 [scope history and health to a reader](observe-deliveries.md#scope-history-and-health-to-a-reader).
@@ -321,7 +324,7 @@ Mixed slots keep working during the transition: kind markers select custody,
 null markers select bytes. Retain the resolver until every occupied slot is
 adopted. Then remove it and delete the original material from the host store
 under your application's retention policy. The
-[upgrade procedure](../../UPGRADING.md#upgrade-3-2) covers the ordered migration.
+[upgrade procedure](../topics/support/upgrading.md#upgrade-3-2) covers the ordered migration.
 
 Set the application configuration `:ash_hooks, key_material: :custody_only`
 before compiling resources and providers to refuse endpoint and worker byte
@@ -409,7 +412,7 @@ includes live old claims. Each alias stamp and claim commits before handling.
 Terminal nil-alias rows stay unchanged. Incorrect limits, declarations, or
 aliases return `:invalid_limit`, `:source_mismatch`, or `:provider_mismatch`.
 Run adoption outside an enclosing transaction; see
-[UPGRADING](../../UPGRADING.md) for the full cutover.
+[Upgrading](../topics/support/upgrading.md) for the full cutover.
 
 Optional `parse_event_type/2`, `event_identity/2`, and `handle_event/3` receive
 `AshHooks.Provider.DeliveryContext`. Tenant, source, cast scope, and provider alias
@@ -418,5 +421,8 @@ at handling. Recovery rebuilds the context from the receipt. Headers are absent
 because recovery cannot reconstruct them. Existing callback arities still work.
 
 ## Next steps
+
+Review the [security guarantees](../topics/support/security-guarantees.md) for the verification,
+transport, and storage boundaries AshHooks enforces.
 
 Run the [Livebook](../livebooks/get-started.livemd) to issue, use, rotate, and retire keys. Configure [inbound source records](configure-inbound-sources.md) for enrolled senders.

@@ -31,18 +31,11 @@ using SQLite and a WebHook Tester receiver.
 * Create inbound source records, resolve and verify their keys, and pause new requests
 * Apply request-scoped JSON policy and pause subscription fanout
 
-This notebook uses a real SQLite database and a WebHook Tester receiver, an
-open-source request-capture server. The notebook checks captured request
-bytes, headers, and signatures. Before evaluating cells, provision a receiver
-from a Git checkout with `docker compose -f
-ops/local/webhook-tester.compose.yaml up -d`, or reuse an existing receiver.
-
-Probe `http://127.0.0.1:52871/api/version`; set `LOCAL_WEBHOOK_TESTER_PORT`
-for both Compose and the notebook to choose another free loopback port. See
-the [local receiver
-guide](https://github.com/baselabs/ash_hooks/blob/main/ops/local/README.md).
-Do not restart another user's receiver or delete capture data. The notebook
-starts no server.
+This notebook uses a SQLite database and a WebHook Tester receiver to check
+captured request bytes, headers, and signatures. Follow the
+[receiver setup guide](https://github.com/baselabs/ash_hooks/blob/main/ops/local/README.md#receiver)
+to provision or reuse a receiver. Set `LOCAL_WEBHOOK_TESTER_PORT` for the
+notebook if the receiver uses a custom port.
 
 PostgreSQL row security requires PostgreSQL; this SQLite notebook cannot
 exercise its policies. Use the [row-security
@@ -2345,7 +2338,7 @@ IO.puts("Tour database and receiver session removed.")
 * [Verify any sender](../how-to/verify-any-sender.md): signature recipes and the configuration reference
 * [Key custody and lifecycle](../how-to/key-custody.md): host custodians, registry recovery, endpoint and inbound source keys, migration, and subscription pause
 * [Row security](../tutorials/row-security.md): PostgreSQL repository binding and policies
-* [Multi-tenant adoption checklist](../tutorials/tenancy-adoption-checklist.md)
+* [Multi-tenant adoption checklist](../how-to/tenancy-adoption-checklist.md)
 * [Pinned egress](../tutorials/pinned-egress.md) for application HTTP requests outside webhook delivery
 * [DSL reference](../dsls/DSL-AshHooks.md)
 * `AshHooks.Provider.Scheme`, `AshHooks.Provider.Signature`, `AshHooks.Telemetry`, `AshHooks.Delivery`, `AshHooks.Ingress` module docs

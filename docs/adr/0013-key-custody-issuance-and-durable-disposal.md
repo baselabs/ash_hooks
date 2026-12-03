@@ -8,6 +8,10 @@ SPDX-License-Identifier: MIT
 
 Status: Accepted November 15, 2026. Amended November 28, 2026.
 
+Keep signing material in host custody and track key issuance, attachment,
+retirement, and disposal in a durable registry. Enrolled remote verification
+uses public keys outside that custody lifecycle.
+
 ## Context
 
 Keys must stay opaque while owner writes and external storage can fail separately.
@@ -24,6 +28,7 @@ record no custody first-use or key lifecycle metadata. See
 [AshHooks.Custody](../../lib/ash_hooks/custody.ex) is the public behavior for
 storing decoded material, signing, verification, public-key disclosure,
 fingerprints, and destruction. `AshHooks.Custody.Key` carries opaque metadata.
+
 Every operation asserts the stored kind before computing. Standard symmetric,
 standard asymmetric, sender-only HMAC, and legacy HMAC kinds have distinct
 material and operation contracts; sender-only keys cannot sign outbound data.
@@ -31,9 +36,13 @@ Secret material never returns from custody after storage.
 
 References are globally unique, occupy one owner slot, and bind atomically to a
 canonical tenant at first store or destroy. Cross-tenant operations cannot reveal
-or use a key. Destroy is idempotent and leaves a permanent tombstone, even for a
+or use a key.
+
+Destroy is idempotent and leaves a permanent tombstone, even for a
 never-stored reference, so delayed storage cannot resurrect it. Store/destroy
-ordering must be linearizable. Built-in tenant canonicalization follows resource
+ordering must be linearizable.
+
+Built-in tenant canonicalization follows resource
 conversion, parsing, and type constraints; custom types require the host's
 equality-preserving `custody_tenant_key` contract.
 
@@ -41,6 +50,7 @@ equality-preserving `custody_tenant_key` contract.
 assertions, tenant isolation, signatures, fingerprints, idempotence, and
 store/destroy races against a real store. It requires the test framework only
 in consumer tests and does not establish a backend's timing properties.
+
 Display fingerprints are domain-separated for standard keys, agree for both
 halves of an asymmetric pair, and are unavailable for sender and legacy kinds.
 They do not protect weak secrets against guessing.
@@ -50,6 +60,7 @@ extension on a supported transactional SQL layer, with matching owner tenancy,
 the same data layer, and the same write repository and connection. Issuance
 commits independently before custody storage, which runs outside transactions.
 Owner attachment and replacement retirement then share one tenant transaction.
+
 Attachment checks the persisted owner's intended references and kind markers;
 it refuses an expired issue or mismatched owner. Failed attempts retire their
 own issues, while timed-out issues survive crashes for sweeping. The default
@@ -58,7 +69,9 @@ issue timeout is 900 seconds and must exceed the custody store timeout.
 Hosts schedule registry sweeps per tenant. Sweeps reconcile owners, including
 deletion paths, using the reserved owner read action; the resource's base filter
 still defines existence. Retired references are destroyed outside transactions
-using the recorded canonical tenant. Unavailability retries with capped
+using the recorded canonical tenant.
+
+Unavailability retries with capped
 exponential backoff; final failures park with classified telemetry for inspection
 and `rearm/3`. Generation and retry-attempt fences reject stale destruction
 results. Pruning destroyed registry audit rows never removes custody tombstones.
@@ -68,6 +81,7 @@ results. Pruning destroyed registry audit rows never removes custody tombstones.
 an enclosing transaction. Generation discloses a symmetric secret or asymmetric
 public half once, without storing that disclosure on the endpoint. Reissue
 replaces a lost current disclosure without extending the previous key's window.
+
 Adoption resolves occupied byte slots and preserves lifecycle timestamps; existing
 custody slots stay intact. Legacy adoption requires its lifecycle option.
 
@@ -89,7 +103,9 @@ Fetched X.509 signing certificates are public verification material. Ingress
 validates the admitted leaf against host-supplied intermediates and the OTP
 trust store or explicit anchors. The signing identity, digital-signature
 usage, key strength, and validity constrain the typed public key delivered
-to the provider. TLS establishes peer identity separately. Verification
+to the provider.
+
+TLS establishes peer identity separately. Verification
 fetches no certificate-supplied revocation or issuer locator and does not
 change custody state.
 

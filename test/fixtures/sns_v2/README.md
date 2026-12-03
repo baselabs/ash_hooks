@@ -6,6 +6,10 @@ SPDX-License-Identifier: MIT
 
 # SNS SignatureVersion 2 captures
 
+Use these fixtures to check the verifier against captured SNS notification and
+subscription control messages. This page records the capture provenance and
+the signing certificates used by the tests.
+
 Six notifications and controls captured on November 30, 2026 from one live
 AWS commercial partition signing leaf. The `.body` files retain their original
 bytes. Headers include only Content-Type and X-Amz-Sns fields. The capture

@@ -8,6 +8,10 @@ SPDX-License-Identifier: MIT
 
 Status: Accepted November 15, 2026; amended November 17, 2026.
 
+Let hosts select outbound transport and destination policies per endpoint.
+Use declared event types, subscription filters, and pins to select the
+payload sent to each receiver.
+
 ## Context
 
 Hosts control transport, destination, timing, and payload policies.
@@ -46,7 +50,9 @@ Worker timing defaults can be resolved per perform through `runtime_config`.
 The compiled job timeout must exceed the attempt budget plus finalization
 allowance, and its attempt ceiling must exceed the row ceiling. Budgets must
 be positive integers with ordered backoff bounds; literal adapter timeouts
-must fit inside the attempt budget. Runtime overrides recheck that same
+must fit inside the attempt budget.
+
+Runtime overrides recheck that same
 compiled envelope and reject unknown keys before delivery work, emitting
 classified configuration telemetry and leaving the row unchanged. A literal
 adapter destination-validation bypass is refused outside the test environment;
@@ -62,9 +68,12 @@ event names or the bare wildcard, with atom and string names normalized for
 comparison. Optional attribute filters use a closed declared key set and event
 metadata: clauses combine with AND, list values match any member, and unknown
 keys, missing metadata, or malformed filter containers do not match. Selection
-occurs before creating delivery rows. Both dispatch paths apply type, pause,
+occurs before creating delivery rows.
+
+Both dispatch paths apply type, pause,
 and metadata predicates through the primary read. PostgreSQL and SQLite use
 SQL predicates. ETS and Simple evaluate supported predicates in memory.
+
 Unrecognized shapes widen to the Elixir final guard. Malformed containers
 never match, including the former sentinel collision. See ADR 0029.
 Subscription pause is recorded in ADR-0020.
@@ -72,7 +81,9 @@ Subscription pause is recorded in ADR-0020.
 [Catalog](../../lib/ash_hooks/catalog.ex) exposes declared descriptions,
 schemas, examples, versions, and version builders. An endpoint without a pin,
 or pinned to the current version, receives the event's exact bytes. Other pins
-require a declared builder returning nonempty bytes. Unknown versions, failed
+require a declared builder returning nonempty bytes.
+
+Unknown versions, failed
 builders, invalid results, and crashes fail that endpoint before row creation;
 fanout to other endpoints continues. The package never substitutes the current
 payload for a failed pinned version.

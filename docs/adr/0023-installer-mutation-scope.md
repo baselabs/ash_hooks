@@ -8,6 +8,9 @@ SPDX-License-Identifier: MIT
 
 Status: Accepted November 16, 2026.
 
+Limit the installer to importing the AshHooks formatter rules and adding
+the raw-body reader to supported Plug parser declarations.
+
 ## Context
 
 `mix igniter.install ash_hooks` edits a host application. It touches the

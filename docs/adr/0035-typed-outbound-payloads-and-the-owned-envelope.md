@@ -8,6 +8,10 @@ SPDX-License-Identifier: MIT
 
 Status: accepted
 
+Encode a fixed Standard Webhooks envelope from declared, typed payload
+versions. Use those declarations for validation, examples, and generated
+JSON Schema.
+
 ## Context
 
 Outbound producers need bounded, versioned data and a receiver contract
@@ -51,4 +55,4 @@ RFC 8785 canonical JSON.
 Fresh publications use format 2. Pending format-1 rows must conform at
 their stored version or park. Admitted deliveries retain their bytes,
 IDs and queued arguments. Hosts move pins explicitly and drain on 3.x
-before switching producers, as described in [Upgrading](../../UPGRADING.md).
+before switching producers, as described in [Upgrading](../../documentation/topics/support/upgrading.md).

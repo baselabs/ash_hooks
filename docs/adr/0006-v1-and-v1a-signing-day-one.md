@@ -8,6 +8,9 @@ SPDX-License-Identifier: MIT
 
 Status: Accepted August 20, 2026; amended August 21, 2026.
 
+Use Standard Webhooks HMAC-SHA256 and Ed25519 signing and verification, with
+overlapping keys for rotation.
+
 ## Context
 
 Standard Webhooks supports HMAC-SHA256 (`v1`) and Ed25519 (`v1a`).

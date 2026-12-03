@@ -4,7 +4,8 @@
 
 defmodule AshHooks.RemoteKeyProfile.Verified do
   @moduledoc """
-  Evidence returned by `AshHooks.RemoteKeyProfile.verify/4`.
+  The authenticated source, message identity, and verified payload returned
+  by `AshHooks.RemoteKeyProfile.verify/4`.
 
   `source` is the signed SNS topic ARN or the enrolled JWS issuer and audience.
   `identity` matches the identity Ingress derives for the same message.

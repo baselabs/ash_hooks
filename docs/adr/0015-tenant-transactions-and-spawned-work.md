@@ -8,6 +8,9 @@ SPDX-License-Identifier: MIT
 
 Status: Accepted November 15, 2026.
 
+Bind each transactional database phase to its explicit tenant and write
+repository. Carry that binding into work spawned after the transaction.
+
 ## Context
 
 Row-security binding belongs to a database transaction and connection.
@@ -19,7 +22,9 @@ Every package database phase goes through the internal
 [phase implementation](../../lib/ash_hooks/phase.ex). For transaction-capable
 resources it opens `Ash.transact` with an explicit tenant key. It converts the
 caller tenant with `Ash.ToTenant` for every resource in the phase and refuses
-disagreement with `:tenancy_mismatch` before opening a transaction. Reads on the
+disagreement with `:tenancy_mismatch` before opening a transaction.
+
+Reads on the
 supported transactional SQL layers use the write repository through data-layer
 context, including when ordinary reads would route elsewhere. Nontransactional
 layers retain nontransactional behavior and supply no row-security transaction
@@ -29,7 +34,9 @@ The host repository's transaction-begin hook binds the reason's tenant to
 transaction-local row-security state. The outermost transaction must carry the
 same tenant: joined package phases do not invoke the hook again. Raw repository
 transactions do not invoke the resource framework's transaction hook by
-themselves. Hosts own table policies, database-role privileges, and job-table
+themselves.
+
+Hosts own table policies, database-role privileges, and job-table
 policies. Compatible attribute tenancy remains required as recorded in ADR-0011.
 The [row-security guide](../../documentation/tutorials/row-security.md) defines
 the binding contract.
@@ -44,6 +51,7 @@ enclosing delivery-resource transaction with `:inside_transaction` before
 spawning or database access. Their monitored delivery and finalization children
 carry the tenant as explicit data. Only tracer context is inherited through
 `Ash.ProcessHelpers.get_context_for_transfer` and `transfer_context`.
+
 `AshHooks.RepoBinding` captures the selected Ecto repository instances and
 installs them in the delivery driver, finalizer, and outbox runner. Each child
 opens its own database phases with the explicit tenant.
@@ -54,7 +62,9 @@ row's tenant in `args["tenant"]` for multitenant work and validate it on executi
 Stored tenant attributes are converted back through `tenant_from_attribute`
 before reuse. Tenant values must survive job JSON encoding; strings and integers
 do, while atoms arrive as strings. Custom parsing must round-trip through its
-inverse. Queue insertion occurs in a tenant phase after delivery persistence;
+inverse.
+
+Queue insertion occurs in a tenant phase after delivery persistence;
 the queue instance must share the ledger repository for that binding. When
 dispatch invokes the driver inline inside a host transaction, the driver
 refuses the call and dispatch records the row as `:enqueue_failed` for recovery.
@@ -89,6 +99,7 @@ reads, event-log recording, delivery writes, admission fences and final outbox
 transitions each use bounded tenant phases. Payload builders and enqueue
 callbacks run outside those phases. The generated worker opens its own bounded
 tenant phase for durable queue insertion, as it does for immediate dispatch.
+
 The fanout runner has an owned monitor and a no-progress deadline below its
 lease. The owner renews the lease after each completed page before the runner
 can start another page. Deadline expiry or loss of the claim stops the runner.

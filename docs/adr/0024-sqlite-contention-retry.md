@@ -8,13 +8,18 @@ SPDX-License-Identifier: MIT
 
 Status: Accepted November 16, 2026.
 
+Retry SQLite write contention within a finite budget shared by ingress and
+dispatch.
+
 ## Context
 
 SQLite allows one writer at a time. When more than one connection writes to the
 ledger or the delivery table, a write can fail with "database busy" or "database
 is locked" even though nothing is wrong. Ingress and the dispatcher both write
 under fences (ADR 0003, ADR 0012), so repeating a refused fenced write is safe.
-Either the write takes effect once, or the fence refuses it. Some journal modes
+Either the write takes effect once, or the fence refuses it.
+
+Some journal modes
 also block readers while a writer holds the database. The idempotent reads around
 these transitions must tolerate the same contention.
 
