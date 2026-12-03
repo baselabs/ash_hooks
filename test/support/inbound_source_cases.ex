@@ -254,6 +254,7 @@ defmodule AshHooks.Test.InboundSourceCases do
       :protected_plug_response_policy,
       :protected_enrollment_refusals,
       :signed_timestamp_enrollment,
+      :signed_timestamp_reissue_race,
       :overlap_failure,
       :overlap_stale_timestamp,
       :declaration_context,
@@ -826,6 +827,47 @@ defmodule AshHooks.Test.InboundSourceCases do
              )
   end
 
+  def signed_timestamp_reissue_race(ctx) do
+    attributes = %{source: :signed_time, account_id: "account", provider: :signed_body}
+    {:ok, source, displaced} = create(ctx, attrs: attributes)
+    body = Jason.encode!(%{"sent_at" => System.system_time(:millisecond)})
+    owner = self()
+    handler = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:ash_hooks, :ingress, :verify],
+        fn _, _, metadata, sink -> send(sink, {:verified_snapshot, self(), metadata}) end,
+        owner
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    # The provider gate runs after the source read has released its transaction.
+    request =
+      Task.async(fn ->
+        ingest(ctx, displaced,
+          source: :signed_time,
+          body: body,
+          host_context: {:verify_after, owner}
+        )
+      end)
+
+    assert_receive {:source_read, pid}, 5_000
+    assert pid == request.pid
+    assert {:ok, _, replacement} = InboundSource.reissue_secret(source, tenant: 17)
+    assert Enum.find(registry_rows(ctx), &(&1.ref == source.secret_ref)).state == :retired
+
+    send(pid, :verify)
+    assert {:error, %KeyUnavailable{}} = Task.await(request, 15_000)
+    assert_received {:verified_snapshot, ^pid, %{source: :signed_time, outcome: :ok}}
+    assert receipts(ctx) == []
+
+    assert {:ok, :created, %{status: :processed}} =
+             ingest(ctx, replacement, source: :signed_time, body: body)
+  end
+
   def protected_plug_response_policy(ctx) do
     if Code.ensure_loaded?(Plug.Test) do
       response = {410, [{"x-response-policy", "host"}], "unknown enrollment"}
@@ -1033,10 +1075,10 @@ defmodule AshHooks.Test.InboundSourceCases do
   end
 
   def independent_recovery(ctx) do
-    for mutation <- [:delete, :pause, :rekey] do
+    for {mutation, status} <- [delete: :received, pause: :failed_retryable, rekey: :claimed] do
       {:ok, row, _} = create(ctx, attrs: Map.put(attrs(), :account_id, Atom.to_string(mutation)))
 
-      receipt!(ctx, Atom.to_string(mutation), :claimed, :first,
+      receipt!(ctx, Atom.to_string(mutation), status, :first,
         account_id: Atom.to_string(mutation)
       )
 
@@ -1663,7 +1705,7 @@ defmodule AshHooks.Test.InboundSourceCases do
         tenant: Keyword.get(opts, :tenant, 17),
         scope: %{account_id: Keyword.get(opts, :account_id, "account")}
       }
-      |> Map.merge(Map.new(Keyword.take(opts, [:resolved_source])))
+      |> Map.merge(Map.new(Keyword.take(opts, [:resolved_source, :host_context])))
     )
   end
 

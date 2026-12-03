@@ -880,6 +880,47 @@ defmodule AshHooks.IngressTest do
   end
 
   describe "reaper" do
+    test "reap scans a backlog in bounded pages of primary keys" do
+      for index <- 1..105 do
+        event_id = "evt_backlog_#{index}"
+        row = stranded_received_row(event_id)
+        assert {:ok, _, _} = Ingress.claim_delivery(Ledger, row.id)
+        expire_lease(event_id)
+      end
+
+      handler = {__MODULE__, make_ref()}
+      owner = self()
+
+      :ok =
+        :telemetry.attach(
+          handler,
+          Repo.config()[:telemetry_prefix] ++ [:query],
+          fn
+            _, _, %{query: "SELECT " <> sql, result: {:ok, %{num_rows: count}}}, {sink, table} ->
+              if String.contains?(sql, table) and sql =~ ~r/\bWHERE\b.*lease_expires_at/s do
+                [projection, _] = String.split(sql, " FROM ", parts: 2)
+                send(sink, {:candidate_scan, projection, count})
+              end
+
+            _, _, _, _ ->
+              :ok
+          end,
+          {owner, @table}
+        )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      assert {:ok, 105} = Ingress.reap(Ledger)
+      assert Enum.frequencies_by(rows(), & &1.status) == %{processed: 105}
+
+      # Ash fetches one lookahead key to decide whether there is a next page.
+      assert_received {:candidate_scan, first, 101}
+      assert_received {:candidate_scan, second, 5}
+      refute first =~ "payload"
+      refute second =~ "payload"
+      refute_received {:candidate_scan, _, _}
+    end
+
     test "expired leases are re-driven; unexpired and terminal rows are left alone" do
       expired = stranded_received_row("evt_reap_1")
       {:ok, _, _} = Ingress.claim_delivery(Ledger, expired.id)
@@ -1273,6 +1314,25 @@ defmodule AshHooks.IngressTest do
   end
 
   for kind <- ["raise", "exit", "throw"] do
+    @tag release_fix: 8
+    test "synchronous ingestion stores the verified receipt after a parser #{kind}" do
+      raw = Jason.encode!(%{"kind" => unquote(kind)})
+      context = %{headers: %{"x-signature" => sign(raw)}, scope: %{account_id: "acct-1"}}
+      assert {:ok, :created, row} = Ingress.ingest(Ledger, :parse_crash, raw, context)
+
+      assert %{
+               payload: %{"kind" => unquote(kind)},
+               external_event_type: nil,
+               status: :failed_retryable,
+               error_class: "handler_crashed",
+               fencing_token: 1,
+               attempts: 1
+             } = row
+
+      assert [%{id: id, status: :failed_retryable}] = rows(:parse_crash)
+      assert id == row.id
+    end
+
     @tag release_fix: 8
     test "reaping finalizes a parser #{kind} under the fence and keeps sweeping" do
       owner = self()

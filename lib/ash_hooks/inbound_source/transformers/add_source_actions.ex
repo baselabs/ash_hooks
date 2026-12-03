@@ -11,7 +11,7 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceActions do
   alias AshHooks.KeyLifecycle.Actions
   alias AshHooks.VerificationKeys.Source, as: RemoteSource
   alias Spark.Dsl.Transformer
-  import Ash.Expr, only: [arg: 1]
+  import Ash.Expr, only: [arg: 1, expr: 1]
 
   def before?(Ash.Resource.Transformers.DefaultAccept), do: true
   def before?(Ash.Resource.Transformers.SetPrimaryActions), do: true
@@ -35,6 +35,16 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceActions do
   defp local_actions(state) do
     fields = %{AshHooks.KeyLifecycle.fields(:standard) | retire: :expire_previous_secret}
     {:ok, read} = Builder.build_action(:read, :read_custody_owner, pagination: false)
+
+    {:ok, lock} = Builder.build_action_change(Builtins.atomic_update(:paused, expr(paused)))
+
+    {:ok, guard} =
+      Builder.build_action(:update, :guard_local_keys,
+        accept: [],
+        public?: false,
+        atomic_upgrade_with: :read_custody_owner,
+        changes: [lock]
+      )
 
     {:ok, replace} =
       Builder.build_action(:update, :set_custody_keys,
@@ -62,6 +72,7 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceActions do
         Actions.build_schedule_previous_retirement(fields),
         Actions.build_retire_previous_secret(fields, true),
         read,
+        guard,
         replace,
         Actions.build_recover_secret([
           fields.ref,

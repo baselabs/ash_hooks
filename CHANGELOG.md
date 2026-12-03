@@ -14,6 +14,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Recover received and retryable single inbound receipts without another sender request.
+- Fence local inbound receipt admission against a source key change after resolution.
+- Persist verified single inbound receipts when an event parser crashes.
+- Enforce signed-timestamp retention in the generated inbound prune action.
+- Read inbound recovery candidates in bounded keyset pages of primary keys.
 - `AshHooks.Http.Httpc` and send-time DNS resolution no longer leave
   messages in a long-lived caller's mailbox: no late `:httpc` reply after a
   timeout or a body-cap cancel, and no `:EXIT` message in a caller that traps

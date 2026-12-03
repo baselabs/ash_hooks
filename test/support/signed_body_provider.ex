@@ -14,6 +14,19 @@ defmodule AshHooks.Test.SignedBodyProvider do
   alias AshHooks.Provider.Event
 
   @impl true
+  def verify_signature(body, %{host_context: {:verify_after, owner}} = context, key) do
+    send(owner, {:source_read, self()})
+
+    receive do
+      :verify -> super(body, context, key)
+    after
+      10_000 -> raise "timed out waiting to verify the source snapshot"
+    end
+  end
+
+  def verify_signature(body, context, key), do: super(body, context, key)
+
+  @impl true
   def handle_event(type, payload) do
     send(self(), {:signed_body_handled, payload})
     Event.build(type, payload)

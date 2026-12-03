@@ -7,8 +7,9 @@ defmodule AshHooks.InboundSource do
   A host-owned resource for inbound webhook keys, provider selection and pause.
 
   Local sources use opaque keys through `AshHooks.Custody`. The host owns the data
-  layer, policies and migrations. Source and ledger resources must have the
-  same tenancy and non-nullable scope attributes. Provider aliases select
+  layer, policies and migrations. Source and ledger resources share a
+  transactional repository, tenancy, and non-nullable scope attributes.
+  Provider aliases select
   modules from a compile-time allowlist. Each ledger declaration's `source_record`
   must name a source whose `ledger` is that declaring resource.
 
@@ -62,8 +63,8 @@ defmodule AshHooks.InboundSource do
 
   Local machine actions include `:roll_secret`, `:schedule_previous_retirement`,
   `:expire_previous_secret`, `:recover_secret`, `:register_public_key`, `:pause`, `:unpause`,
-  `:mark_current_secret_used`, `:mark_previous_secret_used`, `:set_custody_keys`
-  and `:read_custody_owner`. Secret-bearing arguments are sensitive. Direct
+  `:mark_current_secret_used`, `:mark_previous_secret_used`, `:set_custody_keys`,
+  `:guard_local_keys`, and `:read_custody_owner`. Secret-bearing arguments are sensitive. Direct
   kind input is refused on host create and update actions.
 
   Direct reference
@@ -73,7 +74,9 @@ defmodule AshHooks.InboundSource do
 
   alias AshHooks.Custody.PublicKey
   alias AshHooks.Errors.Invalid.RolledUnderneath
+  alias AshHooks.Errors.Unknown.KeyUnavailable
   alias AshHooks.InboundSource.VerifiedEnrollment
+  alias AshHooks.KeyRegistry.Storage
   alias AshHooks.{KeyLifecycle, Keys, Phase, PrimaryKey, Tenancy}
   alias AshHooks.VerificationKeys.Source, as: RemoteSource
 
@@ -113,6 +116,56 @@ defmodule AshHooks.InboundSource do
   """
   @spec reissue_secret(struct(), keyword()) :: {:ok, struct(), term()} | {:error, term()}
   def reissue_secret(source, opts \\ []), do: Keys.reissue(source, opts)
+
+  @doc false
+  def persist_verified(ledger, %source{} = snapshot, tenant, operation) do
+    if Storage.same_repo?(ledger, source) do
+      Phase.run([ledger, source], tenant, fn ->
+        with :ok <- guard_local_keys(snapshot, tenant), do: operation.()
+      end)
+    else
+      {:error, KeyUnavailable.exception([])}
+    end
+  end
+
+  defp guard_local_keys(%source{} = snapshot, tenant) do
+    scope = Enum.map(Storage.option(source, :scope, []), &elem(&1, 0))
+    source_attribute = Storage.option(source, :source_attribute, :source)
+    binding = Map.take(snapshot, [source_attribute, :provider, :secret_ref | scope])
+
+    result =
+      source
+      |> Storage.owner_query(tenant)
+      |> Ash.Query.do_filter(PrimaryKey.filter(snapshot))
+      |> Ash.Query.do_filter(binding)
+      |> Ash.Query.do_filter(paused: false)
+      |> Ash.bulk_update(:guard_local_keys, %{},
+        authorize?: false,
+        tenant: tenant,
+        strategy: [:atomic],
+        return_records?: true,
+        return_errors?: true
+      )
+
+    # The no-op update locks the source until admission commits. Compare
+    # the remaining verification material on the locked row, including
+    # term attributes that cannot be compared portably in the query.
+    fields = [
+      :secret_kind,
+      :previous_secret_ref,
+      :previous_secret_kind,
+      :previous_secret_retired_at,
+      :public_key,
+      :public_key_kind
+    ]
+
+    with %Ash.BulkResult{status: :success, records: [current]} <- result,
+         true <- Map.take(current, fields) == Map.take(snapshot, fields) do
+      :ok
+    else
+      _ -> {:error, KeyUnavailable.exception([])}
+    end
+  end
 
   @doc """
   Replaces an unusable current key with a generated key of the requested `:kind`.

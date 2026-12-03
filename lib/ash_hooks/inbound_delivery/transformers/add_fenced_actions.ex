@@ -13,6 +13,7 @@ defmodule AshHooks.InboundDelivery.Transformers.AddFencedActions do
   alias Ash.Resource.Builder
   alias Ash.Resource.Change.Builtins
   alias AshHooks.Inbound
+  alias AshHooks.InboundDelivery.Changes.SignedTimestampRetention
   alias Spark.Dsl.{Extension, Transformer}
 
   def before?(Ash.Resource.Transformers.DefaultAccept), do: true
@@ -107,7 +108,7 @@ defmodule AshHooks.InboundDelivery.Transformers.AddFencedActions do
     Builder.build_action(:destroy, :prune,
       atomic_upgrade_with: :ash_hooks_fence_read,
       accept: [],
-      changes: legacy_only(retain?)
+      changes: [change(SignedTimestampRetention) | legacy_only(retain?)]
     )
   end
 

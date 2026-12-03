@@ -134,6 +134,7 @@ defmodule AshHooks.SignedTimestampTest.Cases do
             provider CustomProvider
             secret {unquote(__MODULE__), :key, []}
             replay_protection {:signed_timestamp, 3, 0, 3}
+            paused {unquote(__MODULE__), :paused?, []}
           end
         end
       end
@@ -176,6 +177,45 @@ defmodule AshHooks.SignedTimestampTest.Cases do
 
   defp entry_point_cases do
     quote do
+      test "reap drives a signed receipt stranded before claim after expiry and pause" do
+        owner = self()
+        handler = {__MODULE__, make_ref()}
+
+        :ok =
+          :telemetry.attach(
+            handler,
+            [:ash_hooks, :ingress, :dedup],
+            fn _, _, %{source: :short, outcome: :created}, sink ->
+              send(sink, {:signed_receipt_committed, self()})
+
+              receive do
+                :resume -> :ok
+              end
+            end,
+            owner
+          )
+
+        on_exit(fn -> :telemetry.detach(handler) end)
+
+        sent_at = now_ms()
+        bytes = body(sent_at)
+        headers = signed_body(bytes)
+        ingress = Task.async(fn -> ingest(:short, bytes, headers) end)
+        assert_receive {:signed_receipt_committed, pid}, 2_000
+        assert pid == ingress.pid
+        assert [%{id: id, status: :received, attempts: 0}] = Ash.read!(Ledger)
+        assert Task.shutdown(ingress, :brutal_kill) == nil
+        :telemetry.detach(handler)
+
+        Process.sleep(max(0, sent_at + 3_001 - now_ms()))
+        assert {:error, %StaleTimestamp{}} = ingest(:short, bytes, headers)
+        Process.put({unquote(__MODULE__), :paused}, true)
+        assert {:error, :source_paused} = ingest(:short, bytes, headers)
+
+        assert {:ok, 1} = Ingress.reap(Ledger)
+        assert [%{id: ^id, status: :processed, attempts: 1}] = Ash.read!(Ledger)
+      end
+
       test "authenticate before returning stale through direct ingress" do
         expired = body(now_ms() - 31_000)
         forged = body(now_ms() - 32_000)
@@ -231,6 +271,22 @@ defmodule AshHooks.SignedTimestampTest.Cases do
 
   defp retention_cases do
     quote do
+      test "direct prune preserves a signed receipt until its retention interval passes" do
+        bytes = body(now_ms())
+
+        assert {:ok, :created, %{status: :processed} = row} =
+                 ingest(:body, bytes, signed_body(bytes))
+
+        assert {:error, _} = Ash.destroy(row, action: :prune)
+        assert Ash.get!(Ledger, row.id).status == :processed
+
+        old =
+          Ash.update!(row, %{inserted_at: DateTime.add(DateTime.utc_now(), -60)}, action: :update)
+
+        assert :ok = Ash.destroy(old, action: :prune)
+        assert Ash.read!(Ledger) == []
+      end
+
       test "prune retains the exact cutoff and caps future cutoffs only for signed routes" do
         bytes = body(now_ms())
         assert {:ok, :created, row} = ingest(:body, bytes, signed_body(bytes))
@@ -423,6 +479,7 @@ defmodule AshHooks.SignedTimestampTest.Cases do
 
   def key, do: {:ok, key_bytes()}
   def key_bytes, do: :crypto.hash(:sha256, "signed-timestamp-case")
+  def paused?, do: Process.get({__MODULE__, :paused}, false)
 
   def decode(bytes) do
     send(self(), {:decoded, bytes})

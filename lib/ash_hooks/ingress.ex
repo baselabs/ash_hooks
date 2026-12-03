@@ -89,6 +89,7 @@ defmodule AshHooks.Ingress do
     ConfirmationPolicy,
     Custody,
     Errors,
+    InboundSource,
     Info,
     Phase,
     PrimaryKey,
@@ -116,6 +117,7 @@ defmodule AshHooks.Ingress do
     VerifiedRouting
   }
 
+  alias AshHooks.InboundDelivery.Changes.SignedTimestampRetention
   alias AshHooks.InboundSource.VerifiedEnrollment
   alias AshHooks.Ingress.BatchResult
   alias AshHooks.KeyRegistry.Storage
@@ -155,6 +157,7 @@ defmodule AshHooks.Ingress do
         }
 
   @lease_default_seconds 30
+  @reap_page_size 100
   @prune_default_batch_size 100
   @prune_max_batch_size 1_000
 
@@ -886,6 +889,12 @@ defmodule AshHooks.Ingress do
     end)
   end
 
+  defp admit_verified(resource, %{local_record: %_{} = row} = env) do
+    InboundSource.persist_verified(resource, row, env.tenant, fn ->
+      persist_verified(resource, env)
+    end)
+  end
+
   defp admit_verified(resource, env), do: persist_verified(resource, env)
 
   defp persist_verified(resource, %{replay_protection: :durable_identity} = env) do
@@ -1180,10 +1189,7 @@ defmodule AshHooks.Ingress do
             resource
             |> Ash.Query.do_filter(key)
             |> claim_alias_filter(adoption_alias)
-            |> Ash.Query.filter(
-              status == :received or status == :failed_retryable or
-                (status == :claimed and lease_expires_at < ^attempt_now)
-            ),
+            |> claimable_filter(attempt_now),
             tenant,
             &Ash.bulk_update(&1, :claim, %{lease_expires_at: lease_expires_at},
               authorize?: false,
@@ -1265,7 +1271,7 @@ defmodule AshHooks.Ingress do
                 inserted_at < ^older_than
             )
             |> legacy_prune_filter(resource)
-            |> signed_timestamp_prune_filter(resource)
+            |> Ash.Query.do_filter(SignedTimestampRetention.filter(resource))
             |> Ash.Query.sort(primary_key)
             |> Ash.Query.limit(batch_size)
             |> Ash.Query.select(primary_key),
@@ -1291,20 +1297,6 @@ defmodule AshHooks.Ingress do
     if retain_replay_identities?(resource),
       do: Ash.Query.filter(query, is_nil(replay_identity)),
       else: query
-  end
-
-  defp signed_timestamp_prune_filter(query, resource) do
-    now = DateTime.from_unix!(System.system_time(:millisecond) * 1_000, :microsecond)
-
-    Enum.reduce(Info.webhooks(resource), query, fn
-      %AshHooks.Inbound{name: name, replay_protection: {:signed_timestamp, _, _, retention}},
-      query ->
-        cutoff = now |> DateTime.add(-retention) |> normalize_cutoff()
-        Ash.Query.filter(query, provider != ^name or inserted_at < ^cutoff)
-
-      _declaration, query ->
-        query
-    end)
   end
 
   @doc """
@@ -1537,8 +1529,8 @@ defmodule AshHooks.Ingress do
   end
 
   @doc """
-  Re-drives deliveries with expired claims, and received or retryable
-  member and confirmation receipts. Pass the authorized worker `:actor`
+  Re-drives received receipts, retryable failures, and expired claims.
+  The sweep reads candidate keys in bounded pages. Pass the authorized worker `:actor`
   for confirmation reconciliation. Returns the number re-driven.
   `:tenant` scopes the sweep. A
   tenant-less global reap over a multitenant ledger is the named
@@ -1555,57 +1547,53 @@ defmodule AshHooks.Ingress do
           {:ok, non_neg_integer()} | {:error, :tenant_required | :tenancy_mismatch}
   def reap(resource, opts \\ []) do
     with {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]) do
-      now = now()
+      primary_key = ResourceInfo.primary_key(resource)
+      cutoff = now()
 
-      expired =
-        AshHooks.Contention.run(fn ->
-          AshHooks.Phase.run(
-            resource
-            |> claim_alias_filter(nil)
-            |> recovery_filter(resource, now),
-            tenant,
-            &Ash.read(&1, authorize?: false, tenant: tenant)
-          )
-        end)
-        |> case do
-          {:ok, rows} -> rows
-          {:error, error} -> raise error
-        end
+      query =
+        resource
+        |> claim_alias_filter(nil)
+        |> claimable_filter(cutoff)
+        |> Ash.Query.sort(primary_key)
+        |> Ash.Query.select(primary_key)
 
-      re_driven =
-        expired
-        |> Enum.map(&safe_redrive(resource, &1, tenant, opts[:actor]))
-        |> Enum.count(&match?({:ok, _}, &1))
-
-      {:ok, re_driven}
+      reap_pages(query, tenant, opts[:actor], [limit: @reap_page_size], 0)
     end
   end
 
-  defp recovery_filter(query, resource, now) do
-    declarations = Info.webhooks(resource)
+  defp reap_pages(query, tenant, actor, page, count) do
+    AshHooks.Contention.run(fn ->
+      Phase.read(query, tenant, [action: :ash_hooks_fence_read, authorize?: false], page)
+    end)
+    |> case do
+      {:ok, %Ash.Page.Keyset{results: rows, more?: more?}} ->
+        driven =
+          Enum.count(rows, &match?({:ok, _}, safe_redrive(query.resource, &1, tenant, actor)))
 
-    member_routes =
-      for %AshHooks.Inbound{name: name, delivery: {:members, _}} <- declarations, do: name
+        if more? do
+          cursor = List.last(rows).__metadata__.keyset
 
-    control_routes =
-      for %AshHooks.Inbound{name: name, verified_control: {:confirm_subscription, _}} <-
-            declarations,
-          do: name
+          reap_pages(
+            query,
+            tenant,
+            actor,
+            [limit: @reap_page_size, after: cursor],
+            count + driven
+          )
+        else
+          {:ok, count + driven}
+        end
 
-    recovery_filter(query, now, member_routes, control_routes)
+      {:error, error} ->
+        raise error
+    end
   end
 
-  defp recovery_filter(query, now, [], []) do
-    Ash.Query.filter(query, status == :claimed and lease_expires_at < ^now)
-  end
-
-  defp recovery_filter(query, now, member_routes, control_routes) do
+  defp claimable_filter(query, now) do
     Ash.Query.filter(
       query,
-      (status == :claimed and lease_expires_at < ^now) or
-        (status in [:received, :failed_retryable] and
-           (provider in ^member_routes or
-              (provider in ^control_routes and external_event_type == "SubscriptionConfirmation")))
+      status in [:received, :failed_retryable] or
+        (status == :claimed and lease_expires_at < ^now)
     )
   end
 
@@ -1730,14 +1718,12 @@ defmodule AshHooks.Ingress do
   end
 
   defp handling_outcome(env) do
-    parsed_type =
-      Provider.parse_event_type(env.provider, env.payload, %{
-        env.context
-        | delivery_id: nil,
-          external_event_id: nil
-      })
+    context = %{env.context | delivery_id: nil, external_event_id: nil}
 
-    handling_outcome(parsed_type, env)
+    case parse_event_type(env.provider, env.payload, context) do
+      {:ok, parsed_type} -> handling_outcome(parsed_type, env)
+      :crashed -> {:failed, "handler_crashed", false}
+    end
   rescue
     _reason -> {:failed, "handler_crashed", false}
   catch
@@ -2067,6 +2053,7 @@ defmodule AshHooks.Ingress do
             do: resolved.record
           ),
         verified_record: if(inbound.source_resolution != :route, do: resolved.record),
+        local_record: if(inbound.verification_keys == :local, do: resolved.record),
         remote_identity: resolved.remote_identity,
         field_profile: VerificationKeys.field_profile(resource, inbound),
         replay_protection: inbound.replay_protection
@@ -2377,7 +2364,7 @@ defmodule AshHooks.Ingress do
   end
 
   defp decode_verified(env) do
-    {payload, parsed_type, decode_result} =
+    {payload, type, decode_result} =
       decode_and_parse(
         env.provider,
         env.raw_body,
@@ -2388,9 +2375,8 @@ defmodule AshHooks.Ingress do
 
     Map.merge(env, %{
       payload: payload,
-      parsed_type: parsed_type,
       decode_result: decode_result,
-      type_string: type_string(parsed_type)
+      type_string: type
     })
   end
 
@@ -2797,14 +2783,30 @@ defmodule AshHooks.Ingress do
   defp decode_and_parse(provider, raw_body, format, decoder, context) do
     case Provider.decode_payload(provider, raw_body, format, decoder) do
       {:ok, payload} when is_map(payload) or is_list(payload) ->
-        {payload, Provider.parse_event_type(provider, payload, context), :ok}
+        # Admission records the decoded payload even if type extraction
+        # fails. The claim reparses that stored payload before handling.
+        type =
+          case parse_event_type(provider, payload, context) do
+            {:ok, result} -> type_string(result)
+            :crashed -> nil
+          end
+
+        {payload, type, :ok}
 
       {:ok, _scalar} ->
-        {%{}, {:error, :malformed_payload}, {:error, :malformed_payload}}
+        {%{}, nil, {:error, :malformed_payload}}
 
       {:error, _} ->
-        {%{}, {:error, :malformed_payload}, {:error, :malformed_payload}}
+        {%{}, nil, {:error, :malformed_payload}}
     end
+  end
+
+  defp parse_event_type(provider, payload, context) do
+    {:ok, Provider.parse_event_type(provider, payload, context)}
+  rescue
+    _reason -> :crashed
+  catch
+    kind, _reason when kind in [:exit, :throw] -> :crashed
   end
 
   defp fetch_inbound(resource, name) do
