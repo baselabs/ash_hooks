@@ -149,10 +149,20 @@ defmodule AshHooks.InboundSource.VerifiedEnrollment do
     |> admission_result()
   end
 
+  def persist_local(source, tenant, operation) do
+    source
+    |> on_source_repo(tenant, [], operation)
+    |> admission_result()
+  end
+
   defp on_source_repo(ledger, source, tenant, opts, operation) do
     if Storage.same_repo?(ledger, source),
-      do: Phase.run([ledger, source], tenant, operation, opts),
+      do: on_source_repo([ledger, source], tenant, opts, operation),
       else: unavailable()
+  end
+
+  defp on_source_repo(resources, tenant, opts, operation) do
+    Phase.run(resources, tenant, operation, opts)
   rescue
     _error in [Ash.Error.Unknown, DBConnection.ConnectionError, Exqlite.Error, Postgrex.Error] ->
       unavailable()

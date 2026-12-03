@@ -181,7 +181,6 @@ defmodule AshHooks.Test.InboundSourceCases do
     id = if ctx.storage == :postgres, do: "UUID", else: "TEXT"
     time = if ctx.storage == :postgres, do: "TIMESTAMP(6)", else: "TEXT"
     term = if ctx.storage == :postgres, do: "BYTEA", else: "BLOB"
-    json = if ctx.storage == :postgres, do: "JSONB", else: "TEXT"
 
     ctx.repo.query!(
       "CREATE TABLE #{ctx.source_table} (id #{id} PRIMARY KEY, tenant_id bigint NOT NULL, source TEXT NOT NULL, account_id TEXT NOT NULL, provider TEXT NOT NULL, url TEXT, secret_ref TEXT, secret_kind #{term}, previous_secret_ref TEXT, previous_secret_kind #{term}, public_key #{term}, public_key_kind #{term}, paused BOOLEAN NOT NULL DEFAULT FALSE, secret_created_at #{time}, secret_first_used_at #{time}, previous_secret_created_at #{time}, previous_secret_first_used_at #{time}, previous_secret_retired_at #{time}, CHECK (url != 'https://hooks.example.test/refuse-use' OR secret_first_used_at IS NULL))",
@@ -195,17 +194,7 @@ defmodule AshHooks.Test.InboundSourceCases do
       log: false
     )
 
-    ctx.repo.query!(
-      "CREATE TABLE #{ctx.source_ledger_table} (id #{id} PRIMARY KEY, tenant_id bigint NOT NULL, account_id TEXT NOT NULL, provider TEXT NOT NULL, provider_alias TEXT, external_event_id TEXT NOT NULL, external_event_type TEXT, payload #{json} NOT NULL, payload_digest TEXT NOT NULL, status TEXT NOT NULL, fencing_token bigint NOT NULL DEFAULT 0, lease_expires_at #{time}, error_class TEXT, attempts bigint NOT NULL DEFAULT 0, replay_identity TEXT, inserted_at #{time}, updated_at #{time}, CHECK (external_event_id != 'refuse-claim' OR attempts = 0))",
-      [],
-      log: false
-    )
-
-    ctx.repo.query!(
-      "CREATE UNIQUE INDEX #{ctx.source_ledger_table}_unique_ingest_index ON #{ctx.source_ledger_table} (tenant_id, provider, external_event_id, account_id)",
-      [],
-      log: false
-    )
+    create_ledger_table(ctx, ctx.repo)
 
     on_exit(fn ->
       ctx.repo.query!("DROP TABLE #{ctx.source_ledger_table}", [], log: false)
@@ -218,6 +207,46 @@ defmodule AshHooks.Test.InboundSourceCases do
     end)
 
     ctx
+  end
+
+  def separate_ledger(ctx, layer, repo) do
+    ctx =
+      Map.merge(ctx, %{
+        source: Module.concat(ctx.source, SeparateLedger),
+        source_ledger: Module.concat(ctx.source_ledger, SeparateLedger),
+        ledger_layer: layer,
+        ledger_repo: repo
+      })
+
+    compile_source_graph(ctx)
+
+    if repo, do: create_ledger_table(ctx, repo)
+
+    on_exit(fn ->
+      if layer == Ash.DataLayer.Ets, do: Ash.DataLayer.Ets.stop(ctx.source_ledger, 17)
+      purge_modules([ctx.source, ctx.source_ledger])
+    end)
+
+    ctx
+  end
+
+  defp create_ledger_table(ctx, repo) do
+    {id, json, time} =
+      if ctx.storage == :postgres,
+        do: {"UUID", "JSONB", "TIMESTAMP(6)"},
+        else: {"TEXT", "TEXT", "TEXT"}
+
+    repo.query!(
+      "CREATE TABLE #{ctx.source_ledger_table} (id #{id} PRIMARY KEY, tenant_id bigint NOT NULL, account_id TEXT NOT NULL, provider TEXT NOT NULL, provider_alias TEXT, external_event_id TEXT NOT NULL, external_event_type TEXT, payload #{json} NOT NULL, payload_digest TEXT NOT NULL, status TEXT NOT NULL, fencing_token bigint NOT NULL DEFAULT 0, lease_expires_at #{time}, error_class TEXT, attempts bigint NOT NULL DEFAULT 0, replay_identity TEXT, inserted_at #{time}, updated_at #{time}, CHECK (external_event_id != 'refuse-claim' OR attempts = 0))",
+      [],
+      log: false
+    )
+
+    repo.query!(
+      "CREATE UNIQUE INDEX #{ctx.source_ledger_table}_unique_ingest_index ON #{ctx.source_ledger_table} (tenant_id, provider, external_event_id, account_id)",
+      [],
+      log: false
+    )
   end
 
   def clean(ctx) do
@@ -1884,7 +1913,18 @@ defmodule AshHooks.Test.InboundSourceCases do
   end
 
   defp ledger_definition(ctx, composite?) do
-    storage = storage(ctx, ctx.source_ledger_table)
+    layer = Map.get(ctx, :ledger_layer, ctx.layer)
+
+    storage =
+      if layer == Ash.DataLayer.Ets do
+        quote do
+          ets do
+            private? false
+          end
+        end
+      else
+        storage(%{ctx | repo: Map.get(ctx, :ledger_repo, ctx.repo)}, ctx.source_ledger_table)
+      end
 
     attributes =
       if composite? do
@@ -1907,7 +1947,7 @@ defmodule AshHooks.Test.InboundSourceCases do
       defmodule unquote(ctx.source_ledger) do
         use Ash.Resource,
           domain: unquote(ctx.domain),
-          data_layer: unquote(ctx.layer),
+          data_layer: unquote(layer),
           extensions: [AshHooks, AshHooks.InboundDelivery]
 
         unquote(storage)
@@ -1935,12 +1975,7 @@ defmodule AshHooks.Test.InboundSourceCases do
             source_record(unquote(ctx.source))
           end
 
-          inbound :protected do
-            source_record(unquote(ctx.source))
-            provider(OtherSourceProvider)
-            replay_protection(:durable_identity)
-            source_binding(:authenticated)
-          end
+          unquote(protected_route(ctx.source, layer))
 
           inbound :signed_time do
             source_record(unquote(ctx.source))
@@ -1962,6 +1997,19 @@ defmodule AshHooks.Test.InboundSourceCases do
         actions do
           defaults([:read, update: :*])
         end
+      end
+    end
+  end
+
+  defp protected_route(_source, Ash.DataLayer.Ets), do: nil
+
+  defp protected_route(source, _layer) do
+    quote do
+      inbound :protected do
+        source_record(unquote(source))
+        provider(OtherSourceProvider)
+        replay_protection(:durable_identity)
+        source_binding(:authenticated)
       end
     end
   end

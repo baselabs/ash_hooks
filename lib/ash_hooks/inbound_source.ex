@@ -7,11 +7,11 @@ defmodule AshHooks.InboundSource do
   A host-owned resource for inbound webhook keys, provider selection and pause.
 
   Local sources use opaque keys through `AshHooks.Custody`. The host owns the data
-  layer, policies and migrations. Source and ledger resources share a
-  transactional repository, tenancy, and non-nullable scope attributes.
-  Provider aliases select
-  modules from a compile-time allowlist. Each ledger declaration's `source_record`
-  must name a source whose `ledger` is that declaring resource.
+  layer, policies and migrations. Source and ledger resources have the same
+  tenancy and non-nullable scope attributes. Ingress holds the local source
+  lock through receipt admission. Provider aliases select modules from a
+  compile-time allowlist. Each ledger declaration's `source_record` must name
+  a source whose `ledger` is that declaring resource.
 
   Keyless sources declare `remote_verification :on`. Migrate
   `:remote_key_url` and `:remote_key_audience` as nullable strings,
@@ -118,14 +118,10 @@ defmodule AshHooks.InboundSource do
   def reissue_secret(source, opts \\ []), do: Keys.reissue(source, opts)
 
   @doc false
-  def persist_verified(ledger, %source{} = snapshot, tenant, operation) do
-    if Storage.same_repo?(ledger, source) do
-      Phase.run([ledger, source], tenant, fn ->
-        with :ok <- guard_local_keys(snapshot, tenant), do: operation.()
-      end)
-    else
-      {:error, KeyUnavailable.exception([])}
-    end
+  def persist_verified(%source{} = snapshot, tenant, operation) do
+    VerifiedEnrollment.persist_local(source, tenant, fn ->
+      with :ok <- guard_local_keys(snapshot, tenant), do: operation.()
+    end)
   end
 
   defp guard_local_keys(%source{} = snapshot, tenant) do

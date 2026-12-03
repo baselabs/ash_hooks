@@ -7,19 +7,6 @@ defmodule AshHooks.InboundSourceTest do
   alias AshHooks.Test.InboundSourceCases, as: Cases
   alias AshHooks.Test.KeyIssuingCases
 
-  defmodule SeparateLedger do
-    use Ash.Resource, domain: nil, data_layer: AshSqlite.DataLayer
-
-    sqlite do
-      table("inbound_source_receipts")
-      repo(AshHooks.Test.RegistryOtherRepo)
-    end
-
-    attributes do
-      uuid_primary_key(:id)
-    end
-  end
-
   setup_all do
     Cases.setup_all(__MODULE__, AshSqlite.DataLayer, AshHooks.Test.RegistryRepo, "inbound_source")
   end
@@ -28,13 +15,20 @@ defmodule AshHooks.InboundSourceTest do
     Cases.clean(ctx)
   end
 
-  test "local receipt admission refuses a different write repository", ctx do
-    {:ok, source, _} = Cases.create(ctx)
+  test "local source admission fences reissue with a separate SQLite ledger", ctx do
+    repo = AshHooks.Test.RegistryOtherRepo
 
-    assert {:error, %AshHooks.Errors.Unknown.KeyUnavailable{}} =
-             AshHooks.InboundSource.persist_verified(SeparateLedger, source, 17, fn ->
-               flunk("receipt admission must not run outside the source repository")
-             end)
+    start_supervised!({repo, database: ":memory:", journal_mode: :memory, pool_size: 1})
+
+    ctx
+    |> Cases.separate_ledger(AshSqlite.DataLayer, repo)
+    |> Cases.signed_timestamp_reissue_race()
+  end
+
+  test "local source admission fences reissue with an ETS ledger", ctx do
+    ctx
+    |> Cases.separate_ledger(Ash.DataLayer.Ets, nil)
+    |> Cases.signed_timestamp_reissue_race()
   end
 
   for name <- Cases.cases() do

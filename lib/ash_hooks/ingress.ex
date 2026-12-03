@@ -890,7 +890,7 @@ defmodule AshHooks.Ingress do
   end
 
   defp admit_verified(resource, %{local_record: %_{} = row} = env) do
-    InboundSource.persist_verified(resource, row, env.tenant, fn ->
+    InboundSource.persist_verified(row, env.tenant, fn ->
       persist_verified(resource, env)
     end)
   end
@@ -2432,9 +2432,9 @@ defmodule AshHooks.Ingress do
   defp resolve_source_snapshot(resource, inbound, scope, tenant, _actor),
     do: resolve_declaration(resource, inbound, scope, tenant, authorize?: false)
 
-  defp resolve_declaration(resource, %{source_record: source} = inbound, scope, tenant, access)
+  defp resolve_declaration(_resource, %{source_record: source} = inbound, scope, tenant, access)
        when not is_nil(source),
-       do: source_from_row(resource, inbound, scope, tenant, access)
+       do: source_from_row(inbound, scope, tenant, access)
 
   defp resolve_declaration(_resource, inbound, scope, tenant, _access) do
     with {:ok, provider} <- resolve_provider(inbound, inbound.name) do
@@ -2461,11 +2461,11 @@ defmodule AshHooks.Ingress do
   defp resolved_pause(%ResolvedSource{paused?: true}), do: {:error, :source_paused}
   defp resolved_pause(_), do: :ok
 
-  defp source_from_row(ledger, inbound, scope, tenant, access) do
+  defp source_from_row(inbound, scope, tenant, access) do
     source = inbound.source_record
     source_attribute = Storage.option(source, :source_attribute, :source)
 
-    Phase.run([ledger, source], tenant, fn ->
+    Phase.run(source, tenant, fn ->
       query =
         source
         |> RemoteSource.query(tenant)
