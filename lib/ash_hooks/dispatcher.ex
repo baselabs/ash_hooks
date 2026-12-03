@@ -172,7 +172,7 @@ defmodule AshHooks.Dispatcher do
            subs_mod
            |> Query.select(message, entity.wildcard)
            |> Ash.Query.sort(keys)
-           |> Ash.Query.limit(@fanout_page_size),
+           |> bounded_page(@fanout_page_size),
          {:ok, page} <- read_page(query, tenant) do
       binding = %{
         source: OutboundBinding.source(resource, name, endpoint_mod),
@@ -994,7 +994,7 @@ defmodule AshHooks.Dispatcher do
         |> Ash.Query.filter(dispatch_source == ^source)
         |> recovery_candidate_filter(recovery_cutoff, now)
         |> Ash.Query.sort(keys)
-        |> Ash.Query.limit(@reconcile_page_size)
+        |> bounded_page(@reconcile_page_size)
 
       reconcile_pages(query, Enum.reverse(keys), nil, tenant, [], fn row ->
         reconcile_one(deliv_mod, row, route, opts, recovery_cutoff, tenant)
@@ -1051,6 +1051,15 @@ defmodule AshHooks.Dispatcher do
     AshHooks.Contention.run(fn ->
       AshHooks.Phase.run(query, tenant, &Ash.read(&1, authorize?: false, tenant: tenant))
     end)
+  end
+
+  # Ash calculates more? from the page request. A smaller raw query limit
+  # would truncate the lookahead when the read action has a larger default.
+  defp bounded_page(query, limit) do
+    case Ash.Resource.Info.primary_action(query.resource, :read) do
+      %{pagination: %{}} -> Ash.Query.page(query, limit: limit)
+      _ -> Ash.Query.limit(query, limit)
+    end
   end
 
   defp page_rows(%{results: rows, more?: more?}, _limit), do: {rows, more?}

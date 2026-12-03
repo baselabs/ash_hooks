@@ -67,7 +67,15 @@ defmodule AshHooks.ReconcileTest do
         pagination do
           required?(true)
           offset?(true)
-          default_limit(2)
+          default_limit(200)
+        end
+
+        prepare fn query, _context ->
+          if Process.get(:small_recovery_pages) do
+            Ash.Query.page(query, limit: 2)
+          else
+            query
+          end
         end
 
         prepare after_action(fn _query, rows, _context ->
@@ -323,6 +331,7 @@ defmodule AshHooks.ReconcileTest do
   test "outbound reconciliation processes each page before reading the next" do
     events = for index <- 1..5, do: "rec-page-#{index}"
     Enum.each(events, &stranded_row!("org_a", &1))
+    Process.put(:small_recovery_pages, true)
     Process.put(:observe_recovery_pages, true)
 
     assert {:ok, results} =
@@ -365,6 +374,7 @@ defmodule AshHooks.ReconcileTest do
 
   test "outbound reconciliation reports a later read failure alongside completed admissions" do
     Enum.each(1..3, &stranded_row!("org_a", "rec-interrupted-#{&1}"))
+    Process.put(:small_recovery_pages, true)
 
     opts = [
       tenant: "org_a",
@@ -390,6 +400,28 @@ defmodule AshHooks.ReconcileTest do
     opts = Keyword.put(opts, :enqueue, fn _row, _event -> :ok end)
     assert {:ok, results} = Dispatcher.reconcile_pending(Emitter, :order_paid, opts)
     assert Enum.sort(Enum.map(results, & &1.status)) == [:duplicate, :duplicate, :reconciled]
+  end
+
+  test "reconciliation visits all candidates when the host default exceeds the scan page size" do
+    events = for index <- 1..120, do: "rec-wide-#{index}"
+    Enum.each(events, &stranded_row!("org_a", &1))
+
+    assert {:ok, results} =
+             Dispatcher.reconcile_pending(Emitter, :order_paid,
+               tenant: "org_a",
+               older_than: cutoff(),
+               enqueue_key: "recovery-wide",
+               enqueue: counting_enqueuer(self())
+             )
+
+    assert length(results) == length(events)
+    assert Enum.all?(results, &(&1.status == :reconciled))
+
+    for event <- events do
+      assert_received {:enqueued, ^event}
+    end
+
+    refute_received {:enqueued, _}
   end
 
   test "a stranded pending row is lease-claimed, enqueued, and reported reconciled" do

@@ -180,7 +180,15 @@ defmodule AshHooks.DispatcherTest do
         pagination do
           required?(true)
           offset?(true)
-          default_limit(2)
+          default_limit(200)
+        end
+
+        prepare fn query, _context ->
+          if Process.get(:small_subscription_pages) do
+            Ash.Query.page(query, limit: 2)
+          else
+            query
+          end
         end
       end
     end
@@ -667,6 +675,8 @@ defmodule AshHooks.DispatcherTest do
 
   describe "subscription matching" do
     test "required pagination visits every subscription page" do
+      Process.put(:small_subscription_pages, true)
+
       for _ <- 1..5 do
         endpoint = endpoint!()
         subscription!(endpoint.id)
@@ -680,6 +690,7 @@ defmodule AshHooks.DispatcherTest do
     end
 
     test "fanout resolves each endpoint once and keeps the winner across subscription pages" do
+      Process.put(:small_subscription_pages, true)
       endpoint = endpoint!()
       other = endpoint!()
 
@@ -722,6 +733,19 @@ defmodule AshHooks.DispatcherTest do
       after
         :telemetry.detach(handler)
       end
+    end
+
+    test "fanout visits all subscriptions when the host default exceeds the scan page size" do
+      endpoint_ids =
+        for _ <- 1..120 do
+          endpoint = endpoint!()
+          subscription!(endpoint.id)
+          endpoint.id
+        end
+
+      assert {:ok, results} = Dispatcher.dispatch(PagedEmitter, :order_paid, event!())
+      assert Enum.sort(Enum.map(results, & &1.endpoint_id)) == Enum.sort(endpoint_ids)
+      assert length(delivery_rows()) == length(endpoint_ids)
     end
 
     test "\"*\" default receives every event type" do
