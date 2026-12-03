@@ -106,13 +106,11 @@ defmodule AshHooks.OutboundDelivery do
         type: :atom,
         default: :payload,
         doc: """
-        The attribute name for the exact payload bytes the dispatcher
-        persists and the delivery runtime signs and sends (default
-        `:payload`). Rename it when the consumer's domain reserves
-        `payload` for its own sole payload store: the injected column,
-        the `:dispatch` accept list, and every signing/sending read
-        follow the configured name. Must not collide with another
-        injected delivery field (fail-closed at compile).
+        The attribute for inline payload bytes (default `:payload`). The
+        column, the `:dispatch` accept list, and signing and sending reads
+        use this name when payload custody is off. When custody is on, the
+        row stores the custody reference, digest, size, and scope. The name
+        must not collide with another injected delivery field.
         """
       ],
       test_tracking: [
