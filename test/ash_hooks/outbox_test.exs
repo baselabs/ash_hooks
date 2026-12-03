@@ -1214,7 +1214,11 @@ for {module, namespace} <- [
 
       assert :ok =
                Delivery.run(
-                 %{"endpoint_id" => endpoint.id, "event_uuid" => row.event_uuid, "tenant" => tenant},
+                 %{
+                   "endpoint_id" => endpoint.id,
+                   "event_uuid" => row.event_uuid,
+                   "tenant" => tenant
+                 },
                  deliveries: f.delivery,
                  endpoints: f.endpoint,
                  secret_resolver: fn "key-reference" ->
