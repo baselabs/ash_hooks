@@ -284,6 +284,8 @@ defmodule AshHooks.Test.InboundSourceCases do
       :protected_enrollment_refusals,
       :signed_timestamp_enrollment,
       :signed_timestamp_reissue_race,
+      :signed_timestamp_roll_race,
+      :signed_timestamp_retirement_schedule_race,
       :overlap_failure,
       :overlap_stale_timestamp,
       :declaration_context,
@@ -872,18 +874,7 @@ defmodule AshHooks.Test.InboundSourceCases do
 
     on_exit(fn -> :telemetry.detach(handler) end)
 
-    # The provider gate runs after the source read has released its transaction.
-    request =
-      Task.async(fn ->
-        ingest(ctx, displaced,
-          source: :signed_time,
-          body: body,
-          host_context: {:verify_after, owner}
-        )
-      end)
-
-    assert_receive {:source_read, pid}, 5_000
-    assert pid == request.pid
+    %Task{pid: pid} = request = pending_signed_request(ctx, displaced, source.secret_ref, body)
     assert {:ok, _, replacement} = InboundSource.reissue_secret(source, tenant: 17)
     assert Enum.find(registry_rows(ctx), &(&1.ref == source.secret_ref)).state == :retired
 
@@ -894,6 +885,60 @@ defmodule AshHooks.Test.InboundSourceCases do
 
     assert {:ok, :created, %{status: :processed}} =
              ingest(ctx, replacement, source: :signed_time, body: body)
+  end
+
+  def signed_timestamp_roll_race(ctx) do
+    {:ok, source, disclosure} = create_signed_time(ctx)
+    body = Jason.encode!(%{"sent_at" => System.system_time(:millisecond)})
+    request = pending_signed_request(ctx, disclosure, source.secret_ref, body)
+
+    assert {:ok, rolled, _} =
+             InboundSource.roll_secret(source, tenant: 17, generate: @kind, overlap_seconds: 60)
+
+    assert rolled.previous_secret_ref == source.secret_ref
+    send(request.pid, :verify)
+    assert {:ok, :created, %{status: :processed}} = Task.await(request, 15_000)
+  end
+
+  def signed_timestamp_retirement_schedule_race(ctx) do
+    previous = :crypto.strong_rand_bytes(32)
+    time = DateTime.utc_now()
+
+    {:ok, source, _} =
+      create_signed_time(ctx, previous: previous, previous_retires_at: DateTime.add(time, 60))
+
+    body = Jason.encode!(%{"sent_at" => System.system_time(:millisecond)})
+    disclosure = "whsec_" <> Base.encode64(previous)
+    request = pending_signed_request(ctx, disclosure, source.previous_secret_ref, body)
+
+    assert {:ok, scheduled} =
+             InboundSource.schedule_previous_retirement(source, DateTime.add(time, 120),
+               tenant: 17
+             )
+
+    assert scheduled.secret_ref == source.secret_ref
+    assert scheduled.previous_secret_ref == source.previous_secret_ref
+    assert scheduled.previous_secret_retired_at != source.previous_secret_retired_at
+    send(request.pid, :verify)
+    assert {:ok, :created, %{status: :processed}} = Task.await(request, 15_000)
+  end
+
+  defp pending_signed_request(ctx, disclosure, ref, body) do
+    owner = self()
+
+    # The provider gate runs after the source read has released its transaction.
+    request =
+      Task.async(fn ->
+        ingest(ctx, disclosure,
+          source: :signed_time,
+          body: body,
+          host_context: {:verify_after, owner, ref}
+        )
+      end)
+
+    assert_receive {:source_read, pid}, 5_000
+    assert pid == request.pid
+    request
   end
 
   def create_signed_time(ctx, opts \\ []) do

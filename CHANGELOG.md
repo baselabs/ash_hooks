@@ -15,7 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Recover retryable single inbound receipts and receipts stranded before claim past the lease interval.
-- Fence local inbound receipt admission across source key changes, including ledgers on a separate repository.
+- Fence local inbound receipt admission against key reissue while honoring an active previous key, including with a separate ledger repository.
 - Persist verified single inbound receipts when an event parser crashes.
 - Enforce signed-timestamp retention in the generated inbound prune action.
 - Read inbound recovery candidates in bounded keyset pages of primary keys.

@@ -72,7 +72,7 @@ defmodule AshHooks.InboundSource do
   references through the key registry.
   """
 
-  alias AshHooks.Custody.PublicKey
+  alias AshHooks.Custody.{Key, PublicKey}
   alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.Errors.Unknown.KeyUnavailable
   alias AshHooks.InboundSource.VerifiedEnrollment
@@ -118,16 +118,16 @@ defmodule AshHooks.InboundSource do
   def reissue_secret(source, opts \\ []), do: Keys.reissue(source, opts)
 
   @doc false
-  def persist_verified(%source{} = snapshot, tenant, operation) do
+  def persist_verified(%source{} = snapshot, verified_key, tenant, operation) do
     VerifiedEnrollment.persist_local(source, tenant, fn ->
-      with :ok <- guard_local_keys(snapshot, tenant), do: operation.()
+      with :ok <- guard_local_key(snapshot, verified_key, tenant), do: operation.()
     end)
   end
 
-  defp guard_local_keys(%source{} = snapshot, tenant) do
+  defp guard_local_key(%source{} = snapshot, verified_key, tenant) do
     scope = Enum.map(Storage.option(source, :scope, []), &elem(&1, 0))
     source_attribute = Storage.option(source, :source_attribute, :source)
-    binding = Map.take(snapshot, [source_attribute, :provider, :secret_ref | scope])
+    binding = Map.take(snapshot, [source_attribute, :provider | scope])
 
     result =
       source
@@ -144,25 +144,37 @@ defmodule AshHooks.InboundSource do
         rollback_on_error?: false
       )
 
-    # The no-op update locks the source until admission commits. Compare
-    # the remaining verification material on the locked row, including
-    # term attributes that cannot be compared portably in the query.
-    fields = [
-      :secret_kind,
-      :previous_secret_ref,
-      :previous_secret_kind,
-      :previous_secret_retired_at,
-      :public_key,
-      :public_key_kind
-    ]
-
+    # Rotation can move the verified key to the previous slot. Check that key
+    # against the locked row through the receipt write.
     with %Ash.BulkResult{status: :success, records: [current]} <- result,
-         true <- Map.take(current, fields) == Map.take(snapshot, fields) do
+         true <- admits_key?(current, verified_key) do
       :ok
     else
       %Ash.BulkResult{errors: [error | _]} -> {:error, error}
       _ -> {:error, KeyUnavailable.exception([])}
     end
+  end
+
+  defp admits_key?(row, %Key{ref: ref, kind: kind}) do
+    Enum.any?(active_key_slots(row), fn {ref_field, kind_field} ->
+      Map.get(row, ref_field) == ref and Map.get(row, kind_field) == kind
+    end)
+  end
+
+  defp admits_key?(row, %PublicKey{key: key, kind: kind}) do
+    row.public_key == key and row.public_key_kind == kind and
+      Enum.all?(active_key_slots(row), fn {ref_field, _kind_field} ->
+        is_nil(Map.get(row, ref_field))
+      end)
+  end
+
+  @doc false
+  def active_key_slots(row) do
+    previous = row.previous_secret_retired_at
+
+    if previous && DateTime.compare(previous, DateTime.utc_now()) == :gt,
+      do: [{:secret_ref, :secret_kind}, {:previous_secret_ref, :previous_secret_kind}],
+      else: [{:secret_ref, :secret_kind}]
   end
 
   @doc """

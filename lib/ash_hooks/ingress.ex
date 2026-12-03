@@ -889,8 +889,8 @@ defmodule AshHooks.Ingress do
     end)
   end
 
-  defp admit_verified(resource, %{local_record: %_{} = row} = env) do
-    InboundSource.persist_verified(row, env.tenant, fn ->
+  defp admit_verified(resource, %{local_record: {%_{} = row, key}} = env) do
+    InboundSource.persist_verified(row, key, env.tenant, fn ->
       persist_verified(resource, env)
     end)
   end
@@ -2088,7 +2088,7 @@ defmodule AshHooks.Ingress do
             do: resolved.record
           ),
         verified_record: if(inbound.source_resolution != :route, do: resolved.record),
-        local_record: if(inbound.verification_keys == :local, do: resolved.record),
+        local_record: if(resolved.verified_key, do: {resolved.record, resolved.verified_key}),
         remote_identity: resolved.remote_identity,
         field_profile: VerificationKeys.field_profile(resource, inbound),
         replay_protection: inbound.replay_protection
@@ -2544,7 +2544,7 @@ defmodule AshHooks.Ingress do
              Custody.tenant_options(row.__struct__)
            ) do
       keys =
-        for {field, kind} <- source_slots(row),
+        for {field, kind} <- InboundSource.active_key_slots(row),
             ref = Map.get(row, field),
             not is_nil(ref),
             do: %Custody.Key{
@@ -2591,14 +2591,6 @@ defmodule AshHooks.Ingress do
        do: {:error, UnknownSource.exception([])}
 
   defp check_enrolled_provider(_inbound, _provider), do: :ok
-
-  defp source_slots(row) do
-    previous = row.previous_secret_retired_at
-
-    if previous && DateTime.compare(previous, DateTime.utc_now()) == :gt,
-      do: [{:secret_ref, :secret_kind}, {:previous_secret_ref, :previous_secret_kind}],
-      else: [{:secret_ref, :secret_kind}]
-  end
 
   defp source_provider(source, alias) do
     case Keyword.fetch(Storage.option(source, :providers), alias) do
@@ -2678,8 +2670,8 @@ defmodule AshHooks.Ingress do
       when not is_nil(source.record) and is_binary(ref) ->
         refresh_source_keys(source, body, ctx, inbound, reason)
 
-      {:ok, facts} ->
-        {:ok, source, facts}
+      {:ok, facts, key} ->
+        {:ok, %{source | verified_key: key}, facts}
 
       error ->
         error
@@ -2694,8 +2686,8 @@ defmodule AshHooks.Ingress do
          false <- Enum.any?(fresh.keys, &(&1.ref == reason.ref)) do
       with :ok <- resolved_pause(fresh),
            :ok <- check_replay_window(inbound, fresh.provider, source.name),
-           {:ok, facts} <- verify_source_keys(fresh, body, ctx, inbound),
-           do: {:ok, fresh, facts}
+           {:ok, facts, key} <- verify_source_keys(fresh, body, ctx, inbound),
+           do: {:ok, %{fresh | verified_key: key}, facts}
     else
       true -> {:error, reason}
       error -> error
@@ -2704,7 +2696,8 @@ defmodule AshHooks.Ingress do
 
   defp verify_source_keys(%ResolvedSource{record: nil} = source, body, ctx, inbound) do
     with {:ok, secret} <- resolve_secret(source.provider, inbound, source.name, ctx),
-         do: verify(source.provider, body, ctx, inbound, secret, source.name)
+         {:ok, facts} <- verify(source.provider, body, ctx, inbound, secret, source.name),
+         do: {:ok, facts, nil}
   end
 
   defp verify_source_keys(
@@ -2716,25 +2709,32 @@ defmodule AshHooks.Ingress do
        when not is_nil(public_key),
        do: {:error, InvalidSignature.exception(provider: name)}
 
-  defp verify_source_keys(%ResolvedSource{keys: []} = source, body, ctx, inbound) do
-    if source.public_key,
-      do:
-        verify(
-          source.provider,
-          body,
-          ctx,
-          %{inbound | previous_secret: nil},
-          source.public_key,
-          source.name
-        ),
-      else: secret_error(source.name)
+  defp verify_source_keys(
+         %ResolvedSource{keys: [], public_key: %Custody.PublicKey{} = key} = source,
+         body,
+         ctx,
+         inbound
+       ) do
+    with {:ok, facts} <-
+           verify(
+             source.provider,
+             body,
+             ctx,
+             %{inbound | previous_secret: nil},
+             key,
+             source.name
+           ),
+         do: {:ok, facts, key}
   end
+
+  defp verify_source_keys(%ResolvedSource{keys: [], name: name}, _body, _ctx, _inbound),
+    do: secret_error(name)
 
   defp verify_source_keys(source, body, ctx, inbound) do
     Enum.reduce_while(source.keys, {:error, nil}, fn key, {:error, failure} ->
       case verify(source.provider, body, ctx, %{inbound | previous_secret: nil}, key, source.name) do
         {:ok, facts} ->
-          {:halt, verified_source_facts(source.record, key.ref, ctx[:tenant], facts)}
+          {:halt, verified_source_facts(source.record, key, ctx[:tenant], facts)}
 
         {:error, %UnknownError{}} = error ->
           {:halt, error}
@@ -2745,8 +2745,8 @@ defmodule AshHooks.Ingress do
     end)
   end
 
-  defp verified_source_facts(record, ref, tenant, facts) do
-    with :ok <- stamp_source_used(record, ref, tenant), do: {:ok, facts}
+  defp verified_source_facts(record, key, tenant, facts) do
+    with :ok <- stamp_source_used(record, key.ref, tenant), do: {:ok, facts, key}
   end
 
   defp source_key_failure(nil, reason, _name), do: reason

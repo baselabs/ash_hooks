@@ -14,7 +14,11 @@ defmodule AshHooks.Test.SignedBodyProvider do
   alias AshHooks.Provider.Event
 
   @impl true
-  def verify_signature(body, %{host_context: {:verify_after, owner}} = context, key) do
+  def verify_signature(
+        body,
+        %{host_context: {:verify_after, owner, ref}} = context,
+        %AshHooks.Custody.Key{ref: ref} = key
+      ) do
     send(owner, {:source_read, self()})
 
     receive do
