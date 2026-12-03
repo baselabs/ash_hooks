@@ -11,7 +11,10 @@ defmodule AshHooks.Test.SignedBodyProvider do
       signed_timestamp: {{:body_field, "sent_at"}, 120, 20, 3}
     ]
 
-  alias AshHooks.Provider.Event
+  alias AshHooks.Provider.{Event, Scheme}
+
+  @impl true
+  def signed_timestamp_coverage, do: Scheme.signed_timestamp_coverage(__ash_hooks_scheme__())
 
   @impl true
   def verify_signature(
