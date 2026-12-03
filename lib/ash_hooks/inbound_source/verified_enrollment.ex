@@ -14,7 +14,7 @@ defmodule AshHooks.InboundSource.VerifiedEnrollment do
   alias AshHooks.InboundSource.Transformers.AddSourceFields
   alias AshHooks.Ingress.BatchResult
   alias AshHooks.KeyRegistry.Storage
-  alias AshHooks.{Phase, PrimaryKey}
+  alias AshHooks.{Contention, Phase, PrimaryKey}
 
   def enabled?(source), do: Storage.option(source, :verified_enrollment) == :on
 
@@ -150,22 +150,23 @@ defmodule AshHooks.InboundSource.VerifiedEnrollment do
   end
 
   def persist_local(source, tenant, operation) do
-    source
-    |> on_source_repo(tenant, [], operation)
+    Contention.run(fn ->
+      source_phase(source, tenant, [], operation, &{:error, &1})
+    end)
     |> admission_result()
   end
 
   defp on_source_repo(ledger, source, tenant, opts, operation) do
     if Storage.same_repo?(ledger, source),
-      do: on_source_repo([ledger, source], tenant, opts, operation),
+      do: source_phase([ledger, source], tenant, opts, operation, fn _ -> unavailable() end),
       else: unavailable()
   end
 
-  defp on_source_repo(resources, tenant, opts, operation) do
+  defp source_phase(resources, tenant, opts, operation, on_error) do
     Phase.run(resources, tenant, operation, opts)
   rescue
-    _error in [Ash.Error.Unknown, DBConnection.ConnectionError, Exqlite.Error, Postgrex.Error] ->
-      unavailable()
+    error in [Ash.Error.Unknown, DBConnection.ConnectionError, Exqlite.Error, Postgrex.Error] ->
+      on_error.(error)
   end
 
   defp guarded(row, tenant, actor, opts, operation) do

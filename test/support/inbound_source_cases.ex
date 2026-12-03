@@ -857,8 +857,7 @@ defmodule AshHooks.Test.InboundSourceCases do
   end
 
   def signed_timestamp_reissue_race(ctx) do
-    attributes = %{source: :signed_time, account_id: "account", provider: :signed_body}
-    {:ok, source, displaced} = create(ctx, attrs: attributes)
+    {:ok, source, displaced} = create_signed_time(ctx)
     body = Jason.encode!(%{"sent_at" => System.system_time(:millisecond)})
     owner = self()
     handler = {__MODULE__, make_ref()}
@@ -895,6 +894,11 @@ defmodule AshHooks.Test.InboundSourceCases do
 
     assert {:ok, :created, %{status: :processed}} =
              ingest(ctx, replacement, source: :signed_time, body: body)
+  end
+
+  def create_signed_time(ctx, opts \\ []) do
+    attributes = %{source: :signed_time, account_id: "account", provider: :signed_body}
+    create(ctx, Keyword.put(opts, :attrs, attributes))
   end
 
   def protected_plug_response_policy(ctx) do

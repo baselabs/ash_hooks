@@ -44,11 +44,18 @@ defmodule AshHooks.Contention do
 
   defp contention?(%Ash.Error.Unknown.UnknownError{error: inner}) do
     text = if is_binary(inner), do: inner, else: inspect(inner)
-    down = String.downcase(text)
+    String.contains?(text, "Exqlite.Error") and sqlite_lock_error?(text)
+  end
 
-    String.contains?(text, "Exqlite.Error") and
-      (String.contains?(down, "database busy") or String.contains?(down, "database is locked"))
+  # Exqlite returns this error directly when opening or committing a phase.
+  defp contention?(%{__struct__: Exqlite.Error, message: message}) do
+    sqlite_lock_error?(message)
   end
 
   defp contention?(_error), do: false
+
+  defp sqlite_lock_error?(message) do
+    down = String.downcase(message)
+    String.contains?(down, "database busy") or String.contains?(down, "database is locked")
+  end
 end

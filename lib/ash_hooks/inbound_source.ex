@@ -140,7 +140,8 @@ defmodule AshHooks.InboundSource do
         tenant: tenant,
         strategy: [:atomic],
         return_records?: true,
-        return_errors?: true
+        return_errors?: true,
+        rollback_on_error?: false
       )
 
     # The no-op update locks the source until admission commits. Compare
@@ -159,6 +160,7 @@ defmodule AshHooks.InboundSource do
          true <- Map.take(current, fields) == Map.take(snapshot, fields) do
       :ok
     else
+      %Ash.BulkResult{errors: [error | _]} -> {:error, error}
       _ -> {:error, KeyUnavailable.exception([])}
     end
   end
