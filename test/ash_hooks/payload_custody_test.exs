@@ -8,6 +8,7 @@ Code.require_file("payload_custody_resources.exs", __DIR__)
 defmodule AshHooks.PayloadCustodyTest do
   use ExUnit.Case, async: true
 
+  alias Ash.Resource.Info, as: ResourceInfo
   alias AshHooks.PayloadCustody.Storage
 
   test "unconfigured ledgers retain their exact-bytes columns" do
@@ -16,8 +17,8 @@ defmodule AshHooks.PayloadCustodyTest do
           AshHooks.OutboxFixtures.SQLite.EventLog,
           AshHooks.OutboxFixtures.SQLite.Delivery
         ] do
-      assert %{type: Ash.Type.Binary} = Ash.Resource.Info.attribute(resource, :payload)
-      refute Ash.Resource.Info.attribute(resource, :payload_ref)
+      assert %{type: Ash.Type.Binary} = ResourceInfo.attribute(resource, :payload)
+      refute ResourceInfo.attribute(resource, :payload_ref)
     end
   end
 
@@ -51,10 +52,11 @@ for {module, sqlite?, host?} <- [
 
     alias AshHooks.{Delivery, OutboundEvent, OutboundOutbox, PrimaryKey, Signing, TestPayload}
     alias AshHooks.OutboxAcceptance, as: Cases
-    alias AshHooks.PayloadCustody.Verifier
+    alias AshHooks.PayloadCustody.{Storage, Verifier}
     alias AshHooks.PayloadCustodyFixtures, as: Fixtures
     alias AshHooks.PayloadCustodyFixtures.{Signer, Store}
     alias AshHooks.Test.HttpReceiver
+    alias Spark.Dsl.Transformer
 
     @sqlite? sqlite?
     @host? host?
@@ -319,7 +321,7 @@ for {module, sqlite?, host?} <- [
       end
 
       invalid =
-        Spark.Dsl.Transformer.set_option(
+        Transformer.set_option(
           f.delivery.spark_dsl_config(),
           [:outbound_delivery],
           :payload_custody,
@@ -365,7 +367,7 @@ for {module, sqlite?, host?} <- [
       assert_receive {:http_received, request}, 2_000
       assert TestPayload.body(request.body) == body
       assert row.payload_size == byte_size(request.body)
-      assert row.payload_sha256 == AshHooks.PayloadCustody.Storage.digest(request.body)
+      assert row.payload_sha256 == Storage.digest(request.body)
       assert_signature(request, row, f.key)
     end
 

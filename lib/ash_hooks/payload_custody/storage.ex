@@ -96,16 +96,15 @@ defmodule AshHooks.PayloadCustody.Storage do
     end
   end
 
-  def fetch(%resource{} = row, kind, tenant) do
-    case config(resource, kind) do
-      nil ->
-        {:ok, Map.fetch!(row, body_attribute(resource, kind))}
+  def fetch(%resource{} = row, kind, tenant), do: fetch(config(resource, kind), row, kind, tenant)
 
-      {module, opts} ->
-        with {:ok, context} <-
-               context(resource, kind, tenant, PrimaryKey.map(row), row.payload_scope, opts) do
-          Phase.run(resource, tenant, fn -> fetch_verified(module, row, context) end)
-        end
+  defp fetch(nil, %resource{} = row, kind, _tenant),
+    do: {:ok, Map.fetch!(row, body_attribute(resource, kind))}
+
+  defp fetch({module, opts}, %resource{} = row, kind, tenant) do
+    with {:ok, context} <-
+           context(resource, kind, tenant, PrimaryKey.map(row), row.payload_scope, opts) do
+      Phase.run(resource, tenant, fn -> fetch_verified(module, row, context) end)
     end
   end
 

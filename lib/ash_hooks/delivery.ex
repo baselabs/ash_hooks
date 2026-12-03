@@ -367,18 +367,20 @@ defmodule AshHooks.Delivery do
       |> Ash.Query.limit(batch_size)
 
     operation = fn ->
-      Storage.prune(query, :delivery, tenant, fn rows ->
-        case prune_attempt_history(attempts_mod, rows, tenant) do
-          %Ash.BulkResult{status: :success} -> :ok
-          %Ash.BulkResult{} = failure -> bulk_failure(failure)
-        end
-      end)
+      Storage.prune(query, :delivery, tenant, &prune_history(attempts_mod, &1, tenant))
     end
 
     if attempts_mod do
       prune_transaction([deliv_mod, attempts_mod], operation, tenant)
     else
       AshHooks.Phase.run(deliv_mod, tenant, operation)
+    end
+  end
+
+  defp prune_history(attempts_mod, rows, tenant) do
+    case prune_attempt_history(attempts_mod, rows, tenant) do
+      %Ash.BulkResult{status: :success} -> :ok
+      %Ash.BulkResult{} = failure -> bulk_failure(failure)
     end
   end
 
