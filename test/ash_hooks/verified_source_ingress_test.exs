@@ -1806,15 +1806,36 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
           end
         end
 
-        test "preserves a committed group when the next classifier raises", ctx do
+        test "stores verified members when an event parser raises and classifies on claim", ctx do
           enroll_batch(ctx)
           failure = Map.put(member(20), "propertyName", "classification_failure")
 
-          assert {:ok, %BatchResult{admitted: 1, retryable: 1, reason: :dependency_unavailable}} =
+          assert {:ok, %BatchResult{admitted: 2, retryable: 0, reason: nil}} =
                    batch(ctx, [failure, member(10)])
 
           assert [%{status: :received}] = receipts(ctx, 1)
-          assert receipts(ctx, 2) == []
+
+          assert [
+                   %{
+                     id: id,
+                     payload: %{"propertyName" => "classification_failure"},
+                     external_event_type: nil,
+                     status: :received
+                   }
+                 ] = receipts(ctx, 2)
+
+          assert {:ok, 1} = Ingress.reap(ctx.ledger, tenant: 2)
+
+          assert [
+                   %{
+                     id: ^id,
+                     status: :failed_retryable,
+                     error_class: "handler_crashed",
+                     attempts: 1
+                   }
+                 ] = receipts(ctx, 2)
+
+          refute_received {:batch_handled, _, _}
         end
 
         test "refuses to start member work inside a host transaction", ctx do

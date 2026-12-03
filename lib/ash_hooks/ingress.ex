@@ -692,13 +692,11 @@ defmodule AshHooks.Ingress do
       verified_facts: member.projection.facts
     }
 
-    type = Provider.parse_event_type(inbound.provider, member.payload, context)
-
     Map.merge(ref.scope, %{
       provider: inbound.name,
       provider_alias: ref.provider_alias,
       external_event_id: MemberDelivery.identity(ref.id, member.digest),
-      external_event_type: type_string(type),
+      external_event_type: receipt_event_type(inbound.provider, member.payload, context),
       payload: member.payload,
       payload_digest: member.digest,
       verified_facts: member.projection.facts
@@ -2818,21 +2816,22 @@ defmodule AshHooks.Ingress do
   defp decode_and_parse(provider, raw_body, format, decoder, context) do
     case Provider.decode_payload(provider, raw_body, format, decoder) do
       {:ok, payload} when is_map(payload) or is_list(payload) ->
-        # Admission records the decoded payload even if type extraction
-        # fails. The claim reparses that stored payload before handling.
-        type =
-          case parse_event_type(provider, payload, context) do
-            {:ok, result} -> type_string(result)
-            :crashed -> nil
-          end
-
-        {payload, type, :ok}
+        {payload, receipt_event_type(provider, payload, context), :ok}
 
       {:ok, _scalar} ->
         {%{}, nil, {:error, :malformed_payload}}
 
       {:error, _} ->
         {%{}, nil, {:error, :malformed_payload}}
+    end
+  end
+
+  # Admission keeps verified payloads when type extraction fails. The
+  # claim reparses the stored payload and records the outcome.
+  defp receipt_event_type(provider, payload, context) do
+    case parse_event_type(provider, payload, context) do
+      {:ok, result} -> type_string(result)
+      :crashed -> nil
     end
   end
 
