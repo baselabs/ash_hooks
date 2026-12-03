@@ -1019,9 +1019,8 @@ defmodule AshHooks.Ingress do
   end
 
   defp receipt_declaration(resource, name) when is_binary(name) do
-    Enum.find(Info.webhooks(resource), fn
-      %AshHooks.Inbound{name: declared} -> Atom.to_string(declared) == name
-      _ -> false
+    Enum.find(Info.webhooks(resource), fn declaration ->
+      is_struct(declaration, AshHooks.Inbound) and Atom.to_string(declaration.name) == name
     end)
   end
 

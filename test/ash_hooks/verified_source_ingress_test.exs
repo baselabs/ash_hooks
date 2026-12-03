@@ -2234,6 +2234,28 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
                    request.(Jason.encode!(%{payload | "id" => "another"}))
         end
 
+        test "a processed single stays terminal on identical redelivery", ctx do
+          Process.put(:receipt_signing_material, ctx.material)
+          payload = %{"id" => "same", "type" => "orders", "receipt_test" => "event body"}
+          raw = Jason.encode!(payload)
+
+          options = %{
+            headers: [{"x-signature", signature(ctx, raw)}],
+            tenant: 1,
+            scope: %{topic: "orders"}
+          }
+
+          assert {:ok, :created, %{id: id, status: :processed, attempts: 1}} =
+                   ingest(ctx, :receipt_single, raw, options)
+
+          assert_received {:receipt_handled, :orders, ^payload}
+
+          assert {:ok, :duplicate, %{id: ^id, status: :processed, attempts: 1}} =
+                   ingest(ctx, :receipt_single, raw, options)
+
+          refute_received {:receipt_handled, _, _}
+        end
+
         test "durable receipt-only singles retain identity through redelivery", ctx do
           enroll(ctx, :receipt_durable, 1, "portal", "orders", :facts)
           binding = route(:receipt_durable, 1, "orders")

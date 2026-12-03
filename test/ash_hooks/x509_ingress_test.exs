@@ -200,6 +200,8 @@ if Code.ensure_loaded?(Plug.Test) do
          [hold: true]},
         {:receipt_only_confirmation, "receipt-only routes still reconcile signed confirmations",
          [auto: true, receipt_only: true]},
+        {:manual_receipt_only_confirmation, "receipt-only routes keep manual control metadata",
+         [receipt_only: true]},
         {:durable_confirmation,
          "confirmation ACK follows the receipt and protected token transaction", [auto: true]},
         {:confirmation_query_refusals,
@@ -742,6 +744,24 @@ if Code.ensure_loaded?(Plug.Test) do
       assert_receive {:http_received, request}
       assert_confirmation_target(request, ctx.original)
       assert [%{status: :processed}] = Ash.read!(ctx.ledger, authorize?: false)
+    end
+
+    def manual_receipt_only_confirmation(ctx) do
+      bytes = fixture("01-SubscriptionConfirmation.body")
+      facts = Map.take(ctx.original, ~w(MessageId TopicArn Type))
+
+      assert {:ok, :created, %{id: id, status: :processed, payload: ^facts} = receipt} =
+               Ingress.ingest(ctx.ledger, :events, bytes, %{})
+
+      assert receipt.external_event_type == "SubscriptionConfirmation"
+
+      assert [%{id: ^id, status: :processed, payload: ^facts}] =
+               Ash.read!(ctx.ledger, authorize?: false)
+
+      assert provider_state(ctx.db) == []
+      assert_receive {:http_received, %{path: path}}
+      assert path == ctx.cert_path
+      refute_receive {:http_received, _}, 50
     end
 
     def durable_confirmation(ctx) do
