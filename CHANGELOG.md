@@ -12,6 +12,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Ash floor raised to 3.39.0** (`{:ash, ">= 3.39.0 and < 4.0.0-0"}`), excluding
+  releases affected by [EEF-CVE-2026-126333](https://osv.dev/vulnerability/EEF-CVE-2026-126333),
+  [EEF-CVE-2026-135701](https://osv.dev/vulnerability/EEF-CVE-2026-135701), and
+  [EEF-CVE-2026-137159](https://osv.dev/vulnerability/EEF-CVE-2026-137159).
+  Increasing the minimum supported dependency version is a minor change.
+  See [Upgrading](documentation/topics/support/upgrading.md#upgrade-4-1).
+
 ## [4.0.1] - 2026-12-03
 
 ### Changed

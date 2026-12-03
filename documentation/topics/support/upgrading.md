@@ -13,6 +13,7 @@ dependency requirements.
 
 ## Contents
 
+- [4.0 to 4.1](#upgrade-4-1)
 - [4.0.0 to 4.0.1](#upgrade-4-0-1)
 - [3.x to 4.0.0](#upgrade-4-0)
 - [3.x minor upgrades](#upgrade-3-18)
@@ -22,6 +23,18 @@ dependency requirements.
 - [1.x minor upgrades](#upgrade-1-3)
 - [Required Ash string configuration](#ash-string-configuration)
 - [0.2.x to 1.0.0](#upgrade-1-0)
+
+<a id="upgrade-4-1"></a>
+
+## 4.0 → 4.1
+
+Adjust your Ash requirement and lockfile to meet the minimum version listed in
+[Compatibility](compatibility.md).
+
+<!-- not-run: This changes an adopter's project dependencies and lockfile. -->
+```sh
+mix deps.update ash
+```
 
 <a id="upgrade-4-0-1"></a>
 

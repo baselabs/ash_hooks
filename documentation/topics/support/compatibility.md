@@ -14,7 +14,7 @@ features listed below.
 | --- | --- | --- | --- |
 | Elixir | `~> 1.20` | 1.20.0 | Minimum runtime accepted by the package. |
 | Erlang/OTP | 28 or 29 | 28 | Supported BEAM releases for the Elixir toolchain. |
-| Ash | `>= 3.38.1 and < 4.0.0-0` | 3.38.1 | Excludes versions affected by [EEF-CVE-2026-124283](https://osv.dev/vulnerability/EEF-CVE-2026-124283) and [EEF-CVE-2026-120299](https://osv.dev/vulnerability/EEF-CVE-2026-120299). |
+| Ash | `>= 3.39.0 and < 4.0.0-0` | 3.39.0 | Excludes versions affected by [EEF-CVE-2026-126333](https://osv.dev/vulnerability/EEF-CVE-2026-126333), [EEF-CVE-2026-135701](https://osv.dev/vulnerability/EEF-CVE-2026-135701), and [EEF-CVE-2026-137159](https://osv.dev/vulnerability/EEF-CVE-2026-137159). |
 | Spark | `>= 2.7.6 and < 3.0.0-0` | 2.7.6 | Minimum compatible with the Ash floor. |
 | Splode | `~> 0.3` | 0.3.0 | Defines and classifies webhook errors. |
 | Jason | `~> 1.3` | 1.3.0 | Ordered object decoding preserves duplicate members for strict outbound admission. |
