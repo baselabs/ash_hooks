@@ -52,4 +52,3 @@ reason = "Writes the PostgreSQL matrix output; check-edit.sh runs the same lane 
 job = "gate"
 step = "Scan tracked files with the private confidentiality policy"
 reason = "Reads the private confidentiality policy from a CI secret; Quick runs the same scan before covering."
-

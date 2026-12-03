@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Describe inline payload bytes and custody references in the outbound delivery documentation.
 - Document which retention modes recover from the ledger and where payload custody callbacks run.
 - Put receipt-only and payload custody cutovers in Upgrading and link to Compatibility for dependency advisories.
+- Remove trailing whitespace from the CI covering declaration.
 
 ## [4.3.0] - 2026-12-03
 
