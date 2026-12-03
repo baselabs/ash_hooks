@@ -80,7 +80,7 @@ defmodule AshHooks.TenancyTest do
 
     attributes do
       uuid_primary_key(:id)
-      attribute(:org_id, :string, allow_nil?: false)
+      attribute(:org_id, :ci_string, allow_nil?: false)
     end
 
     multitenancy do
@@ -1679,6 +1679,19 @@ defmodule AshHooks.TenancyTest do
     after
       :telemetry.detach(handler)
     end
+  end
+
+  test "dispatch accepts string and ci_string tenant attributes with the same stored value" do
+    {_other_endpoint, _other_subscription, endpoint, subscription} = two_tenant_fixture!()
+
+    assert endpoint.org_id == "org_a"
+    assert %Ash.CiString{} = subscription.org_id
+    assert Ash.CiString.value(subscription.org_id) == endpoint.org_id
+
+    assert {:ok, [%{endpoint_id: endpoint_id, status: :deferred}]} =
+             Dispatcher.dispatch(Emitter, :order_paid, event!("same-partition"), tenant: "org_a")
+
+    assert endpoint_id == endpoint.id
   end
 
   test "global?: true anywhere in the set is :tenancy_mismatch (fail-closed disabled)" do

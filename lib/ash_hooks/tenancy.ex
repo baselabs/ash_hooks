@@ -82,11 +82,16 @@ defmodule AshHooks.Tenancy do
     {module, function, args} = Info.multitenancy_parse_attribute(resource)
     parsed = apply(module, function, [key | args])
 
-    # Phases bind the converted key. Ash filters on the parsed value and
-    # applies the attribute's write constraints when persisting it.
-    with {:ok, filter_value} <- Ash.Type.cast_input(attribute.type, parsed, attribute.constraints),
-         {:ok, stored_value} <-
-           Ash.Type.apply_constraints(attribute.type, filter_value, attribute.constraints) do
+    # Phases bind the converted key. Compare the read and write values in
+    # their native storage representation, after applying write constraints
+    # only to the value Ash persists.
+    type = attribute.type
+    constraints = attribute.constraints
+
+    with {:ok, casted} <- Ash.Type.cast_input(type, parsed, constraints),
+         {:ok, filter_value} <- Ash.Type.dump_to_native(type, casted, constraints),
+         {:ok, constrained} <- Ash.Type.apply_constraints(type, casted, constraints),
+         {:ok, stored_value} <- Ash.Type.dump_to_native(type, constrained, constraints) do
       {:ok, {key, filter_value, stored_value}}
     end
   end
