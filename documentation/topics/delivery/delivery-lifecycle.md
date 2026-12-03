@@ -15,8 +15,10 @@ working resources, start with the [tutorial](../../tutorials/get-started.md).
 The inbound ledger is a database table keyed by source, external event ID,
 and any tenant or scope fields. The database's unique index prevents
 concurrent deliveries from creating separate receipts for the same event.
-Verification uses the exact signed bytes. The ledger retains the decoded
-payload and the signed-byte digest.
+Verification uses the exact signed bytes. The ledger retains the digest
+and, by default, the decoded payload. Use
+[receipt-only retention](../../how-to/handle-inbound-events.md#keep-only-a-receipt)
+to handle from the verified request without storing the event data.
 
 An explicit `event_id` extractor takes precedence. If that extractor fails
 to return a valid ID, ingress uses the raw-body SHA-256 digest. With no

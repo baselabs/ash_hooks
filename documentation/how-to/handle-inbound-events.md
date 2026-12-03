@@ -112,6 +112,36 @@ An explicit `event_id` extractor takes precedence. Otherwise ingress uses
 it uses the raw-body digest. Configured JWS-body providers supply their generated
 identity from canonical JSON of the verified payload.
 
+## Keep only a receipt
+
+Set `payload_retention :none` inside an inbound declaration to keep decoded
+event data out of the ledger and its backups. AshHooks stores an empty object
+in the payload column. The receipt still records the event identity, type,
+scope, digest, and processing state. The handler gets the verified event and
+any enabled verified facts from the current request. Handler errors use fixed
+classes, `handler_retry` and `handler_permanent`.
+
+Allow sender redelivery through your signing and replay policy. A single
+delivery must repeat the exact raw body. A new signature can accompany those
+same bytes. For member delivery, the normalized signed projection must match
+even if the sender reorders or re-signs the batch. A different digest under
+the same identity is a duplicate and does not run the handler.
+
+Receipt-only members run after their source group commits and within
+`admission_timeout_ms`. The Plug acknowledges only when every member
+is processed or permanently failed. A timeout, retryable handler failure,
+or live lease returns 503 with `Retry-After`. A worker killed after claim
+leaves a lease that a verified redelivery can take over once it expires.
+
+Use the logical event identity to make your business effect idempotent.
+`reap/2` and provider-alias adoption skip receipt-only events. Signed
+confirmation controls still keep protocol metadata for reconciliation.
+`redact_payload/5` returns the receipt unchanged without calling the redactor.
+
+For an existing route, settle pending receipts before changing retention.
+The setting governs new admissions. To remove already stored event data, use
+the [retention operations](protect-against-replay.md) appropriate to the receipt.
+
 ## Decide in the response
 
 Some senders wait for an answer: they post a request, such as an authorization

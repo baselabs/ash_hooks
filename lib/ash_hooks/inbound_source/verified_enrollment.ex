@@ -178,8 +178,8 @@ defmodule AshHooks.InboundSource.VerifiedEnrollment do
     with :ok <- guard(row, tenant, actor, opts), do: operation.()
   end
 
-  defp admission_result({:ok, _created?, _receipt} = result), do: result
-  defp admission_result({:ok, %BatchResult{}} = result), do: result
+  defp admission_result({:ok, created?, _receipt} = result) when is_boolean(created?), do: result
+  defp admission_result({:ok, %BatchResult{}, _work} = result), do: result
 
   # The guard refuses with KeyUnavailable itself. Any other failure comes from
   # the receipt store, including a read that rolled back the transaction.

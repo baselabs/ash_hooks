@@ -113,7 +113,8 @@ have applied.
 Return `:send` with the recovered token only after establishing that sending
 is safe. Run `AshHooks.Ingress.reap/2` on each enrolled tenant with the
 authorized worker `:actor`. A successful admission acknowledges the committed
-receipt. Reconciliation and the GET run in recovery with a fenced claim.
+receipt. Reconciliation and the GET run in recovery with a fenced claim,
+including for routes that set `payload_retention :none` for event data.
 
 Choose `verified_control :manual` to acknowledge signed controls with safe
 receipt metadata and manage confirmation through your own provider

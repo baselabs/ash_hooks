@@ -115,6 +115,8 @@ defmodule AshHooks.InboundDelivery.LegacyAdoption do
     end
   end
 
+  defp resolve_provider(%{payload_retention: :none}, _name), do: {:ok, nil}
+
   defp resolve_provider(inbound, _name) do
     provider = inbound.provider
 
@@ -225,19 +227,19 @@ defmodule AshHooks.InboundDelivery.LegacyAdoption do
     end)
   end
 
+  defp canonical_id(nil, row, canonical_ids), do: explicit_id(row, canonical_ids)
+
   defp canonical_id(provider, row, canonical_ids) do
     case Provider.event_identity(provider, row.payload) do
-      {:ok, id} when is_binary(id) and byte_size(id) > 0 and byte_size(id) <= 255 ->
-        {:ok, id}
+      {:ok, id} when is_binary(id) and byte_size(id) > 0 and byte_size(id) <= 255 -> {:ok, id}
+      _error -> explicit_id(row, canonical_ids)
+    end
+  end
 
-      _error ->
-        case Map.fetch(canonical_ids, row.external_event_id) do
-          {:ok, id} when is_binary(id) and byte_size(id) > 0 and byte_size(id) <= 255 ->
-            {:ok, id}
-
-          _ ->
-            {:error, :canonical_identity_required}
-        end
+  defp explicit_id(row, canonical_ids) do
+    case Map.fetch(canonical_ids, row.external_event_id) do
+      {:ok, id} when is_binary(id) and byte_size(id) > 0 and byte_size(id) <= 255 -> {:ok, id}
+      _ -> {:error, :canonical_identity_required}
     end
   end
 

@@ -198,6 +198,8 @@ if Code.ensure_loaded?(Plug.Test) do
         {:bounded_key_fetches,
          "enrolled forged locators coalesce, respect the authority cap and get a bounded negative memo",
          [hold: true]},
+        {:receipt_only_confirmation, "receipt-only routes still reconcile signed confirmations",
+         [auto: true, receipt_only: true]},
         {:durable_confirmation,
          "confirmation ACK follows the receipt and protected token transaction", [auto: true]},
         {:confirmation_query_refusals,
@@ -723,6 +725,22 @@ if Code.ensure_loaded?(Plug.Test) do
       assert {:error, %KeyUnavailable{}} = Task.await(third)
       assert {:error, %KeyUnavailable{}} = ingest(ctx, forged.("cc"))
       refute_receive {:http_received, _}, 50
+    end
+
+    def receipt_only_confirmation(ctx) do
+      assert conn(ctx, "01-SubscriptionConfirmation").status == 200
+      assert_receive {:http_received, %{path: path}}
+      assert path == ctx.cert_path
+
+      assert [receipt] = Ash.read!(ctx.ledger, authorize?: false)
+      assert %{"confirmation_reference" => _, "Type" => "SubscriptionConfirmation"} =
+               receipt.payload
+
+      refute Map.has_key?(receipt.payload, "Message")
+      assert {:ok, 1} = Ingress.reap(ctx.ledger)
+      assert_receive {:http_received, request}
+      assert_confirmation_target(request, ctx.original)
+      assert [%{status: :processed}] = Ash.read!(ctx.ledger, authorize?: false)
     end
 
     def durable_confirmation(ctx) do
@@ -1400,6 +1418,7 @@ if Code.ensure_loaded?(Plug.Test) do
               verification_keys {:remote, :publisher}
               replay_protection {:signed_timestamp, 600, 60, 665}
               verified_control unquote(control)
+              payload_retention unquote(if context[:receipt_only], do: :none, else: :ledger)
               unquote(source_opts)
             end
           end

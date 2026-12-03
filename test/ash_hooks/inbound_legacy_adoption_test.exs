@@ -42,6 +42,12 @@ defmodule AshHooks.InboundLegacyAdoptionTest do
         secret {AshHooks.InboundLegacyAdoptionTest, :secret, []}
       end
 
+      inbound :receipt_only do
+        provider(AshHooks.TestBatchProvider)
+        secret {AshHooks.InboundLegacyAdoptionTest, :secret, []}
+        payload_retention :none
+      end
+
       inbound :custom_identity do
         provider(AshHooks.TestBatchProvider)
         secret {AshHooks.InboundLegacyAdoptionTest, :secret, []}
@@ -324,6 +330,26 @@ defmodule AshHooks.InboundLegacyAdoptionTest do
     [after_row] = rows()
     assert after_row.id == old_id
     assert after_row.external_event_id == "host-canonical-id"
+  end
+
+  test "receipt-only adoption needs an explicit mapping even when old payload remains" do
+    payload = event(0)
+    legacy_row(payload, :processed, ~U[2026-10-06 11:00:00.000000Z])
+    Repo.query!("UPDATE #{@table} SET provider = 'receipt_only'")
+    options = [scope: %{account_id: "acct-a"}, quiesced?: true]
+
+    assert {:error, %{reason: :unresolved_payloads, unresolved: [unresolved]}} =
+             Ingress.adopt_legacy_identity(Ledger, :receipt_only, options)
+
+    assert unresolved.reason == :canonical_identity_required
+    assert {:ok, _plan} =
+             Ingress.adopt_legacy_identity(
+               Ledger,
+               :receipt_only,
+               Keyword.put(options, :canonical_ids, %{digest(payload) => "mapped-event"})
+             )
+
+    assert [%{external_event_id: "mapped-event"}] = rows()
   end
 
   test "host custom extractors are unchanged and excluded from adoption" do

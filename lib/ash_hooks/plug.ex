@@ -343,8 +343,21 @@ if Code.ensure_loaded?(Plug.Conn) do
          when status in [:received, :claimed, :failed_retryable],
          do: {200, [], ""}
 
-    defp authenticated_response(_inbound, provider, outcome, options),
-      do: remote_response(provider, outcome, options)
+    defp authenticated_response(inbound, provider, outcome, options) do
+      response = remote_response(provider, outcome, options)
+      receipt_response(inbound, outcome, response, options)
+    end
+
+    defp receipt_response(
+           %{payload_retention: :none},
+           {:ok, _, %{status: status}},
+           {http_status, _, _},
+           options
+         )
+         when status in [:received, :claimed, :failed_retryable] and http_status in 200..299,
+         do: protocol_response(503, :dependency_unavailable, options)
+
+    defp receipt_response(_inbound, _outcome, response, _options), do: response
 
     defp protocol_response(status, code, options) do
       headers = if status == 503, do: retry_header(options), else: []
@@ -439,7 +452,9 @@ if Code.ensure_loaded?(Plug.Conn) do
       if conn.method in options[:methods] do
         ctx = request_context(conn, context, options)
         {provider, outcome} = ingest(options[:resource], context.source, raw, ctx, provider, mode)
-        answer(conn, response(provider, outcome, options))
+        inbound = Info.inbound(options[:resource], context.source)
+        response = response(provider, outcome, options)
+        answer(conn, receipt_response(inbound, outcome, response, options))
       else
         refuse(conn, :method_not_allowed, options)
       end

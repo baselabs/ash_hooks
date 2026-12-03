@@ -62,9 +62,11 @@ AshHooks.Ingress.ingest(MyApp.WebhookLedger, :orders, Jason.encode!(conn.body_pa
   callback that returns an invalid ID fails ingestion.
 - Map known sender event names to a fixed set of atoms. Return `{:ok, value}`,
   `{:error, :retry, reason}`, or `{:error, :permanent, reason}` from the handler.
-  Make effects idempotent by logical event ID. Schedule `AshHooks.Ingress.reap/2`
-  for every tenant to recover retryable receipts and expired claims.
-- Record `:inserted_at` on the ledger so the reaper can recover single receipts
+  Make effects idempotent by logical event ID. For ledger retention, schedule
+  `AshHooks.Ingress.reap/2` for every tenant to recover retryable receipts and
+  expired claims. Configure sender redelivery for
+  [receipt-only routes](documentation/how-to/handle-inbound-events.md#keep-only-a-receipt).
+- Record `:inserted_at` on ledger-backed routes so the reaper can recover single receipts
   stranded before claim. It picks them up after one interval set by
   `lease_seconds` in `inbound_delivery`. Without an insertion timestamp,
   recovery of those receipts relies on a sender retry.

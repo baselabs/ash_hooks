@@ -27,7 +27,7 @@ defmodule AshHooks.Verifiers.VerifiedSource do
     :ok
   end
 
-  defp facts_refusal(state, %{event_context: :verified_facts}) do
+  defp facts_refusal(state, %{event_context: :verified_facts, payload_retention: :ledger}) do
     if Verifier.get_option(state, [:inbound_delivery], :record_verified_facts, :off) != :on,
       do: "event_context :verified_facts requires inbound_delivery record_verified_facts :on"
   end

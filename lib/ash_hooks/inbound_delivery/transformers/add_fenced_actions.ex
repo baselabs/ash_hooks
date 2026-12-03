@@ -207,8 +207,8 @@ defmodule AshHooks.InboundDelivery.Transformers.AddFencedActions do
   # WHERE; the action itself is a plain primitive, the fence pattern)
   defp build_redact_payload(facts?, retain?, state) do
     protected =
-      for %Inbound{event_context: :verified_facts, name: name} <-
-            Transformer.get_entities(state, [:webhooks]),
+      for %Inbound{name: name} = inbound <- Transformer.get_entities(state, [:webhooks]),
+          inbound.event_context == :verified_facts or inbound.payload_retention == :none,
           do: Atom.to_string(name)
 
     {:ok, payload_set} =
@@ -223,14 +223,14 @@ defmodule AshHooks.InboundDelivery.Transformers.AddFencedActions do
       arguments: [payload_arg],
       changes:
         legacy_only(retain?) ++
-          protect_facts(protected) ++
+          protect_redaction(protected) ++
           [payload_set] ++
           if(facts?, do: [change(Builtins.set_attribute(:verified_facts, nil))], else: [])
     )
   end
 
-  defp protect_facts([]), do: []
-  defp protect_facts(names), do: [change(Builtins.filter(expr(provider not in ^names)))]
+  defp protect_redaction([]), do: []
+  defp protect_redaction(names), do: [change(Builtins.filter(expr(provider not in ^names)))]
 
   defp build_mark_processed(retain?) do
     Builder.build_action(:update, :mark_processed,

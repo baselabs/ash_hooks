@@ -12,6 +12,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Inbound routes can set `payload_retention :none` to keep only a receipt and
+  handle from the verified request. Receipt-only members reach terminal handling
+  before acknowledgment. Incomplete events recover on verified sender redelivery.
+
 ## [4.1.0] - 2026-12-03
 
 ### Changed

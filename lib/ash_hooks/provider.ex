@@ -186,8 +186,9 @@ defmodule AshHooks.Provider do
   Facts are a string-keyed JSON map with depth
   at most eight and an encoded size at most 8 KiB. Invalid facts fail closed
   even when recording is off. With `record_verified_facts :on`, the first
-  authenticated receipt retains them and the handler receives them through
-  `AshHooks.Provider.DeliveryContext`. Otherwise ingress admits and drops them.
+  authenticated ledger-backed receipt retains them and the handler receives
+  them through `AshHooks.Provider.DeliveryContext`. Receipt-only routes with
+  verified event context pass the current request's facts in memory.
   Project only bounded metadata, never credentials or signature material.
   """
   @callback verify_signature(raw_body(), verify_context(), verification_keys()) ::

@@ -14,12 +14,18 @@ defmodule AshHooks.Ingress do
   Request context carries the
   signature, request headers, public request method/URI, scope, connection,
   and tenant. It does not accept or forward a request-controlled clock;
-  replay-window verification uses the runtime system clock. The machine's
-  crash-safety contract:
+  replay-window verification uses the runtime system clock.
 
-    * the decoded payload persists before handling; `payload_digest` binds
-      a single delivery to the signed raw bytes and a member receipt to the
-      normalized signed event;
+    * the ledger commits before handling. `payload_digest` binds a single
+      delivery to the signed raw bytes and a member to its normalized signed
+      projection. The default `payload_retention :ledger` persists the decoded
+      payload for retries and reaping. With `payload_retention :none`, the event
+      is handled from a verified request in memory. A redelivery must match
+      the receipt's digest before it can claim that event;
+    * receipt-only member handling begins after admission commits and shares
+      the request deadline. Acknowledgment requires terminal handling of all
+      members. Sender redelivery recovers incomplete receipt-only events.
+      Signed confirmation controls keep their recovery metadata;
     * a verified body that cannot decode to a map or list is stored by
       `:record_malformed` once its event identity resolves, with placeholder
       payload `%{}`, status `:failed_permanent`, and error class
@@ -27,8 +33,8 @@ defmodule AshHooks.Ingress do
       placeholder refuses the request before `:record_malformed` runs (with
       `ingress_tracking :on`, ingress attempts to record the refusal as a
       rejection row). A newly created malformed row is never claimed
-      or handled; its attempts and fencing token stay 0. A duplicate still
-      drives the surviving row's stored payload;
+      or handled. Its attempts and fencing token stay 0. With ledger
+      retention a duplicate can still drive the surviving stored payload;
     * the unique index preserves one row per provider/event/scope identity.
       With the injected writable UUID key, the surviving key distinguishes
       `:created` from `:duplicate`. Custom generated keys use a pre-read;
@@ -414,8 +420,9 @@ defmodule AshHooks.Ingress do
   Verifies an opted-in member envelope and admits each canonical source group
   independently, within the declaration's total admission budget. Captured
   bytes, trusted route binding, and a scoped system actor enter through the
-  same context as verified single ingress. The host schedules receipt recovery
-  with `reap/2` for every enrolled tenant.
+  same context as verified single ingress. Schedule `reap/2` for ledger
+  retention. Receipt-only members run after commit within the same deadline.
+  The result requires redelivery while any member is still non-terminal.
   """
   @spec ingest_batch(module(), atom(), binary() | nil, ctx()) :: BatchResult.outcome()
   def ingest_batch(resource, name, raw_body, ctx),
@@ -484,13 +491,14 @@ defmodule AshHooks.Ingress do
         {groups, result, pending}
       end)
 
-    {result, 0} =
+    {result, work, 0} =
       groups
       |> Enum.sort_by(&elem(&1, 0))
-      |> Enum.reduce({result, pending}, fn {_key, group}, {result, pending} ->
-        result = persist_member_group(request, group, result)
+      |> Enum.reduce({result, [], pending}, fn {_key, group}, {result, work, pending} ->
+        {result, accepted} = persist_member_group(request, group, result)
+        work = accepted ++ work
         pending = pending - length(group.members)
-        progress.(result, pending)
+        progress.(result, pending + length(work))
 
         :telemetry.execute(
           [:ash_hooks, :ingress, :batch_group],
@@ -498,10 +506,37 @@ defmodule AshHooks.Ingress do
           %{}
         )
 
-        {result, pending}
+        {result, work, pending}
       end)
 
-    {:ok, result}
+    handle_admitted_members(request, Enum.reverse(work), result, progress)
+  end
+
+  defp handle_admitted_members(_request, [], result, _progress), do: {:ok, result}
+
+  defp handle_admitted_members(request, [item | rest], result, progress) do
+    {member, delivery, ref, outcome} = item
+
+    env = %{
+      inbound: request.inbound,
+      tenant: ref.tenant,
+      provider_alias: ref.provider_alias,
+      payload: member.payload,
+      digest: member.digest,
+      verified_facts: member.projection.facts
+    }
+
+    result =
+      with :ok <- VerificationKeys.remaining(request.deadline),
+           {:ok, _, %{status: status}} when status in [:processed, :failed_permanent] <-
+             drive(request.resource, env, delivery, outcome == :admitted) do
+        result
+      else
+        _ -> BatchResult.add(result, :dependency_unavailable, 1)
+      end
+
+    progress.(result, length(rest))
+    handle_admitted_members(request, rest, result, progress)
   end
 
   defp resolve_member_source(
@@ -574,13 +609,16 @@ defmodule AshHooks.Ingress do
       end
 
     case outcome do
-      {:ok, counts} ->
-        result
-        |> BatchResult.add(:admitted, counts.admitted)
-        |> BatchResult.add(:duplicates, counts.duplicates)
+      {:ok, counts, work} ->
+        result =
+          result
+          |> BatchResult.add(:admitted, counts.admitted)
+          |> BatchResult.add(:duplicates, counts.duplicates)
+
+        {result, work}
 
       {:error, reason} ->
-        BatchResult.add(result, member_error(reason), length(members))
+        {BatchResult.add(result, member_error(reason), length(members)), []}
     end
   end
 
@@ -606,10 +644,19 @@ defmodule AshHooks.Ingress do
   defp insert_members(request, ref, members) do
     members
     |> Enum.sort_by(& &1.digest)
-    |> Enum.reduce_while({:ok, %BatchResult{}}, fn member, {:ok, counts} ->
+    |> Enum.reduce_while({:ok, %BatchResult{}, []}, fn member, {:ok, counts, work} ->
       case insert_member(request, ref, member) do
-        {:ok, outcome} -> {:cont, {:ok, BatchResult.add(counts, outcome, 1)}}
-        {:error, _} = error -> {:halt, error}
+        {:ok, outcome, row} ->
+          work =
+            if request.inbound.payload_retention == :none and
+                 row.status not in [:processed, :failed_permanent],
+              do: [{member, row, ref, outcome} | work],
+              else: work
+
+          {:cont, {:ok, BatchResult.add(counts, outcome, 1), work}}
+
+        {:error, _} = error ->
+          {:halt, error}
       end
     end)
   end
@@ -635,8 +682,8 @@ defmodule AshHooks.Ingress do
     id = Ash.UUID.generate()
 
     case create_member(request, ref, Map.put(input, :id, id)) do
-      {:ok, %{id: ^id}} -> {:ok, :admitted}
-      {:ok, _survivor} -> {:ok, :duplicates}
+      {:ok, %{id: ^id} = row} -> {:ok, :admitted, row}
+      {:ok, survivor} -> {:ok, :duplicates, survivor}
       {:error, _} = error -> error
     end
   end
@@ -645,11 +692,11 @@ defmodule AshHooks.Ingress do
     with {:ok, found} <- read_member(request, ref, input) do
       if is_nil(found),
         do: member_created(create_member(request, ref, input)),
-        else: {:ok, :duplicates}
+        else: {:ok, :duplicates, found}
     end
   end
 
-  defp member_created({:ok, _row}), do: {:ok, :admitted}
+  defp member_created({:ok, row}), do: {:ok, :admitted, row}
   defp member_created({:error, _} = error), do: error
 
   defp read_member(request, ref, input) do
@@ -692,15 +739,19 @@ defmodule AshHooks.Ingress do
       verified_facts: member.projection.facts
     }
 
-    Map.merge(ref.scope, %{
-      provider: inbound.name,
-      provider_alias: ref.provider_alias,
-      external_event_id: MemberDelivery.identity(ref.id, member.digest),
-      external_event_type: receipt_event_type(inbound.provider, member.payload, context),
-      payload: member.payload,
-      payload_digest: member.digest,
-      verified_facts: member.projection.facts
-    })
+    {payload, facts} = retained_event(inbound, member.payload, member.projection.facts)
+
+    input =
+      Map.merge(ref.scope, %{
+        provider: inbound.name,
+        provider_alias: ref.provider_alias,
+        external_event_id: MemberDelivery.identity(ref.id, member.digest),
+        external_event_type: receipt_event_type(inbound.provider, member.payload, context),
+        payload: payload,
+        payload_digest: member.digest
+      })
+
+    if facts, do: Map.put(input, :verified_facts, facts), else: input
   end
 
   @doc false
@@ -852,8 +903,9 @@ defmodule AshHooks.Ingress do
   end
 
   @doc """
-  Persists the decoded payload and signed-body digest before handling via the
-  no-touch unique upsert. Returns `{:ok, created?, row}` or `{:error, reason}`.
+  Persists the signed-body digest and, with ledger retention, the decoded
+  payload before handling via the no-touch unique upsert. Returns
+  `{:ok, created?, row}` or `{:error, reason}`.
   For a writable `:id` primary key, compares the surviving ID with a fresh
   client-generated ID. Other primary keys use a preliminary identity read;
   concurrent inserts or rows hidden by a read filter can be reported as created
@@ -901,7 +953,7 @@ defmodule AshHooks.Ingress do
         classify_and_emit(env, false, delivery)
 
       :missing ->
-        decoded = decode_verified(env)
+        decoded = if Map.has_key?(env, :payload), do: env, else: decode_verified(env)
         replay_storage(fn -> ingest_delivery!(resource, decoded, env.tenant) end)
 
       {:error, _error} = error ->
@@ -957,17 +1009,20 @@ defmodule AshHooks.Ingress do
   defp stage_confirmation(_policy, _token, _created?, _row, _env), do: :ok
 
   defp protected_declaration?(resource, name) do
-    resource
-    |> Info.webhooks()
-    |> Enum.any?(fn
-      %AshHooks.Inbound{name: declared} = inbound ->
-        protected_inbound?(inbound) and
-          (declared == name or (is_binary(name) and Atom.to_string(declared) == name))
+    case receipt_declaration(resource, name) do
+      nil -> false
+      inbound -> protected_inbound?(inbound)
+    end
+  end
 
-      _ ->
-        false
+  defp receipt_declaration(resource, name) when is_binary(name) do
+    Enum.find(Info.webhooks(resource), fn
+      %AshHooks.Inbound{name: declared} -> Atom.to_string(declared) == name
+      _ -> false
     end)
   end
+
+  defp receipt_declaration(resource, name), do: Info.inbound(resource, name)
 
   defp protected_inbound?(inbound) do
     inbound.replay_protection != :legacy or inbound.source_resolution != :route or
@@ -990,12 +1045,21 @@ defmodule AshHooks.Ingress do
   defp replay_store_error(_reason), do: {:error, ReplayStoreUnavailable.exception([])}
 
   defp ingest_delivery!(resource, env, tenant) do
+    inbound = receipt_declaration(resource, env.name)
+
+    {payload, facts} =
+      if control_receipt?(resource, inbound, env.external_event_id) do
+        {env.payload, env[:verified_facts]}
+      else
+        retained_event(inbound, env.payload, env[:verified_facts])
+      end
+
     input =
       %{
         provider: env.name,
         external_event_id: env.external_event_id,
         external_event_type: env.type_string,
-        payload: env.payload,
+        payload: payload,
         payload_digest: env.digest
       }
       |> Map.merge(receipt_scope(resource, env.scope))
@@ -1007,7 +1071,7 @@ defmodule AshHooks.Ingress do
 
     input =
       if Extension.get_opt(resource, [:inbound_delivery], :record_verified_facts, :off) == :on,
-        do: Map.put(input, :verified_facts, env[:verified_facts]),
+        do: Map.put(input, :verified_facts, facts),
         else: input
 
     cond do
@@ -1023,6 +1087,9 @@ defmodule AshHooks.Ingress do
         ingest_with_pre_read(resource, input, env, tenant)
     end
   end
+
+  defp retained_event(%{payload_retention: :none}, _payload, _facts), do: {%{}, nil}
+  defp retained_event(_inbound, payload, facts), do: {payload, facts}
 
   defp receipt_scope(resource, scope) do
     if retain_replay_identities?(resource) do
@@ -1187,6 +1254,7 @@ defmodule AshHooks.Ingress do
             resource
             |> Ash.Query.do_filter(key)
             |> claim_alias_filter(adoption_alias)
+            |> ingress_eq(:payload_digest, opts[:expected_digest])
             |> claimable_filter(attempt_now),
             tenant,
             &Ash.bulk_update(&1, :claim, %{lease_expires_at: lease_expires_at},
@@ -1374,21 +1442,26 @@ defmodule AshHooks.Ingress do
   (preserving the audit record so the caller may retry). Redact,
   then mark promptly: a lease expiry between redact and mark re-drives
   the row with the redacted payload. Protected receipts use terminal
-  `compact_replay_receipts/2`.
+  `compact_replay_receipts/2`. A receipt-only route returns
+  `{:ok, delivery}` unchanged without invoking the redactor.
   """
   @spec redact_payload(module(), term(), non_neg_integer(), term(), keyword()) ::
-          :ok | {:error, :stale_token | :redactor_crash | :invalid_redactor_result | term()}
+          :ok | {:ok, struct()}
+          | {:error, :stale_token | :redactor_crash | :invalid_redactor_result | term()}
   def redact_payload(resource, delivery_id, token, redactor, opts \\ []) do
     with {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
          {:ok, key} <- normalize_primary_key(resource, delivery_id),
-         {:ok, delivery} <- read_by_key(resource, key, tenant),
-         # the fence is checked BEFORE the redactor sees the payload; a
-         # stale token must not receive sensitive bytes through the
-         # callback even though the eventual write would be rejected
-         #
-         :ok <- check_fence(delivery, token),
-         :ok <- allow_claimed_redaction(resource, delivery) do
-      apply_redactor(redactor, delivery.payload, resource, key, token, tenant)
+         {:ok, delivery} <- read_by_key(resource, key, tenant) do
+      case Info.inbound(resource, delivery.provider) do
+        %{payload_retention: :none} ->
+          {:ok, delivery}
+
+        _ ->
+          with :ok <- check_fence(delivery, token),
+               :ok <- allow_claimed_redaction(resource, delivery) do
+            apply_redactor(redactor, delivery.payload, resource, key, token, tenant)
+          end
+      end
     end
   end
 
@@ -1532,7 +1605,7 @@ defmodule AshHooks.Ingress do
   is older than the `lease_seconds` interval set in `inbound_delivery`.
   Without an insertion timestamp, recovery of that receipt relies on a
   sender retry. Received member and automated confirmation receipts are
-  eligible immediately.
+  eligible immediately. Receipt-only events require sender redelivery.
 
   The sweep reads candidate keys in bounded pages and returns the number
   re-driven. Pass the authorized worker `:actor` for confirmation
@@ -1602,15 +1675,36 @@ defmodule AshHooks.Ingress do
 
   defp recovery_filter(query, resource, now) do
     declarations = Info.webhooks(resource)
-    providers = for %AshHooks.Inbound{name: name} <- declarations, do: name
+
+    providers =
+      for %AshHooks.Inbound{name: name, payload_retention: :ledger} <- declarations, do: name
+
+    field_controls =
+      for %{name: name, payload_retention: :none} = inbound <- declarations,
+          VerificationKeys.field_profile(resource, inbound) != nil,
+          do: name
+
     received = received_recovery_filter(resource, declarations, now)
 
     query
-    |> Ash.Query.filter(provider in ^providers)
+    |> recovery_providers(providers, field_controls)
     |> Ash.Query.filter(
       status == :failed_retryable or
         (status == :claimed and lease_expires_at < ^now) or
         (status == :received and ^received)
+    )
+  end
+
+  defp recovery_providers(query, providers, []),
+    do: Ash.Query.filter(query, provider in ^providers)
+
+  defp recovery_providers(query, providers, field_controls) do
+    prefix = FieldSignature.control_prefix()
+
+    Ash.Query.filter(
+      query,
+      provider in ^providers or
+        (provider in ^field_controls and string_starts_with(external_event_id, ^prefix))
     )
   end
 
@@ -1670,10 +1764,44 @@ defmodule AshHooks.Ingress do
   defp drive(_resource, %{decode_result: {:error, :malformed_payload}}, delivery, true),
     do: {:ok, :created, delivery}
 
-  defp drive(resource, env, delivery, created?) do
-    key = PrimaryKey.map(delivery)
+  defp drive(resource, %{inbound: %{payload_retention: :none}} = env, delivery, created?) do
+    cond do
+      control_receipt?(resource, env.inbound, delivery.external_event_id) ->
+        claim_and_handle(resource, env, delivery, created?, nil)
 
-    case claim_delivery(resource, key, tenant: env[:tenant]) do
+      delivery.status in [:processed, :failed_permanent, :superseded] ->
+        {:ok, result(created?), delivery}
+
+      env.digest != delivery.payload_digest or match?({:error, _}, env[:decode_result]) ->
+        {:ok, :duplicate, delivery}
+
+      true ->
+        facts =
+          if env.inbound.event_context == :verified_facts, do: env[:verified_facts]
+
+        claim_and_handle(resource, env, delivery, created?, {env.payload, facts, env.digest})
+    end
+  end
+
+  defp drive(resource, env, delivery, created?) do
+    claim_and_handle(resource, env, delivery, created?, nil)
+  end
+
+  defp claim_and_handle(resource, env, delivery, created?, request_event) do
+    key = PrimaryKey.map(delivery)
+    expected_digest = if request_event, do: env.digest
+
+    # A verified request can supply the alias for its own pre-cutover receipt.
+    adoption_alias =
+      if request_event && env.inbound.source_record && is_nil(Map.get(delivery, :provider_alias)),
+        do: env[:provider_alias]
+
+    opts = [tenant: env[:tenant], expected_digest: expected_digest]
+
+    case claim(resource, key, opts, adoption_alias) do
+      {:error, :lease_held} when request_event != nil ->
+        with {:ok, row} <- reload(resource, key, env[:tenant]), do: {:ok, result(created?), row}
+
       {:error, :lease_held} ->
         {:ok, result(created?), delivery}
 
@@ -1681,10 +1809,7 @@ defmodule AshHooks.Ingress do
         {:error, error}
 
       {:ok, _token, claimed} ->
-        # The persisted row is the record of truth: a byte-differing
-        # redelivery under the same identity drives the FIRST persisted
-        # payload, never the new bytes.
-        with {:ok, handling_env} <- row_env(resource, claimed, env[:tenant]),
+        with {:ok, handling_env} <- row_env(resource, claimed, env[:tenant], request_event),
              {:ok, final} <- handle_and_mark(resource, handling_env, key, claimed) do
           {:ok, result(created?), final}
         end
@@ -1716,12 +1841,15 @@ defmodule AshHooks.Ingress do
   end
 
   defp handling_outcome(resource, env, delivery_id, claimed, actor) do
-    if VerificationKeys.field_profile(resource, env.inbound) != nil and
-         FieldSignature.control_id?(claimed.external_event_id) do
+    if control_receipt?(resource, env.inbound, claimed.external_event_id) do
       confirm_claim(resource, env, delivery_id, claimed, actor)
     else
       handling_outcome(env)
     end
+  end
+
+  defp control_receipt?(resource, inbound, id) do
+    FieldSignature.control_id?(id) and VerificationKeys.field_profile(resource, inbound) != nil
   end
 
   defp confirm_claim(resource, env, delivery_id, claimed, actor) do
@@ -1774,10 +1902,17 @@ defmodule AshHooks.Ingress do
 
   defp handling_outcome({:ok, type}, env) when is_atom(type) do
     case Provider.handle_event(env.provider, type, env.payload, env.context) do
-      {:ok, _value} -> :processed
-      {:error, :retry, term} -> {:failed, error_class_string(term), false}
-      {:error, :permanent, term} -> {:failed, error_class_string(term), true}
-      _ -> {:failed, "invalid_handler_result", false}
+      {:ok, _value} ->
+        :processed
+
+      {:error, :retry, term} ->
+        {:failed, handler_error_class(env.inbound, :retry, term), false}
+
+      {:error, :permanent, term} ->
+        {:failed, handler_error_class(env.inbound, :permanent, term), true}
+
+      _ ->
+        {:failed, "invalid_handler_result", false}
     end
   end
 
@@ -1787,13 +1922,14 @@ defmodule AshHooks.Ingress do
 
   defp handling_outcome(_parsed_type, _env), do: {:failed, "invalid_handler_result", false}
 
-  # The handling env for a claimed row is rebuilt from the PERSISTED row:
-  # payload, digest, and type come from the ledger of record, so a
-  # byte-differing redelivery under the same identity can never process
-  # bytes the ledger does not show.
-  defp row_env(resource, row, tenant) do
+  defp handler_error_class(%{payload_retention: :none}, :retry, _term), do: "handler_retry"
+  defp handler_error_class(%{payload_retention: :none}, :permanent, _term), do: "handler_permanent"
+  defp handler_error_class(_inbound, _outcome, term), do: error_class_string(term)
+
+  defp row_env(resource, row, tenant, request_event) do
     with {:ok, inbound} <- fetch_inbound(resource, row.provider),
-         {:ok, provider} <- receipt_provider(inbound, row) do
+         {:ok, provider} <- receipt_provider(inbound, row),
+         {:ok, payload, facts} <- handling_event(resource, inbound, row, request_event) do
       scope =
         resource
         |> Extension.get_opt([:inbound_delivery], :scope_identity, [])
@@ -1814,7 +1950,7 @@ defmodule AshHooks.Ingress do
         provider_alias: if(inbound.source_record, do: row.provider_alias),
         delivery_id: delivery_id,
         external_event_id: row.external_event_id,
-        verified_facts: Map.get(row, :verified_facts)
+        verified_facts: facts
       }
 
       {:ok,
@@ -1822,7 +1958,7 @@ defmodule AshHooks.Ingress do
          name: row.provider,
          inbound: inbound,
          provider: provider,
-         payload: row.payload,
+         payload: payload,
          digest: row.payload_digest,
          external_event_id: row.external_event_id,
          scope: scope,
@@ -1831,6 +1967,19 @@ defmodule AshHooks.Ingress do
        }}
     end
   end
+
+  defp handling_event(_resource, %{payload_retention: :none}, row, {payload, facts, digest})
+       when digest == row.payload_digest,
+       do: {:ok, payload, facts}
+
+  defp handling_event(resource, %{payload_retention: :none} = inbound, row, _request_event) do
+    if control_receipt?(resource, inbound, row.external_event_id),
+      do: {:ok, row.payload, Map.get(row, :verified_facts)},
+      else: {:error, :verified_request_required}
+  end
+
+  defp handling_event(_resource, _inbound, row, _request_event),
+    do: {:ok, row.payload, Map.get(row, :verified_facts)}
 
   defp receipt_provider(%{source_record: nil} = inbound, row),
     do: resolve_provider(inbound, row.provider)
@@ -1847,7 +1996,7 @@ defmodule AshHooks.Ingress do
   end
 
   defp drive_claimed(resource, claimed, tenant, actor \\ nil) do
-    with {:ok, env} <- row_env(resource, claimed, tenant),
+    with {:ok, env} <- row_env(resource, claimed, tenant, nil),
          do: handle_and_mark(resource, env, PrimaryKey.map(claimed), claimed, actor)
   end
 
@@ -1941,8 +2090,9 @@ defmodule AshHooks.Ingress do
 
     Phase.run(
       ledger
+      |> alias_adoption_filter(name)
       |> Ash.Query.filter(
-        provider == ^name and is_nil(provider_alias) and
+        is_nil(provider_alias) and
           (status in [:received, :failed_retryable] or
              (status == :claimed and lease_expires_at < ^at))
       )
@@ -1955,13 +2105,21 @@ defmodule AshHooks.Ingress do
   defp adoption_remaining(ledger, name, tenant) do
     Phase.run(
       ledger
+      |> alias_adoption_filter(name)
       |> Ash.Query.filter(
-        provider == ^name and is_nil(provider_alias) and
+        is_nil(provider_alias) and
           status in [:received, :failed_retryable, :claimed]
       ),
       tenant,
       &Ash.count(&1, authorize?: false, tenant: tenant)
     )
+  end
+
+  defp alias_adoption_filter(ledger, name) do
+    case Info.inbound(ledger, name) do
+      %{payload_retention: :none} -> Ash.Query.filter(ledger, false)
+      _ -> Ash.Query.filter(ledger, provider == ^name)
+    end
   end
 
   defp reload(resource, delivery_id, tenant) do
@@ -2386,6 +2544,7 @@ defmodule AshHooks.Ingress do
 
   defp prepare_identity(%{replay_protection: :durable_identity} = env) do
     id = env.remote_identity || "body-sha256:v1:" <> env.digest
+    env = if env.inbound.payload_retention == :none, do: decode_verified(env), else: env
     {:ok, Map.put(env, :external_event_id, id)}
   end
 
@@ -2835,8 +2994,8 @@ defmodule AshHooks.Ingress do
     end
   end
 
-  # Admission keeps verified payloads when type extraction fails. The
-  # claim reparses the stored payload and records the outcome.
+  # A type extraction failure still permits admission. The claim reparses
+  # the event and records the outcome.
   defp receipt_event_type(provider, payload, context) do
     case parse_event_type(provider, payload, context) do
       {:ok, result} -> type_string(result)

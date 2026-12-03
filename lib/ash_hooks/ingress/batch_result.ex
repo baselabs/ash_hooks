@@ -8,7 +8,9 @@ defmodule AshHooks.Ingress.BatchResult do
 
   Admitted and duplicate counts reflect confirmed durable outcomes. Retryable
   members may include an interrupted transaction whose commit could not be
-  confirmed by the caller. Retrying reuses the same member identity.
+  confirmed by the caller. On receipt-only routes, retryable counts can also
+  include admitted or duplicate members that still require handling. Retrying
+  reuses the same member identity.
   """
 
   defstruct admitted: 0, duplicates: 0, refused: 0, retryable: 0, reason: nil

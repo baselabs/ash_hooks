@@ -128,6 +128,14 @@ defmodule AshHooks.Test.MemberDelivery do
       do: {:ok, :creation}
 
   @impl true
+  def handle_event(:property_change, %{"propertyName" => "receipt_test"} = member, context) do
+    observe({:receipt_member, self(), member, context})
+
+    receive do
+      {:receipt_result, result} -> result
+    end
+  end
+
   def handle_event(type, member, context) when type in [:property_change, :creation] do
     observe({:batch_handled, member, context})
     {:ok, nil}

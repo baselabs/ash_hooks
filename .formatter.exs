@@ -74,6 +74,7 @@ spark_locals_without_parens = [
   pausable: 1,
   paused: 1,
   payload_attribute: 1,
+  payload_retention: 1,
   payload_version: 1,
   payload_version: 2,
   pending: 1,

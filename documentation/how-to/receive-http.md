@@ -64,6 +64,10 @@ the result. Configure it outside browser/session/CSRF pipelines. Default respons
 | Resolver not found or unavailable | 404 or 503 |
 | Disallowed method or oversized direct read | 405 or 413 |
 
+For receipt-only events, a custom 2xx response for a non-terminal receipt
+becomes a retryable 503. Receipt-only member routes also use 503 while any
+member still needs handling.
+
 Default 503s include `retry-after: 60`; configure `retry_after:` to change it.
 POST is the default method. Direct reads allow 8,000,000 bytes by default;
 preceding parsers have their own limits. Missing or repeated signature headers

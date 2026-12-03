@@ -121,6 +121,10 @@ defmodule AshHooks.Test.VerifiedRoutingHost do
 
   def report(message), do: send(Process.get(:verification_observer, self()), message)
 
+  def receipt_secret, do: {:ok, Process.get(:receipt_signing_material)}
+  def receipt_identity(payload), do: Map.fetch(payload, "id")
+  def receipt_response(_outcome), do: {200, [], ""}
+
   def parse(%{"type" => "orders"}), do: {:ok, :orders}
   def parse(%{"type" => "refunds"}), do: {:ok, :refunds}
 end
@@ -145,6 +149,11 @@ defmodule AshHooks.Test.VerifiedMac do
   defdelegate parse_event_type(payload), to: VerifiedRoutingHost, as: :parse
 
   @impl true
+  def handle_event(type, %{"receipt_test" => _} = payload) do
+    send(self(), {:receipt_handled, type, payload})
+    Process.get(:receipt_result, {:ok, nil})
+  end
+
   def handle_event(type, _payload) do
     send(self(), {:handled, type})
     {:ok, nil}
@@ -508,6 +517,13 @@ defmodule AshHooks.Test.VerifiedSourceResources do
           replay_protection :durable_identity
         end
 
+        inbound :receipt_single do
+          provider VerifiedMac
+          secret {VerifiedRoutingHost, :receipt_secret, []}
+          event_id &VerifiedRoutingHost.receipt_identity/1
+          payload_retention :none
+        end
+
         inbound :independent do
           provider IndependentMac
           source_record unquote(source)
@@ -529,6 +545,19 @@ defmodule AshHooks.Test.VerifiedSourceResources do
           custody_authority unquote(Macro.escape(authority))
           source_binding :authenticated
           event_context :verified_facts
+          replay_protection :durable_identity
+        end
+
+        inbound :receipt_durable do
+          provider CoveredFactMac
+          source_record unquote(source)
+          source_alias :facts
+          source_resolution {:verified, unquote(Macro.escape(resolver))}
+          verification_keys {:custody, unquote(Macro.escape(keys))}
+          custody_authority unquote(Macro.escape(authority))
+          source_binding :authenticated
+          event_context :verified_facts
+          payload_retention :none
           replay_protection :durable_identity
         end
 
@@ -564,6 +593,21 @@ defmodule AshHooks.Test.VerifiedSourceResources do
         source_binding :authenticated
         event_context :verified_facts
         delivery {:members, 3}
+        admission_timeout_ms 4_500
+        replay_protection {:signed_timestamp, 300, 10, 86_410}
+      end
+
+      inbound :receipt_members do
+        provider MemberDelivery
+        source_record unquote(source)
+        source_alias :member
+        source_resolution {:verified, unquote(Macro.escape(resolver))}
+        verification_keys {:custody, unquote(Macro.escape(keys))}
+        custody_authority unquote(Macro.escape(authority))
+        source_binding :authenticated
+        event_context :verified_facts
+        delivery {:members, 3}
+        payload_retention :none
         admission_timeout_ms 4_500
         replay_protection {:signed_timestamp, 300, 10, 86_410}
       end
@@ -1199,6 +1243,7 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
       unquote(member_store_cases())
       unquote(member_projection_cases())
       unquote(member_plug_cases())
+      unquote(receipt_only_cases())
       unquote(member_worker_cases())
       unquote(member_helpers())
       unquote(member_request_helpers())
@@ -2134,6 +2179,210 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
           assert Task.await(http).status == 200
           assert post_batch(ctx, :binary.copy(" ", 1_048_577), opts).status == 413
           assert [%{status: :received}] = receipts(ctx, 1)
+        end
+      end
+    end
+  end
+
+  defp receipt_only_cases do
+    # credo:disable-for-next-line Credo.Check.Refactor.LongQuoteBlocks
+    quote do
+      describe "receipt-only ingress" do
+        setup do
+          Process.register(self(), AshHooks.Test.MemberDelivery)
+          :ok
+        end
+
+        test "single retries use the signed request; different bytes and reaping cannot drive it",
+             ctx do
+          Process.put(:receipt_signing_material, ctx.material)
+          payload = %{"id" => "same", "type" => "orders", "receipt_test" => "event body"}
+          raw = Jason.encode!(payload)
+          request = fn bytes ->
+            ingest(ctx, :receipt_single, bytes, %{
+              headers: [{"x-signature", signature(ctx, bytes)}],
+              tenant: 1,
+              scope: %{topic: "orders"}
+            })
+          end
+
+          Process.put(:receipt_result, {:error, :retry, payload["receipt_test"]})
+
+          assert {:ok, :created, %{status: :failed_retryable, payload: %{}} = row} =
+                   request.(raw)
+
+          assert row.payload == %{}
+          assert row.error_class == "handler_retry"
+          assert row.payload_digest == Base.encode16(:crypto.hash(:sha256, raw), case: :lower)
+          assert_received {:receipt_handled, :orders, ^payload}
+          assert [^row] = receipts(ctx, 1)
+
+          assert {:ok, 0} = Ingress.reap(ctx.ledger, tenant: 1)
+
+          changed = Jason.encode!(%{payload | "receipt_test" => "different content"})
+          assert {:ok, :duplicate, ^row} = request.(changed)
+          refute_received {:receipt_handled, _, _}
+
+          Process.delete(:receipt_result)
+          assert {:ok, :duplicate, %{status: :processed, attempts: 2}} = request.(raw)
+          assert_received {:receipt_handled, :orders, ^payload}
+
+          Process.put(:receipt_result, {:error, :permanent, payload})
+
+          assert {:ok, :created, %{status: :failed_permanent, error_class: "handler_permanent"}} =
+                   request.(Jason.encode!(%{payload | "id" => "another"}))
+        end
+
+        test "durable receipt-only singles retain identity through redelivery", ctx do
+          enroll(ctx, :receipt_durable, 1, "portal", "orders", :facts)
+          binding = route(:receipt_durable, 1, "orders")
+          payload = %{"portal" => "portal", "type" => "orders", "receipt_test" => "event body"}
+          raw = Jason.encode!(payload)
+          Process.put(:receipt_result, {:error, :retry, :transient})
+
+          assert {:ok, :created, %{status: :failed_retryable} = row} =
+                   ingest(ctx, :receipt_durable, raw, request(ctx, raw, binding))
+
+          assert row.payload == %{}
+          assert is_nil(row.verified_facts)
+          assert row.replay_identity == :retained
+          assert_received {:receipt_handled, :orders, ^payload}
+
+          Process.delete(:receipt_result)
+
+          assert {:ok, :duplicate, %{status: :processed}} =
+                   ingest(ctx, :receipt_durable, raw, request(ctx, raw, binding))
+
+          assert_received {:receipt_handled, :orders, ^payload}
+        end
+
+        @tag skip: System.get_env("ASH_HOOKS_NO_OPTIONAL") == "1"
+        test "acknowledges members after handling and re-signs a retry without retaining facts",
+             ctx do
+          enroll(ctx, :receipt_members, 1, "10", Members.topic(), :member)
+          first = member(10)
+          second = %{first | "eventId" => 10, "propertyName" => "receipt_test"}
+          raw = Jason.encode!([first, second])
+          options = [source: :receipt_members]
+
+          http = Task.async(fn -> post_batch(ctx, raw, options) end)
+          assert_receive {:receipt_member, worker, payload, context}, 4_000
+          assert payload == Map.delete(second, "attemptNumber")
+          assert context.verified_facts == %{"portal" => 10, "subscription" => 2}
+          assert [_, _] = stored = receipts(ctx, 1)
+          assert Enum.all?(stored, &(&1.payload == %{} and is_nil(&1.verified_facts)))
+          send(worker, {:receipt_result, {:error, :retry, payload}})
+
+          assert Task.await(http).status == 503
+          statuses = Enum.map(receipts(ctx, 1), & &1.status)
+          assert Enum.sort(statuses) == [:failed_retryable, :processed]
+          assert_receive {:batch_handled, handled, _context}
+          assert handled == Map.delete(first, "attemptNumber")
+
+          retry = Enum.map([second, first], &Map.put(&1, "attemptNumber", 2))
+          http = Task.async(fn -> post_batch(ctx, Jason.encode!(retry), options) end)
+          assert_receive {:receipt_member, worker, ^payload, _context}, 4_000
+          send(worker, {:receipt_result, {:ok, nil}})
+          assert Task.await(http).status == 200
+          assert Enum.all?(receipts(ctx, 1), &(&1.status == :processed))
+          refute_received {:batch_handled, _, _}
+        end
+
+        @tag skip: System.get_env("ASH_HOOKS_NO_OPTIONAL") == "1"
+        test "a member interrupted after claim needs a fresh request after the lease expires",
+             ctx do
+          enroll(ctx, :receipt_members, 1, "10", Members.topic(), :member)
+          member = %{member(10) | "propertyName" => "receipt_test"}
+          options = [source: :receipt_members]
+
+          http = Task.async(fn -> post_batch(ctx, Jason.encode!([member]), options) end)
+          assert_receive {:receipt_member, worker, payload, _context}, 4_000
+          worker_ref = Process.monitor(worker)
+          assert Task.await(http, 5_000).status == 503
+          assert_receive {:DOWN, ^worker_ref, :process, ^worker, :killed}
+
+          assert [%{status: :claimed, attempts: 1} = row] = receipts(ctx, 1)
+          redactor = fn _ -> flunk("receipt-only redaction must skip the callback") end
+          assert {:ok, ^row} =
+                   Ingress.redact_payload(ctx.ledger, row.id, row.fencing_token, redactor,
+                     tenant: 1
+                   )
+
+          assert post_batch(ctx, Jason.encode!([member]), options).status == 503
+          refute_received {:receipt_member, _, _, _}
+          expire_receipt_only_lease(ctx, row)
+          assert {:ok, 0} = Ingress.reap(ctx.ledger, tenant: 1)
+
+          retry = [%{member | "attemptNumber" => 1}]
+          http = Task.async(fn -> post_batch(ctx, Jason.encode!(retry), options) end)
+          assert_receive {:receipt_member, worker, ^payload, _}, 4_000
+          send(worker, {:receipt_result, {:ok, nil}})
+          assert Task.await(http).status == 200
+
+          assert [%{status: :processed, attempts: 2}] = receipts(ctx, 1)
+        end
+
+        test "alias adoption skips a receipt-only delivery stranded before claim", ctx do
+          enroll(ctx, :receipt_members, 1, "10", Members.topic(), :member)
+          raw = Jason.encode!([member(10)])
+          request = %{batch_request(ctx, raw) | route_binding: route(:receipt_members, nil, nil)}
+          attach_batch_checkpoint(:kill)
+
+          assert {:ok, %BatchResult{admitted: 1, retryable: 1}} =
+                   Ingress.ingest_batch(ctx.ledger, :receipt_members, raw, request)
+
+          @owner_repo.query!("UPDATE #{@table}_ledger SET provider_alias = NULL")
+          assert [%{status: :received, provider_alias: nil} = row] = receipts(ctx, 1)
+
+          assert {:ok, %{driven: 0, remaining: 0}} =
+                   InboundSource.adopt_provider_alias(ctx.source, :receipt_members, :member,
+                     tenant: 1
+                   )
+
+          assert [^row] = receipts(ctx, 1)
+          refute_received {:batch_handled, _, _}
+
+          :telemetry.detach({self(), :kill})
+          assert {:ok, %BatchResult{duplicates: 1, reason: nil}} =
+                   Ingress.ingest_batch(ctx.ledger, :receipt_members, raw, request)
+
+          assert [%{status: :processed, provider_alias: :member}] = receipts(ctx, 1)
+        end
+
+        @tag skip: System.get_env("ASH_HOOKS_NO_OPTIONAL") == "1"
+        test "a single receipt cannot be acknowledged by a custom response while retryable", ctx do
+          Process.put(:receipt_signing_material, ctx.material)
+          Process.put(:receipt_result, {:error, :retry, :transient})
+
+          raw = Jason.encode!(%{"id" => "same", "type" => "orders", "receipt_test" => "value"})
+          binding = %{source: :receipt_single, tenant: 1, scope: %{topic: "orders"}}
+          options = [
+            resource: ctx.ledger,
+            resolve: {VerifiedRoutingHost, :plug_route, [binding]}
+          ]
+
+          post = fn options ->
+            Plug.Test.conn("POST", "/webhook", raw)
+            |> Plug.Conn.put_req_header("x-signature", signature(ctx, raw))
+            |> AshHooks.Plug.call(AshHooks.Plug.init(options))
+          end
+
+          assert post.(options).status == 500
+          custom = Keyword.put(options, :respond, {VerifiedRoutingHost, :receipt_response, []})
+          assert post.(custom).status == 503
+
+          Process.delete(:receipt_result)
+          assert post.(custom).status == 200
+        end
+
+        defp expire_receipt_only_lease(ctx, row) do
+          Phase.run(ctx.ledger, 1, fn _ ->
+            Ash.update!(row, %{lease_expires_at: DateTime.add(DateTime.utc_now(), -1, :minute)},
+              action: :expire_test_lease,
+              tenant: 1,
+              authorize?: false
+            )
+          end)
         end
       end
     end

@@ -260,8 +260,9 @@ defmodule AshHooks.InboundSource do
   Returns `{:ok, %{driven: count, remaining: count}}`. Remaining includes live
   pre-cutover claims; repeat until it reaches zero. Refuses enclosing transactions
   before reading with `{:error, :inside_transaction}`. Terminal nil-alias rows
-  remain unchanged. Returns `{:error, :invalid_limit}` for a nonpositive or
-  noninteger limit, `{:error, :source_mismatch}` when the declaration does not
+  remain unchanged. Receipt-only routes return zero counts and recover
+  events on verified sender redelivery. Returns `{:error, :invalid_limit}` for
+  a nonpositive or noninteger limit, `{:error, :source_mismatch}` when the declaration does not
   use this source resource, and `{:error, :provider_mismatch}` for an unknown
   alias or a mismatched `:expected_provider`. Correct the arguments before retrying.
   """

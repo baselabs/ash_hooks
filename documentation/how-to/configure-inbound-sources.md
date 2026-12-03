@@ -101,15 +101,15 @@ resolution triggers one fresh source read; verification retries only when the
 owner no longer admits the failed reference.
 
 A still-admitted reference unknown to custody remains `UnknownKey`. Paused
-rows still reach the provider's paused response policy. Claimed receipts use
-their stored provider alias, payload, and scope, so source deletion, pause, or
-rotation does not stop recovery. During migration, run
+rows still reach the provider's paused response policy. With ledger retention,
+claimed receipts use their stored provider alias, payload, and scope. Recovery
+can continue after a source is deleted, paused, or rotated. During migration, run
 `adopt_provider_alias/4` outside an outer transaction with the old module as
 `expected_provider:` until `remaining` is zero.
 
 See [the upgrade procedure](../topics/support/upgrading.md) for cutover ordering.
 
-Schedule `AshHooks.Ingress.reap/2` for each tenant to recover retryable
+With ledger retention, schedule `AshHooks.Ingress.reap/2` for each tenant to recover retryable
 receipts and expired claims. For a single receipt stranded before claim,
 the reaper waits until its `:inserted_at` is older than one lease interval.
 Set that interval with `lease_seconds` in `inbound_delivery`. Without an
@@ -240,9 +240,9 @@ publishing a renewed ref. Keep old enrollment IDs and ownership immutable. An
 authenticated request that races the revision change receives a retryable
 refusal.
 
-Network retries re-enter admission. A duplicate keeps the original payload
-and facts. Fenced redrive uses that receipt directly and does no source
-lookup, custody lookup or network work.
+Network retries re-enter admission. With ledger retention, a duplicate keeps
+the original payload and facts. Fenced recovery from the ledger uses that
+receipt directly without source lookup, custody lookup or network work.
 
 ### Admit a signed member envelope
 
@@ -306,20 +306,21 @@ includes capture, and keep the trusted route resolver and request URI builder
 bounded. Use a new route key namespace and enrollment when changing ownership.
 
 Direct callers use `AshHooks.Ingress.ingest_batch/4`. Plug uses the same entry
-point and answers 200 only after every member is admitted or deduplicated. A
-temporary failure answers 503 with `Retry-After`. Otherwise a malformed
+point. With ledger retention, it answers 200 after every member is admitted or
+deduplicated. A temporary failure answers 503 with `Retry-After`. A malformed
 envelope answers 400 and absent or out-of-scope enrollments answer 404. The
 optional provider `response_batch/1` supplies the representation for the
 enforced status.
 
 Successful groups survive an interrupted or partially refused envelope.
 
-Schedule `AshHooks.Ingress.reap/2` for every batch tenant or use
+With ledger retention, schedule `AshHooks.Ingress.reap/2` for every batch tenant or use
 `AshHooks.reap_all/2` with the host's tenant inventory. Reaping claims
 received rows, retries retryable failures, and takes over expired claims.
 It runs the handler from the first stored member payload, alias, scope and
 facts. Include the receipt or external event identity in idempotent handler
-effects. An HTTP acknowledgment confirms the receipt commit.
+effects. With [receipt-only retention](handle-inbound-events.md#keep-only-a-receipt),
+acknowledgment follows terminal handling and recovery depends on redelivery.
 
 ## Next steps
 

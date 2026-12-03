@@ -12,6 +12,7 @@ defmodule AshHooks.VerificationKeys.FieldSignature do
   @control ~w(Message MessageId SubscribeURL Timestamp Token TopicArn Type)
   @types ~w(Notification SubscriptionConfirmation UnsubscribeConfirmation)
   @facts ~w(MessageId TopicArn Type)
+  @control_prefix "x509-control-sha256:v1:"
   @topic ~r/\Aarn:aws:sns:([a-z]{2}(?:-[a-z]+)+-[0-9]+):[0-9]{12}:[A-Za-z0-9_-]+(?:\.fifo)?\z/
   @locator_path ~r/\ASimpleNotificationService-[0-9a-f]+\.pem\z/
 
@@ -176,12 +177,14 @@ defmodule AshHooks.VerificationKeys.FieldSignature do
     prefix =
       if facts["Type"] == "Notification",
         do: "x509-notification-sha256:v1:",
-        else: "x509-control-sha256:v1:"
+        else: @control_prefix
 
     hash = :crypto.hash(:sha256, Enum.map(@facts, &[facts[&1], "\n"]))
     prefix <> Base.encode16(hash, case: :lower)
   end
 
-  def control_id?("x509-control-sha256:v1:" <> _), do: true
+  def control_prefix, do: @control_prefix
+
+  def control_id?(@control_prefix <> _), do: true
   def control_id?(_id), do: false
 end

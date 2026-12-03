@@ -117,6 +117,15 @@ defmodule AshHooks do
         default: :single,
         doc: "Admit an authenticated array as individual receipts, with at most 100 members."
       ],
+      payload_retention: [
+        type: {:in, [:ledger, :none]},
+        default: :ledger,
+        doc: """
+        Keep the decoded event in the ledger or retain only a receipt. With :none,
+        handling and recovery require a verified request with the same payload digest.
+        Member acknowledgments wait for terminal handling within the request budget.
+        """
+      ],
       admission_timeout_ms: [
         type: :pos_integer,
         default: 4_500,
