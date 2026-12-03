@@ -183,6 +183,11 @@ Ash's `{:atomic, value}` form in a query bulk update bypasses its type checks.
 4. Change custom enqueue callbacks that match the event struct to match
    `%AshHooks.Outbound.Message{}`. Change test sends to select a declaration
    and supply typed `:data` only when overriding its example.
+5. Finish any host code that creates delivery or event-log rows directly from
+   historical bodies, such as a queued-job converter, while running 3.x. Under
+   4.0 a direct `:dispatch` or `:record` create requires a declared payload
+   version and the canonical `{type, timestamp, data, version}` body, so a
+   historical body cannot be admitted.
 
 New outbox rows use `format_version: 2`. Preserve version 1 on existing
 rows and preserve preexisting delivery bodies. Resend reuses those bodies.
