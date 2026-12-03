@@ -1601,20 +1601,21 @@ defmodule AshHooks.Ingress do
   end
 
   defp recovery_filter(query, resource, now) do
-    received = received_recovery_filter(resource, now)
+    declarations = Info.webhooks(resource)
+    providers = for %AshHooks.Inbound{name: name} <- declarations, do: name
+    received = received_recovery_filter(resource, declarations, now)
 
-    Ash.Query.filter(
-      query,
+    query
+    |> Ash.Query.filter(provider in ^providers)
+    |> Ash.Query.filter(
       status == :failed_retryable or
         (status == :claimed and lease_expires_at < ^now) or
         (status == :received and ^received)
     )
   end
 
-  defp received_recovery_filter(resource, now) do
+  defp received_recovery_filter(resource, declarations, now) do
     require Ash.Expr
-
-    declarations = Info.webhooks(resource)
 
     members =
       for %AshHooks.Inbound{name: name, delivery: {:members, _}} <- declarations, do: name

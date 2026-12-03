@@ -944,8 +944,8 @@ defmodule AshHooks.IngressTest do
       {:ok, _, _} = Ingress.claim_delivery(Ledger, valid.id)
       expire_lease("evt_reap_ok")
 
-      # poison FIRST: a claimed-expired row whose provider has no inbound
-      # declaration — the sweep must skip it and still re-drive the valid row
+      # A removed declaration can leave stored rows the sweep cannot drive.
+      # This row also has a legacy key that cannot be encoded as a UUID cursor.
       Repo.query!(
         "INSERT INTO " <>
           @table <>
@@ -972,11 +972,13 @@ defmodule AshHooks.IngressTest do
 
       # the poison row survives the sweep untouched (rows()/1 filters
       # :counter, so read it directly)
-      poison_status =
-        Repo.query!("SELECT status FROM " <> @table <> " WHERE id = 'poison-row-1'")
+      poison_state =
+        Repo.query!(
+          "SELECT status, fencing_token, attempts FROM " <> @table <> " WHERE id = 'poison-row-1'"
+        )
         |> then(& &1.rows)
 
-      assert poison_status == [["claimed"]]
+      assert poison_state == [["claimed", 1, 1]]
     end
 
     for kind <- ["raise", "exit", "throw"] do
