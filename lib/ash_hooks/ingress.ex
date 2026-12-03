@@ -1601,6 +1601,17 @@ defmodule AshHooks.Ingress do
   end
 
   defp recovery_filter(query, resource, now) do
+    received = received_recovery_filter(resource, now)
+
+    Ash.Query.filter(
+      query,
+      status == :failed_retryable or
+        (status == :claimed and lease_expires_at < ^now) or
+        (status == :received and ^received)
+    )
+  end
+
+  defp received_recovery_filter(resource, now) do
     require Ash.Expr
 
     declarations = Info.webhooks(resource)
@@ -1621,13 +1632,9 @@ defmodule AshHooks.Ingress do
         false
       end
 
-    Ash.Query.filter(
-      query,
-      status == :failed_retryable or
-        (status == :claimed and lease_expires_at < ^now) or
-        (status == :received and
-           (^stale or provider in ^members or
-              (provider in ^confirmations and external_event_type == "SubscriptionConfirmation")))
+    Ash.Expr.expr(
+      ^stale or provider in ^members or
+        (provider in ^confirmations and external_event_type == "SubscriptionConfirmation")
     )
   end
 

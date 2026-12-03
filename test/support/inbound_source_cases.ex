@@ -144,6 +144,7 @@ defmodule AshHooks.Test.InboundSourceCases do
   @compile {:no_warn_undefined, [AshHooks.Plug, Plug.Conn, Plug.Test]}
   import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1]
+  alias Ash.DataLayer.Ets
   alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.Errors.Invalid.UnknownSource
   alias AshHooks.Errors.Unknown.KeyUnavailable
@@ -223,7 +224,7 @@ defmodule AshHooks.Test.InboundSourceCases do
     if repo, do: create_ledger_table(ctx, repo)
 
     on_exit(fn ->
-      if layer == Ash.DataLayer.Ets, do: Ash.DataLayer.Ets.stop(ctx.source_ledger, 17)
+      if layer == Ets, do: Ets.stop(ctx.source_ledger, 17)
       purge_modules([ctx.source, ctx.source_ledger])
     end)
 
@@ -1969,7 +1970,7 @@ defmodule AshHooks.Test.InboundSourceCases do
     layer = Map.get(ctx, :ledger_layer, ctx.layer)
 
     storage =
-      if layer == Ash.DataLayer.Ets do
+      if layer == Ets do
         quote do
           ets do
             private? false
@@ -2054,7 +2055,7 @@ defmodule AshHooks.Test.InboundSourceCases do
     end
   end
 
-  defp protected_route(_source, Ash.DataLayer.Ets), do: nil
+  defp protected_route(_source, Ets), do: nil
 
   defp protected_route(source, _layer) do
     quote do

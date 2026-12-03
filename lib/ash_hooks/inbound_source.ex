@@ -76,8 +76,8 @@ defmodule AshHooks.InboundSource do
   alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.Errors.Unknown.KeyUnavailable
   alias AshHooks.InboundSource.VerifiedEnrollment
-  alias AshHooks.KeyRegistry.Storage
   alias AshHooks.{KeyLifecycle, Keys, Phase, PrimaryKey, Tenancy}
+  alias AshHooks.KeyRegistry.Storage
   alias AshHooks.VerificationKeys.Source, as: RemoteSource
 
   @doc """

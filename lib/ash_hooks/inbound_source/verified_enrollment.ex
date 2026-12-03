@@ -9,12 +9,12 @@ defmodule AshHooks.InboundSource.VerifiedEnrollment do
 
   alias Ash.Resource.Builder
   alias Ash.Resource.Change.Builtins
+  alias AshHooks.{Contention, Phase, PrimaryKey}
   alias AshHooks.Errors.Invalid.{StaleTimestamp, UnknownSource}
   alias AshHooks.Errors.Unknown.{KeyUnavailable, ReplayStoreUnavailable}
   alias AshHooks.InboundSource.Transformers.AddSourceFields
   alias AshHooks.Ingress.BatchResult
   alias AshHooks.KeyRegistry.Storage
-  alias AshHooks.{Contention, Phase, PrimaryKey}
 
   def enabled?(source), do: Storage.option(source, :verified_enrollment) == :on
 
