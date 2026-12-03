@@ -1175,7 +1175,7 @@ for {module, namespace} <- [
       assert [%{endpoint_id: ^first_endpoint}] = Cases.rows(f, :delivery)
     end
 
-    test "fanout times out when a single page makes no progress", f do
+    test "fanout timeout guard stops a page that makes no progress", f do
       Cases.endpoint(f)
       event = Cases.event()
       assert {:ok, :accepted} = Cases.publish(f, event)

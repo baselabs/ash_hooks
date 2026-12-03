@@ -377,13 +377,6 @@ defmodule AshHooks.Outbox do
     Process.unalias(reply)
     Process.demonitor(monitor, [:flush])
 
-    # A progress report can have arrived while stopping a timed-out runner.
-    receive do
-      {^reply, :progress} -> :ok
-    after
-      0 -> :ok
-    end
-
     case result do
       :stale -> stale_claim(row, tenant)
       {:renewal_failed, reason} -> {:error, {:publication_transition_failed, reason}}
@@ -391,38 +384,46 @@ defmodule AshHooks.Outbox do
     end
   end
 
-  defp await_runner({pid, monitor, reply} = runner, row, tenant, timeout) do
-    receive do
-      {^reply, :progress} ->
-        with {:ok, %{lease_expires_at: lease} = renewed} <- renew(row, tenant),
-             :gt <- DateTime.compare(lease, now()) do
-          send(pid, {reply, :continue})
-          await_runner(runner, renewed, tenant, timeout)
-        else
-          {:error, reason} ->
-            stop_runner(pid, monitor)
-            {:renewal_failed, reason}
+  defp await_runner(runner, row, tenant, timeout) do
+    receive_runner(
+      runner,
+      timeout,
+      fn -> continue_runner(runner, row, tenant, timeout) end,
+      fn -> await_stopped_runner(runner) end
+    )
+  end
 
-          _expired_or_replaced ->
-            stop_runner(pid, monitor)
-            :stale
-        end
-
-      {^reply, :result, result} ->
-        result
-
-      {:DOWN, ^monitor, :process, ^pid, _reason} ->
-        {:error, :fanout_crashed}
-    after
-      timeout ->
+  defp continue_runner({pid, monitor, reply} = runner, row, tenant, timeout) do
+    with {:ok, %{lease_expires_at: lease} = renewed} <- renew(row, tenant),
+         :gt <- DateTime.compare(lease, now()) do
+      send(pid, {reply, :continue})
+      await_runner(runner, renewed, tenant, timeout)
+    else
+      {:error, reason} ->
         stop_runner(pid, monitor)
+        {:renewal_failed, reason}
 
-        # A runner's result arrives before its DOWN.
-        receive do
-          {^reply, :result, result} -> result
-        after
-          0 -> {:error, :fanout_timeout}
-        end
+      _expired_or_replaced ->
+        stop_runner(pid, monitor)
+        :stale
+    end
+  end
+
+  defp await_stopped_runner({pid, monitor, _reply} = runner) do
+    stop_runner(pid, monitor)
+
+    # A result or an unacknowledged progress report can precede the DOWN.
+    timed_out = fn -> {:error, :fanout_timeout} end
+    receive_runner(runner, 0, timed_out, timed_out)
+  end
+
+  defp receive_runner({pid, monitor, reply}, timeout, on_progress, on_timeout) do
+    receive do
+      {^reply, :progress} -> on_progress.()
+      {^reply, :result, result} -> result
+      {:DOWN, ^monitor, :process, ^pid, _reason} -> {:error, :fanout_crashed}
+    after
+      timeout -> on_timeout.()
     end
   end
 
