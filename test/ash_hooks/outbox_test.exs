@@ -740,8 +740,8 @@ for {module, namespace} <- [
         assert length(Cases.rows(f, :delivery)) == 2
       end
 
-      test "A4 and A13 state-write and candidate-read errors are returned", f do
-        Cases.endpoint(f, pinned_payload_version: 99)
+      test "A4 and A13 renewal and candidate-read errors are returned", f do
+        endpoint = Cases.endpoint(f)
         event = Cases.event()
         assert {:ok, :accepted} = Cases.publish(f, event)
         handler = make_ref()
@@ -771,6 +771,10 @@ for {module, namespace} <- [
             log: false
           )
         end
+
+        endpoint_id = endpoint.id
+        assert [%{endpoint_id: ^endpoint_id, status: :pending}] = Cases.rows(f, :delivery)
+        assert %{state: :pending, attempts: 1} = Cases.publication(f, event.id)
 
         f.owner.query!("REVOKE SELECT ON #{Cases.table(f.outbox)} FROM #{f.roles.runtime}", [],
           log: false

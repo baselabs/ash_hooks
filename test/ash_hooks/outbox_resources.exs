@@ -270,6 +270,7 @@ defmodule AshHooks.OutboxFixtures.SQLite.Subscription do
       primary? true
 
       pagination do
+        required? false
         offset? true
       end
     end
@@ -670,6 +671,7 @@ defmodule AshHooks.OutboxFixtures.Postgres.Subscription do
       primary? true
 
       pagination do
+        required? false
         offset? true
       end
     end
