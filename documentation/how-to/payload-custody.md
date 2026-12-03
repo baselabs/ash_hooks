@@ -39,11 +39,9 @@ hex digits), `payload_size` (encoded byte count), and `payload_scope` (up to
 functions return those fields. The schema uses them in place of the
 configured payload column.
 
-For existing ledgers, prepare a migration for retained rows before enabling
-custody. Preserve each row's original encoded bytes, primary key, tenant,
-and scope when moving its body, and finish the backfill before removing the
-body column. New ledger primary keys must be available to Ash on the client
-before insert. The default ledger UUIDs satisfy this requirement.
+For existing ledgers, follow the [payload custody cutover](../topics/support/upgrading.md#upgrade-4-3).
+New ledger primary keys must be available to Ash on the client before insert.
+The default ledger UUIDs satisfy this requirement.
 
 With `scope: "account_id"`, set `metadata: %{"account_id" => account_id}` on
 the event. The value must be a nonempty, bounded UTF-8 string. A missing or
@@ -73,7 +71,9 @@ as equal.
   Issue a reference per row write, including per-endpoint version variants.
 - In `fetch(ref, context)`, return `{:ok, bytes}`, `{:error, :not_found}`
   for an absent payload, or `{:error, :unavailable}` for an outage or
-  fenced scope. AshHooks checks the saved digest and byte count.
+  fenced scope. AshHooks calls fetch after the ledger read and checks the
+  saved digest and byte count. Use the callback context to bind any
+  store-specific tenant state.
 - In `delete(refs, context)`, delete the identified payloads and return
   `:ok` or `{:error, :unavailable}`. Each call groups refs by tenant, kind,
   and scope. Use the ledger's current write transaction so a failed delete

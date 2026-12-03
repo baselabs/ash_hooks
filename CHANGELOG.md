@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Clarify when receipt-only handlers receive verified facts.
 - Describe inline payload bytes and custody references in the outbound delivery documentation.
 - Document which retention modes recover from the ledger and where payload custody callbacks run.
+- Put receipt-only and payload custody cutovers in Upgrading and link to Compatibility for dependency advisories.
 
 ## [4.3.0] - 2026-12-03
 
@@ -48,9 +49,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - **Ash floor raised to 3.39.0** (`{:ash, ">= 3.39.0 and < 4.0.0-0"}`), excluding
-  releases affected by [EEF-CVE-2026-126333](https://osv.dev/vulnerability/EEF-CVE-2026-126333),
-  [EEF-CVE-2026-135701](https://osv.dev/vulnerability/EEF-CVE-2026-135701), and
-  [EEF-CVE-2026-137159](https://osv.dev/vulnerability/EEF-CVE-2026-137159).
+  affected releases listed in [Compatibility](documentation/topics/support/compatibility.md).
   Increasing the minimum supported dependency version is a minor change.
   See [Upgrading](documentation/topics/support/upgrading.md#upgrade-4-1).
 

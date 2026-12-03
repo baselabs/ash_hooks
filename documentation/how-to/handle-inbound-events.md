@@ -140,9 +140,7 @@ With a live claim token, `redact_payload/5` returns a receipt with an empty
 payload and no verified facts. It leaves the stored receipt as is and skips
 the redactor.
 
-For an existing route, settle pending receipts before changing retention.
-The setting governs new admissions. To remove already stored event data, use
-the [retention operations](protect-against-replay.md) appropriate to the receipt.
+For an existing route, follow the [receipt-only cutover](../topics/support/upgrading.md#upgrade-4-2).
 
 ## Decide in the response
 

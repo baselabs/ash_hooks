@@ -13,6 +13,8 @@ dependency requirements.
 
 ## Contents
 
+- [4.2 to 4.3](#upgrade-4-3)
+- [4.1 to 4.2](#upgrade-4-2)
 - [4.0 to 4.1](#upgrade-4-1)
 - [4.0.0 to 4.0.1](#upgrade-4-0-1)
 - [3.x to 4.0.0](#upgrade-4-0)
@@ -23,6 +25,42 @@ dependency requirements.
 - [1.x minor upgrades](#upgrade-1-3)
 - [Required Ash string configuration](#ash-string-configuration)
 - [0.2.x to 1.0.0](#upgrade-1-0)
+
+<a id="upgrade-4-3"></a>
+
+## 4.2 to 4.3
+
+To enable [outbound payload custody](../../how-to/payload-custody.md) on
+existing ledgers, cut over the delivery ledger and any outbox and event log
+used by the same declaration together.
+
+1. Prepare a migration that adds the custody fields alongside each existing
+   body column. Configure the same custody module and options across the
+   participating ledgers.
+2. Pause operations that create, drive, replay, or prune rows in these ledgers
+   and let active operations finish.
+3. For every retained row, move the original encoded bytes into custody under
+   its canonical tenant, ledger kind, complete primary key, and routing scope.
+   Write the returned reference, SHA-256 digest, byte count, and scope on the
+   same row. Verify the references and bytes for all affected rows.
+4. Apply the final schema constraints, deploy the custody declarations, and
+   remove the old body columns after verifying the backfill. Resume operation
+   once the participating ledgers all use custody.
+
+<a id="upgrade-4-2"></a>
+
+## 4.1 to 4.2
+
+To switch an existing inbound declaration to [receipt-only retention](../../how-to/handle-inbound-events.md#keep-only-a-receipt),
+drain its pending ledger-retained work before changing the declaration.
+
+1. Quiesce new admissions while preserving your sender's redelivery path.
+2. Let active handlers finish and use ledger recovery for unfinished receipts.
+   Check every tenant for received, retryable, or claimed receipts and resolve
+   those receipts before changing retention.
+3. Set `payload_retention :none` and resume admissions. The setting governs new
+   receipts. Use the [retention operations](../../how-to/protect-against-replay.md)
+   appropriate to each previously stored receipt to remove its payload data.
 
 <a id="upgrade-4-1"></a>
 
