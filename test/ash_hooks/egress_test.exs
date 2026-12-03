@@ -147,6 +147,18 @@ defmodule AshHooks.EgressTest do
              Egress.request(missing, :get, "/", %{}, nil)
   end
 
+  test "public request options cannot supply a delivery resolution for loopback" do
+    url = "https://localhost:1/"
+    assert {:ok, destination} = Egress.destination(url)
+
+    opts = [delivery_resolution: {url, %{uri: URI.parse(url), addresses: [{127, 0, 0, 1}]}}]
+
+    assert {:error, %Error{reason: :unsafe_destination, phase: :resolve, sent: :none}} =
+             Egress.request(destination, :get, url, %{}, nil, opts)
+
+    assert {:error, :unsafe_destination} = Bounded.request(:get, url, %{}, nil, opts)
+  end
+
   test "buffered bytes and path-query are exact, with case-insensitive fixed methods" do
     {url, _} = server(send: "HTTP/1.1 200 OK\r\ncontent-length: 5\r\nx-answer: yes\r\n\r\nhello")
 
