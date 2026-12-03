@@ -910,6 +910,10 @@ defmodule AshHooks.Dispatcher do
   @reconcile_page_size 100
   @enqueue_lease_seconds 30
 
+  @type reconciliation_result ::
+          dispatch_result()
+          | %{endpoint_id: nil, subscription_id: nil, status: :read_error, error: term()}
+
   @doc """
   Recovers source-owned delivery rows: stale `:pending`, `:enqueue_failed`,
   due `:failed_retryable`, expired `:sending`, and `:disable_pending`.
@@ -938,9 +942,12 @@ defmodule AshHooks.Dispatcher do
 
   Keep the cutoff beyond normal enqueue latency. The default cutoff moves
   with the clock; periodic recovery is a host scheduling obligation.
+
+  A read failure after a completed page adds a final `:read_error` entry with
+  nil endpoint and subscription IDs. Earlier admissions remain in the result.
   """
   @spec reconcile_pending(module(), atom(), keyword()) ::
-          {:ok, [dispatch_result()]} | {:error, term()}
+          {:ok, [reconciliation_result()]} | {:error, term()}
   def reconcile_pending(resource, name, opts \\ []) do
     with {:ok, entity} <- fetch_outbound(resource, name),
          {:ok, deliv_mod} <- resolve_module(entity, :deliveries),
@@ -1000,15 +1007,23 @@ defmodule AshHooks.Dispatcher do
         )
       end)
 
-    with {:ok, page} <- result do
-      {rows, more?} = recovery_page(page)
-      acc = Enum.reduce(rows, acc, fn row, acc -> [reconcile.(row) | acc] end)
+    case result do
+      {:ok, page} ->
+        {rows, more?} = recovery_page(page)
+        acc = Enum.reduce(rows, acc, fn row, acc -> [reconcile.(row) | acc] end)
 
-      if more? do
-        reconcile_pages(query, reversed_keys, List.last(rows), tenant, acc, reconcile)
-      else
-        {:ok, Enum.reverse(acc)}
-      end
+        if more? do
+          reconcile_pages(query, reversed_keys, List.last(rows), tenant, acc, reconcile)
+        else
+          {:ok, Enum.reverse(acc)}
+        end
+
+      {:error, _} when acc == [] ->
+        result
+
+      {:error, reason} ->
+        error = %{endpoint_id: nil, subscription_id: nil, status: :read_error, error: reason}
+        {:ok, Enum.reverse([error | acc])}
     end
   end
 

@@ -41,6 +41,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   applying the snippet byte cap.
 - Outbound reconciliation processes bounded pages and advances by the delivery
   key so completed rows cannot shift later candidates out of the scan.
+- Outbound reconciliation returns completed admissions alongside a later page
+  read failure.
 - The packaged delivery transports use the driver's validated DNS result for
   the connection.
 

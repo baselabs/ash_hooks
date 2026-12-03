@@ -75,7 +75,12 @@ defmodule AshHooks.ReconcileTest do
                     send(self(), {:recovery_step, :read})
                   end
 
-                  {:ok, rows}
+                  if Process.get(:reject_recovery_read) do
+                    {:error,
+                     Ash.Error.Unknown.UnknownError.exception(error: "recovery read refused")}
+                  else
+                    {:ok, rows}
+                  end
                 end)
       end
     end
@@ -356,6 +361,35 @@ defmodule AshHooks.ReconcileTest do
            ] = steps
 
     assert Enum.sort([first, second, third, fourth, fifth]) == events
+  end
+
+  test "outbound reconciliation reports a later read failure alongside completed admissions" do
+    Enum.each(1..3, &stranded_row!("org_a", "rec-interrupted-#{&1}"))
+
+    opts = [
+      tenant: "org_a",
+      older_than: cutoff(),
+      enqueue_key: "recovery-interruption",
+      enqueue: fn _row, _event ->
+        Process.put(:reject_recovery_read, true)
+        :ok
+      end
+    ]
+
+    assert {:ok,
+            [
+              %{status: :reconciled},
+              %{status: :reconciled},
+              %{status: :read_error, endpoint_id: nil, subscription_id: nil, error: error}
+            ]} = Dispatcher.reconcile_pending(Emitter, :order_paid, opts)
+
+    assert Exception.message(error) =~ "recovery read refused"
+    assert {:error, _} = Dispatcher.reconcile_pending(Emitter, :order_paid, opts)
+    Process.delete(:reject_recovery_read)
+
+    opts = Keyword.put(opts, :enqueue, fn _row, _event -> :ok end)
+    assert {:ok, results} = Dispatcher.reconcile_pending(Emitter, :order_paid, opts)
+    assert Enum.sort(Enum.map(results, & &1.status)) == [:duplicate, :duplicate, :reconciled]
   end
 
   test "a stranded pending row is lease-claimed, enqueued, and reported reconciled" do
