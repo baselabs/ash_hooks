@@ -47,6 +47,12 @@ used by the same declaration together.
    remove the old body columns after verifying the backfill. Resume operation
    once the participating ledgers all use custody.
 
+From the release after 4.3.0, `fetch/2` runs after the ledger read and outside
+any AshHooks transaction. A store that relies on tenant state set when a
+transaction begins, such as PostgreSQL row-level security keyed on a session
+setting, sets that state inside `fetch/2` from the callback context. Without
+it, fetch reports `:not_found` and the delivery dead-letters.
+
 <a id="upgrade-4-2"></a>
 
 ## 4.1 to 4.2

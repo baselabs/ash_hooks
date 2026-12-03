@@ -18,16 +18,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Require a live claim for receipt-only redaction and omit retained payload and verified facts from the response.
 - Handle committed receipt-only member groups before admitting later groups in the same request.
 - Require receipt-only retries to verify with the provider alias stored on the original receipt.
-- Release the ledger transaction before fetching an outbound payload from custody.
+- Release the ledger transaction before fetching an outbound payload from custody. A `fetch/2` callback no longer runs inside an AshHooks tenant transaction; set any store-specific tenant state from the callback context ([upgrade note](documentation/topics/support/upgrading.md#upgrade-4-3)).
 - Dead-letter deliveries whose custody payload is missing or corrupt before queue admission.
 - Delete custody references inside the generated outbound prune actions and roll back when deletion fails.
-- Cover custody fetch failures across fanout, replay, and queue admission, and rollback across prune scopes.
-- Cover custody declaration refusals and verify tenant, scope, and composite-key binding with real storage.
 - Clarify when receipt-only handlers receive verified facts.
 - Describe inline payload bytes and custody references in the outbound delivery documentation.
 - Document which retention modes recover from the ledger and where payload custody callbacks run.
 - Put receipt-only and payload custody cutovers in Upgrading and link to Compatibility for dependency advisories.
-- Remove trailing whitespace from the CI covering declaration.
 
 ## [4.3.0] - 2026-12-03
 

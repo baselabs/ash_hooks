@@ -531,6 +531,12 @@ defmodule AshHooks.Dispatcher do
         %{status: :deferred, error: nil}
 
       {:terminal, _row, reason} ->
+        :telemetry.execute(
+          [:ash_hooks, :dispatch, :enqueue_failed],
+          %{},
+          %{endpoint_id: row.endpoint_id, event_uuid: row.event_uuid, reason: reason}
+        )
+
         %{status: :enqueue_failed, error: reason}
 
       {:error, reason} ->
@@ -643,6 +649,10 @@ defmodule AshHooks.Dispatcher do
         :enqueue_lease_expires_at,
         :resend_count
       ])
+      |> Enum.map(fn
+        {field, nil} -> {field, [is_nil: true]}
+        {field, value} -> {field, [eq: value]}
+      end)
 
     result =
       AshHooks.Contention.run(fn ->

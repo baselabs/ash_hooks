@@ -2304,10 +2304,11 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
           assert {:ok, token, claimed} = Ingress.claim_delivery(ctx.ledger, row.id, tenant: 1)
           redactor = fn _ -> flunk("receipt-only redaction must skip the callback") end
 
-          assert {:ok, %{id: id, payload: %{}, verified_facts: nil}} =
+          assert {:ok, %{id: id, payload: payload, verified_facts: nil}} =
                    Ingress.redact_payload(ctx.ledger, row.id, token, redactor, tenant: 1)
 
           assert id == row.id
+          assert payload == %{}
           assert [%{payload: %{"confirmation_reference" => "retained"}}] = receipts(ctx, 1)
           expire_receipt_only_lease(ctx, claimed)
 
