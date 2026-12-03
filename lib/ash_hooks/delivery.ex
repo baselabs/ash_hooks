@@ -1952,10 +1952,9 @@ defmodule AshHooks.Delivery do
         history = Map.merge(attempt_history(endpoint, response, started), provenance)
         record(row, endpoint, response, config, tenant, history)
 
-      # a pin-time SSRF refusal is a caught rebinding flip, terminal per
-      # the classification table (never burn the retry ceiling on it).
-      # The request WAS attempted (the refusal came from inside it), so
-      # its duration and signing key ride the history row.
+      # An adapter-side destination or certificate refusal is terminal.
+      # The adapter call ran, so its duration and signing key ride the
+      # history row even when no request bytes left.
       {:error, reason, started}
       when reason in [
              :unsafe_destination,
