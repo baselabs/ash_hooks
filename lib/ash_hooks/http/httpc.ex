@@ -83,14 +83,17 @@ defmodule AshHooks.Http.Httpc do
           {:ok, %{status: integer(), headers: list(), body: binary() | nil}}
           | {:error, term()}
   def request(method, url, headers, body, opts \\ []) do
-    deadline = System.monotonic_time(:millisecond) + (opts[:timeout] || @default_timeout)
+    request(method, url, headers, body, opts, nil)
+  end
 
-    # shared pinning substrate (also the test seam; the SSRF obligation
-    # lives in the driver's send-time check; adapter resolution is
-    # defense-in-depth)
+  @doc false
+  def request(method, url, headers, body, opts, resolution) do
+    deadline = System.monotonic_time(:millisecond) + (opts[:timeout] || @default_timeout)
+    target_opts = Keyword.merge(opts, deadline: deadline, delivery_resolution: resolution)
+
     with {:ok, method} <- normalize_method(method),
          {:ok, headers} <- Headers.validate(headers) do
-      case Target.resolve(url, Keyword.put(opts, :deadline, deadline)) do
+      case Target.resolve(url, target_opts) do
         {:ok, target} ->
           pinned_request(method, target, headers, body, opts, deadline)
 

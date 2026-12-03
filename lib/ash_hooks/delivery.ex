@@ -1450,7 +1450,6 @@ defmodule AshHooks.Delivery do
           &1,
           :resend,
           %{
-            resend_baseline: row.attempts,
             requested_by: requested_by,
             requested_at: requested_at
           },
@@ -1661,8 +1660,8 @@ defmodule AshHooks.Delivery do
     case config[:ssrf_check] do
       nil ->
         case AshHooks.Ssrf.resolve_public(endpoint.url) do
-          {:ok, _validated} ->
-            send(row, endpoint, config, tenant)
+          {:ok, validated} ->
+            send(row, endpoint, config, tenant, nil, {endpoint.url, validated})
 
           {:error, :unsafe} ->
             dead_letter(row, "unsafe_destination", config, tenant)
@@ -1685,7 +1684,7 @@ defmodule AshHooks.Delivery do
 
   # ────────────────────────── the send ──────────────────────────
 
-  defp send(row, endpoint, config, tenant, transport \\ nil) do
+  defp send(row, endpoint, config, tenant, transport \\ nil, resolution \\ nil) do
     :telemetry.execute(
       [:ash_hooks, :delivery, :attempt],
       %{},
@@ -1701,8 +1700,8 @@ defmodule AshHooks.Delivery do
     # adapter opts seam (test listeners' validate_destination: false; real
     # consumers' timeout overrides and a pinned :cacerts trust bundle for
     # private-CA endpoints). Consumer-trusted config like :ssrf_check: it
-    # CAN disable the adapter's destination pin; the driver's send-time
-    # check above is the residual guarantee, not a full replacement
+    # can disable adapter-side validation on paths without a package
+    # resolution.
     adapter_opts = config[:http_opts] || []
 
     with {:ok, endpoint, headers, used_refs} <-
@@ -1716,7 +1715,7 @@ defmodule AshHooks.Delivery do
          :ok <- require_signature(used_refs, host_refs) do
       stamp_key_first_used(endpoint, used_refs, config, tenant)
       provenance = signing_provenance(row, used_refs, host_refs)
-      request = request_function(adapter, prepared)
+      request = request_function(adapter, prepared, resolution)
       send_signed(request, endpoint, headers, row, adapter_opts, config, tenant, provenance)
     else
       {:error, reason}
@@ -1862,10 +1861,23 @@ defmodule AshHooks.Delivery do
     }
   end
 
-  defp request_function(adapter, nil) when is_function(adapter, 5), do: adapter
-  defp request_function(adapter, nil), do: &adapter.request/5
+  defp request_function(adapter, nil, resolution)
+       when adapter in [AshHooks.Http.Bounded, AshHooks.Http.Httpc] do
+    fn method, url, headers, body, opts ->
+      adapter.request(method, url, headers, body, opts, resolution)
+    end
+  end
 
-  defp request_function(adapter, prepared),
+  defp request_function(AshHooks.Http.Bounded, prepared, resolution) do
+    fn _method, _url, _headers, _body, opts ->
+      AshHooks.Http.Bounded.send_prepared(prepared, opts, resolution)
+    end
+  end
+
+  defp request_function(adapter, nil, _resolution) when is_function(adapter, 5), do: adapter
+  defp request_function(adapter, nil, _resolution), do: &adapter.request/5
+
+  defp request_function(adapter, prepared, _resolution),
     do: fn _method, _url, _headers, _body, opts -> adapter.send_prepared(prepared, opts) end
 
   defp endpoint_http_opts(opts, endpoint, config, tenant) do
@@ -2118,8 +2130,8 @@ defmodule AshHooks.Delivery do
 
     if capture_enabled?(endpoint) and is_binary(body) do
       body
-      |> utf8_byte_cap(Map.get(endpoint, :response_capture_max_bytes, @snippet_max))
       |> redact()
+      |> AshHooks.BoundedText.cap(Map.get(endpoint, :response_capture_max_bytes, @snippet_max))
       |> then(&AshHooks.BoundedText.cap(@captured_prefix <> &1, @snippet_max))
     else
       summarize(status, headers)
@@ -2148,17 +2160,6 @@ defmodule AshHooks.Delivery do
         []
     end)
     |> Map.new()
-  end
-
-  # a BYTE cap that still lands on a UTF-8 boundary; a raw binary_part
-  # can split a codepoint and collapse the whole capture to [binary]
-  defp utf8_byte_cap(binary, max_bytes) when byte_size(binary) <= max_bytes, do: binary
-
-  defp utf8_byte_cap(binary, max_bytes),
-    do: binary_part(binary, 0, utf8_boundary(binary, max_bytes))
-
-  defp utf8_boundary(binary, n) do
-    if String.valid?(binary_part(binary, 0, n)), do: n, else: utf8_boundary(binary, n - 1)
   end
 
   # One history row per attempt, written AFTER the fenced result succeeds.

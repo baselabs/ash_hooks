@@ -110,6 +110,7 @@ defmodule AshHooks.ResendTest do
   use ExUnit.Case, async: false
 
   alias AshHooks.Delivery, as: DeliveryRuntime
+  alias AshHooks.Test.RealReceiver
   alias AshHooks.Test.Repo
 
   @endpoints "resend_test_endpoints"
@@ -277,6 +278,49 @@ defmodule AshHooks.ResendTest do
     assert [%{attempt: 4}] =
              Ash.read!(Attempt, authorize?: false)
              |> Enum.filter(&(&1.delivery_pk == %{"id" => row.id}))
+  end
+
+  @tag :real_receiver
+  test "resending a stale terminal snapshot renews the stored row's allowance" do
+    failing = RealReceiver.open!(status: 500)
+    succeeding = RealReceiver.open!()
+
+    on_exit(fn ->
+      RealReceiver.close!(failing)
+      RealReceiver.close!(succeeding)
+    end)
+
+    endpoint = endpoint!(RealReceiver.url(failing))
+    stale = dead_row!(endpoint, "msg_resend_stale", attempts: 3)
+    resend_opts = [requested_by: "operator", endpoints: Endpoint]
+    run_opts = [max_attempts: 3, http_opts: [validate_destination: false]]
+
+    assert {:ok, _} = DeliveryRuntime.resend(stale, resend_opts)
+
+    for attempt <- 4..6 do
+      row = Ash.get!(Delivery, stale.id, authorize?: false)
+      clock = row.next_attempt_at || DateTime.utc_now()
+      result = run_row(row, Keyword.put(run_opts, :now, fn -> clock end))
+
+      if attempt < 6 do
+        assert {:snooze, _} = result
+      else
+        assert :ok = result
+      end
+    end
+
+    assert %{status: :dead_letter, attempts: 6} = Ash.get!(Delivery, stale.id, authorize?: false)
+
+    assert length(RealReceiver.requests!(failing)) == 3
+    Ash.update!(endpoint, %{url: RealReceiver.url(succeeding)}, authorize?: false)
+
+    assert {:ok, _} = DeliveryRuntime.resend(stale, resend_opts)
+    assert :ok = run_row(stale, run_opts)
+
+    assert %{status: :succeeded, attempts: 7, resend_baseline: 6} =
+             Ash.get!(Delivery, stale.id, authorize?: false)
+
+    assert [_request] = RealReceiver.requests!(succeeding)
   end
 
   test "a non-terminal row is not resendable (the named error)" do

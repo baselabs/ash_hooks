@@ -35,6 +35,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   payload size before allocating the binary.
 - Require the complete, bounded trailer section before accepting a chunked response as complete.
 - Correct the records for generated receipt-key deduplication and outbox publication statement counts.
+- Resending a terminal delivery renews its allowance from the lifetime attempt
+  count stored at the time of the write.
+- Attempt history redacts response bytes before applying the snippet byte cap.
+- Outbound reconciliation processes bounded pages and advances by the delivery
+  key so completed rows cannot shift later candidates out of the scan.
+- The packaged delivery transports use the driver's validated DNS result for
+  the connection.
 
 ## [4.0.0] - 2026-12-02
 

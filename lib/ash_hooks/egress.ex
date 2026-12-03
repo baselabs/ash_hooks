@@ -165,6 +165,7 @@ defmodule AshHooks.Egress do
            :ok <- valid_request(headers, body, fun) do
         engine_opts =
           opts
+          |> Keyword.delete(:delivery_resolution)
           |> Keyword.put(:egress, true)
           |> Keyword.put(:validate_destination, destination.validate_destination)
           |> Keyword.put(:certificate_pin, destination.certificate_pin)

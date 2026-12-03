@@ -907,6 +907,7 @@ defmodule AshHooks.Dispatcher do
   # claim rows whose enqueue is merely slow; the CAS discipline itself is
   # the residual protection there).
   @reconcile_default_cutoff_seconds 300
+  @reconcile_page_size 100
   @enqueue_lease_seconds 30
 
   @doc """
@@ -948,19 +949,22 @@ defmodule AshHooks.Dispatcher do
          {:ok, route} <- OutboundBinding.route(opts[:enqueue], opts),
          {:ok, tenant} <-
            Tenancy.resolve([subs_mod, endpoint_mod, deliv_mod], opts[:tenant]),
-         :ok <- require_timestamps(deliv_mod),
-         recovery_cutoff <- cutoff(opts),
-         {:ok, candidates} <-
-           recovery_candidates(
-             deliv_mod,
-             OutboundBinding.source(resource, name, endpoint_mod),
-             recovery_cutoff,
-             tenant
-           ) do
-      {:ok,
-       Enum.map(candidates, fn row ->
-         reconcile_one(deliv_mod, row, route, opts, recovery_cutoff, tenant)
-       end)}
+         :ok <- require_timestamps(deliv_mod) do
+      recovery_cutoff = cutoff(opts)
+      now = DateTime.utc_now() |> DateTime.truncate(:microsecond)
+      source = OutboundBinding.source(resource, name, endpoint_mod)
+      keys = Ash.Resource.Info.primary_key(deliv_mod)
+
+      query =
+        deliv_mod
+        |> Ash.Query.filter(dispatch_source == ^source)
+        |> recovery_candidate_filter(recovery_cutoff, now)
+        |> Ash.Query.sort(keys)
+        |> Ash.Query.limit(@reconcile_page_size)
+
+      reconcile_pages(query, Enum.reverse(keys), nil, tenant, [], fn row ->
+        reconcile_one(deliv_mod, row, route, opts, recovery_cutoff, tenant)
+      end)
     end
   end
 
@@ -986,24 +990,44 @@ defmodule AshHooks.Dispatcher do
     end
   end
 
-  defp recovery_candidates(deliv_mod, source, cutoff, tenant) do
-    now = DateTime.utc_now() |> DateTime.truncate(:microsecond)
-
+  defp reconcile_pages(query, reversed_keys, cursor, tenant, acc, reconcile) do
     result =
       AshHooks.Contention.run(fn ->
         AshHooks.Phase.run(
-          deliv_mod
-          |> Ash.Query.filter(dispatch_source == ^source)
-          |> recovery_candidate_filter(cutoff, now),
+          after_recovery_cursor(query, reversed_keys, cursor),
           tenant,
           &Ash.read(&1, authorize?: false, tenant: tenant)
         )
       end)
 
-    case result do
-      {:ok, rows} -> collect_pages(rows, [], deliv_mod, tenant)
-      {:error, error} -> {:error, error}
+    with {:ok, page} <- result do
+      {rows, more?} = recovery_page(page)
+      acc = Enum.reduce(rows, acc, fn row, acc -> [reconcile.(row) | acc] end)
+
+      if more? do
+        reconcile_pages(query, reversed_keys, List.last(rows), tenant, acc, reconcile)
+      else
+        {:ok, Enum.reverse(acc)}
+      end
     end
+  end
+
+  defp recovery_page(%{results: rows, more?: more?}), do: {rows, more?}
+  defp recovery_page(rows) when is_list(rows), do: {rows, length(rows) == @reconcile_page_size}
+
+  # Enqueue may remove rows from the candidate set. Advance by the full key
+  # even when the host's primary read action only offers offset pagination.
+  defp after_recovery_cursor(query, _keys, nil), do: query
+
+  defp after_recovery_cursor(query, reversed_keys, row) do
+    predicate =
+      Enum.reduce(reversed_keys, false, fn key, tail ->
+        field = Ash.Expr.ref(key)
+        value = Map.fetch!(row, key)
+        Ash.Expr.expr(^field > ^value or (^field == ^value and ^tail))
+      end)
+
+    Ash.Query.do_filter(query, predicate)
   end
 
   defp recovery_candidate_filter(query, cutoff, now) do

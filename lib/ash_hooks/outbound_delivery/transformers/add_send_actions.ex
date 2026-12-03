@@ -61,7 +61,7 @@ defmodule AshHooks.OutboundDelivery.Transformers.AddSendActions do
       Builder.build_action_change(Builtins.atomic_update(:resend_count, expr(resend_count + 1)))
 
     {:ok, baseline} =
-      Builder.build_action_change(Builtins.set_attribute(:resend_baseline, arg(:resend_baseline)))
+      Builder.build_action_change(Builtins.atomic_update(:resend_baseline, expr(attempts)))
 
     {:ok, requested_by} =
       Builder.build_action_change(Builtins.set_attribute(:last_resend_by, arg(:requested_by)))
@@ -109,7 +109,6 @@ defmodule AshHooks.OutboundDelivery.Transformers.AddSendActions do
       Builder.build_action(:update, :resend,
         accept: [],
         arguments: [
-          argument(:resend_baseline, :integer, allow_nil?: false),
           argument(:requested_by, :string, allow_nil?: false),
           argument(:requested_at, :utc_datetime_usec, allow_nil?: false)
         ],

@@ -21,12 +21,7 @@ defmodule AshHooks.Http.Target do
            }}
           | {:error, atom()}
   def resolve(url, opts) do
-    resolver =
-      if opts[:validate_destination] == false,
-        do: &bypass(&1, opts),
-        else: &AshHooks.Ssrf.resolve_public(&1, opts)
-
-    case resolver.(url) do
+    case address_resolution(url, opts) do
       {:ok, %{uri: uri, addresses: [address | _]}} ->
         resolved_target(uri, address, opts)
 
@@ -38,6 +33,20 @@ defmodule AshHooks.Http.Target do
       # send-time preflight, not the adapter seam
       {:error, _dns_error} ->
         {:error, :unresolved_host}
+    end
+  end
+
+  # Delivery supplies the validated result for this exact URL. The other
+  # entry points resolve their target here.
+  defp address_resolution(url, opts) do
+    case opts[:delivery_resolution] do
+      {^url, %{uri: %URI{}, addresses: [_ | _]} = resolution} ->
+        {:ok, resolution}
+
+      _other ->
+        if opts[:validate_destination] == false,
+          do: bypass(url, opts),
+          else: AshHooks.Ssrf.resolve_public(url, opts)
     end
   end
 

@@ -690,6 +690,43 @@ defmodule AshHooks.DeliveryTest do
     end
 
     @tag :ssrf_dns
+    test "the default driver and bounded adapter share one DNS resolution" do
+      endpoint = endpoint!("https://public-receiver.test/hook")
+      row = pending_row!(endpoint)
+      trace = :trace.session_create(__MODULE__, self(), [])
+
+      try do
+        Code.ensure_loaded!(:inet)
+        assert :trace.function(trace, {:inet, :gethostbyname, 2}, true, []) == 1
+        assert :trace.process(trace, self(), true, [:call, :set_on_spawn]) == 1
+
+        # A fixture port is refused for a public address, so the real adapter
+        # exercises target selection without reaching an external network.
+        assert :ok =
+                 DeliveryRuntime.run(
+                   args(row),
+                   config(ssrf_check: nil, http_opts: [egress: true, fixture_port: 1])
+                 )
+
+        assert %{status: :dead_letter, attempts: 1, last_error: "unsafe_destination"} =
+                 row!(row.id)
+
+        delivered = :trace.delivered(trace, :all)
+        assert_receive {:trace_delivered, :all, ^delivered}, 5_000
+
+        host = ~c"public-receiver.test"
+
+        for family <- [:inet, :inet6] do
+          assert_receive {:trace, _, :call, {:inet, :gethostbyname, [^host, ^family]}}
+        end
+
+        refute_received {:trace, _, :call, {:inet, :gethostbyname, [^host, _family]}}
+      after
+        :trace.session_destroy(trace)
+      end
+    end
+
+    @tag :ssrf_dns
     test "the default check retries an unresolvable host under its honest label" do
       ep = endpoint!("https://no-such-host-ash-hooks.invalid/hook")
       row = pending_row!(ep)

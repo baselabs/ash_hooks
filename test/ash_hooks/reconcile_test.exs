@@ -61,7 +61,23 @@ defmodule AshHooks.ReconcileTest do
     end
 
     actions do
-      defaults([:read])
+      read :read do
+        primary?(true)
+
+        pagination do
+          required?(true)
+          offset?(true)
+          default_limit(2)
+        end
+
+        prepare after_action(fn _query, rows, _context ->
+                  if Process.get(:observe_recovery_pages) do
+                    send(self(), {:recovery_step, :read})
+                  end
+
+                  {:ok, rows}
+                end)
+      end
     end
   end
 
@@ -298,6 +314,49 @@ defmodule AshHooks.ReconcileTest do
   end
 
   def enqueue_must_not_run(_delivery, _event), do: raise("enqueue must not run")
+
+  test "outbound reconciliation processes each page before reading the next" do
+    events = for index <- 1..5, do: "rec-page-#{index}"
+    Enum.each(events, &stranded_row!("org_a", &1))
+    Process.put(:observe_recovery_pages, true)
+
+    assert {:ok, results} =
+             Dispatcher.reconcile_pending(Emitter, :order_paid,
+               tenant: "org_a",
+               older_than: cutoff(),
+               enqueue_key: "recovery-pages",
+               enqueue: fn row, _event ->
+                 send(self(), {:recovery_step, {:enqueue, row.event_uuid}})
+
+                 # The first page leaves the candidate set as it is drained,
+                 # as it would when an inline worker completes delivery.
+                 Repo.query!("UPDATE #{@deliveries} SET status = 'succeeded' WHERE id = ?", [
+                   row.id
+                 ])
+
+                 :ok
+               end
+             )
+
+    assert length(results) == length(events)
+    assert Enum.all?(results, &(&1.status == :reconciled))
+
+    assert {:messages, messages} = Process.info(self(), :messages)
+    steps = for {:recovery_step, step} <- messages, do: step
+
+    assert [
+             :read,
+             {:enqueue, first},
+             {:enqueue, second},
+             :read,
+             {:enqueue, third},
+             {:enqueue, fourth},
+             :read,
+             {:enqueue, fifth}
+           ] = steps
+
+    assert Enum.sort([first, second, third, fourth, fifth]) == events
+  end
 
   test "a stranded pending row is lease-claimed, enqueued, and reported reconciled" do
     stranded_row!("org_a", "rec-1")

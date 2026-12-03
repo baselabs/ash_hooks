@@ -65,21 +65,32 @@ defmodule AshHooks.Http.Bounded do
           {:ok, %{status: integer(), headers: list(), body: binary() | nil}}
           | {:error, term()}
   def request(method, url, headers, body, opts \\ []) do
+    request(method, url, headers, body, opts, nil)
+  end
+
+  @doc false
+  def request(method, url, headers, body, opts, resolution) do
     method
-    |> Engine.request(url, headers, body, state(opts))
+    |> Engine.request(url, headers, body, state(opts, resolution))
     |> result()
   end
 
   @doc "Sends every prepared request line verbatim, with bounded response collection."
   @impl true
   def send_prepared(%Request{} = request, opts) do
+    send_prepared(request, opts, nil)
+  end
+
+  @doc false
+  def send_prepared(%Request{} = request, opts, resolution) do
     request
-    |> Engine.prepared(state(opts))
+    |> Engine.prepared(state(opts, resolution))
     |> result()
   end
 
-  defp state(opts) do
+  defp state(opts, resolution) do
     opts
+    |> Keyword.put(:delivery_resolution, resolution)
     |> Keyword.update(:max_body_bytes, 65_536, &(&1 || 65_536))
     |> Keyword.put(:idle_timeout, opts[:timeout] || 15_000)
     |> Keyword.put(:capture_limit, true)
