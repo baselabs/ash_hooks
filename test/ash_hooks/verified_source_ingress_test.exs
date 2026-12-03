@@ -2283,6 +2283,38 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
           refute_received {:receipt_handled, _, _}
         end
 
+        test "receipt-only redaction fences and omits payload retained before cutover", ctx do
+          Process.put(:receipt_signing_material, ctx.material)
+          Process.put(:receipt_result, {:error, :retry, :transient})
+          raw = Jason.encode!(%{"id" => "same", "type" => "orders", "receipt_test" => "body"})
+
+          assert {:ok, :created, row} =
+                   ingest(ctx, :receipt_single, raw, %{
+                     headers: [{"x-signature", signature(ctx, raw)}],
+                     tenant: 1,
+                     scope: %{topic: "orders"}
+                   })
+
+          @owner_repo.query!("""
+          UPDATE #{@table}_ledger
+          SET payload = '{"confirmation_reference":"retained"}',
+              verified_facts = '{"topic":"orders"}'
+          """)
+
+          assert {:ok, token, claimed} = Ingress.claim_delivery(ctx.ledger, row.id, tenant: 1)
+          redactor = fn _ -> flunk("receipt-only redaction must skip the callback") end
+
+          assert {:ok, %{id: id, payload: %{}, verified_facts: nil}} =
+                   Ingress.redact_payload(ctx.ledger, row.id, token, redactor, tenant: 1)
+
+          assert id == row.id
+          assert [%{payload: %{"confirmation_reference" => "retained"}}] = receipts(ctx, 1)
+          expire_receipt_only_lease(ctx, claimed)
+
+          assert {:error, :stale_token} =
+                   Ingress.redact_payload(ctx.ledger, row.id, token, redactor, tenant: 1)
+        end
+
         test "durable receipt-only singles retain identity through redelivery", ctx do
           enroll(ctx, :receipt_durable, 1, "portal", "orders", :facts)
           binding = route(:receipt_durable, 1, "orders")

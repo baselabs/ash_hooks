@@ -1458,7 +1458,8 @@ defmodule AshHooks.Ingress do
   then mark promptly: a lease expiry between redact and mark re-drives
   the row with the redacted payload. Protected receipts use terminal
   `compact_replay_receipts/2`. A receipt-only route returns
-  `{:ok, delivery}` unchanged without invoking the redactor.
+  `{:ok, delivery}` with an empty payload and no verified facts after checking
+  the claim fence. It skips the redactor and leaves the stored receipt unchanged.
   """
   @spec redact_payload(module(), term(), non_neg_integer(), term(), keyword()) ::
           :ok
@@ -1467,20 +1468,24 @@ defmodule AshHooks.Ingress do
   def redact_payload(resource, delivery_id, token, redactor, opts \\ []) do
     with {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
          {:ok, key} <- normalize_primary_key(resource, delivery_id),
-         {:ok, delivery} <- read_by_key(resource, key, tenant) do
+         {:ok, delivery} <- read_by_key(resource, key, tenant),
+         :ok <- check_fence(delivery, token) do
       inbound = Info.inbound(resource, delivery.provider)
       redact_retained(inbound, delivery, {resource, key, token, redactor, tenant})
     end
   end
 
-  defp redact_retained(%{payload_retention: :none}, delivery, _request), do: {:ok, delivery}
+  defp redact_retained(%{payload_retention: :none}, delivery, _request) do
+    receipt = %{delivery | payload: %{}}
+
+    receipt =
+      if Map.has_key?(receipt, :verified_facts), do: %{receipt | verified_facts: nil}, else: receipt
+
+    {:ok, receipt}
+  end
 
   defp redact_retained(_inbound, delivery, {resource, key, token, redactor, tenant}) do
-    # the fence is checked BEFORE the redactor sees the payload; a stale
-    # token must not receive sensitive bytes through the callback even
-    # though the eventual write would be rejected
-    with :ok <- check_fence(delivery, token),
-         :ok <- allow_claimed_redaction(resource, delivery) do
+    with :ok <- allow_claimed_redaction(resource, delivery) do
       apply_redactor(redactor, delivery.payload, resource, key, token, tenant)
     end
   end

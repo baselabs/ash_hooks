@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Refuse receipt-only single ingress inside a caller transaction that could roll back its receipt.
+- Require a live claim for receipt-only redaction and omit retained payload and verified facts from the response.
 
 ## [4.3.0] - 2026-12-03
 

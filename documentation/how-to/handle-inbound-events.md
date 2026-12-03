@@ -136,7 +136,9 @@ leaves a lease that a verified redelivery can take over once it expires.
 Use the logical event identity to make your business effect idempotent.
 `reap/2` and provider-alias adoption skip receipt-only events. Signed
 confirmation controls still keep protocol metadata for reconciliation.
-`redact_payload/5` returns the receipt unchanged without calling the redactor.
+With a live claim token, `redact_payload/5` returns a receipt with an empty
+payload and no verified facts. It leaves the stored receipt as is and skips
+the redactor.
 
 For an existing route, settle pending receipts before changing retention.
 The setting governs new admissions. To remove already stored event data, use
