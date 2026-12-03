@@ -636,6 +636,30 @@ defmodule AshHooks.BoundedHttpTest do
                Bounded.request(:get, base, %{}, nil, Keyword.put(opts, :max_header_bytes, 64))
     end
 
+    test "interim headers, final headers, and chunked trailers share one total byte bound" do
+      interim = "HTTP/1.1 103 Early Hints\r\n\r\n"
+      head = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n"
+      trailers = "x-checksum: abc\r\n\r\n"
+      response = interim <> head <> "3\r\nabc\r\n0\r\n" <> trailers
+      bound = byte_size(interim <> head <> trailers)
+
+      {base, opts} = scripted_server(send: response, close: true)
+
+      assert {:ok, %{status: 200, body: "abc"}} =
+               Bounded.request(:get, base, %{}, nil, Keyword.put(opts, :max_header_bytes, bound))
+
+      {base, opts} = scripted_server(send: response, close: true)
+
+      assert {:error, :header_block_too_large} =
+               Bounded.request(
+                 :get,
+                 base,
+                 %{},
+                 nil,
+                 Keyword.put(opts, :max_header_bytes, bound - 1)
+               )
+    end
+
     test "a size line delivered in a later pull is awaited, not misread" do
       {base, opts} =
         scripted_server(

@@ -34,6 +34,7 @@ defmodule AshHooks.Http.Engine do
       first_byte_duration_ms: nil,
       bytes_sent: 0,
       bytes_received: 0,
+      header_bytes_left: opts[:max_header_bytes] || @max_header_bytes,
       body_bytes: 0,
       body: [],
       callback: callback,
@@ -152,7 +153,7 @@ defmodule AshHooks.Http.Engine do
         state = %{state | sent: :possible, bytes_sent: byte_size(bytes)}
         checked(send_all(transport, bytes), state)
         state = %{state | phase: :head, last_activity: now()}
-        read_final(transport, "", header_limit(state), 0, state)
+        read_final(transport, "", 0, state)
       after
         close(transport)
       end
@@ -270,9 +271,10 @@ defmodule AshHooks.Http.Engine do
     end
   end
 
-  defp read_final(socket, buffer, allowance, interim, state) do
-    {head, rest, state} = read_head(socket, buffer, allowance, state)
+  defp read_final(socket, buffer, interim, state) do
+    {head, rest, state} = read_head(socket, buffer, state.header_bytes_left, state)
     {status, headers} = checked(parse_head(head), state)
+    state = %{state | header_bytes_left: state.header_bytes_left - byte_size(head)}
 
     cond do
       status == 101 ->
@@ -282,7 +284,7 @@ defmodule AshHooks.Http.Engine do
         if interim >= (state.opts[:max_interim_responses] || 8),
           do: fail(:too_many_interim_responses, state)
 
-        read_final(socket, rest, allowance - byte_size(head), interim + 1, state)
+        read_final(socket, rest, interim + 1, state)
 
       true ->
         state = %{state | status: status, headers: headers}
@@ -313,8 +315,6 @@ defmodule AshHooks.Http.Engine do
         read_head(socket, buffer <> bytes, max, state)
     end
   end
-
-  defp header_limit(state), do: state.opts[:max_header_bytes] || @max_header_bytes
 
   defp parse_head(head) do
     [status_line | lines] = String.split(head, "\r\n", trim: false)
@@ -400,7 +400,7 @@ defmodule AshHooks.Http.Engine do
 
         case buffer |> binary_part(0, index) |> Integer.parse(16) do
           {0, _} ->
-            read_trailers(socket, rest, header_limit(state), state)
+            read_trailers(socket, rest, state.header_bytes_left, state)
 
           {size, _} when size > 0 ->
             chunk_data(socket, rest, size, state)
