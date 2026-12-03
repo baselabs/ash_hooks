@@ -45,6 +45,7 @@ defmodule AshHooks.OutboxAcceptance do
     {:ok, _} = owner.transaction(fn -> create_tables(resources, owner, sqlite?) end)
 
     roles = if sqlite?, do: nil, else: setup_roles(resources, repo, owner)
+
     oban_options =
       if Keyword.get(opts, :oban?, true), do: setup_oban(namespace, repo, owner, roles, sqlite?)
 

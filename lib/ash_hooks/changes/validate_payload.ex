@@ -37,7 +37,9 @@ defmodule AshHooks.Changes.ValidatePayload do
   end
 
   defp payload(changeset, kind, nil) do
-    attribute = if kind == :delivery, do: Info.payload_attribute(changeset.resource), else: :payload
+    attribute =
+      if kind == :delivery, do: Info.payload_attribute(changeset.resource), else: :payload
+
     Ash.Changeset.get_attribute(changeset, attribute)
   end
 
@@ -77,7 +79,8 @@ defmodule AshHooks.Changes.ValidatePayload do
   defp owns_storage?(:delivery, resource, _emitter, declaration),
     do: declaration.deliveries == resource
 
-  defp owns_storage?(:event_log, resource, _emitter, declaration), do: declaration.events == resource
+  defp owns_storage?(:event_log, resource, _emitter, declaration),
+    do: declaration.events == resource
 
   defp owns_storage?(:outbox, resource, emitter, declaration),
     do: {emitter, declaration.name} in Outbox.option(resource, :declarations)

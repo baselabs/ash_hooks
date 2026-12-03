@@ -29,7 +29,9 @@ defmodule AshHooks.PayloadCustodyFixtures.Store do
     """)
 
     unless fixture.sqlite? do
-      fixture.owner.query!("GRANT SELECT, INSERT, DELETE ON #{@table} TO #{fixture.roles.runtime}")
+      fixture.owner.query!(
+        "GRANT SELECT, INSERT, DELETE ON #{@table} TO #{fixture.roles.runtime}"
+      )
     end
 
     ExUnit.Callbacks.on_exit(fn -> fixture.owner.query!("DROP TABLE #{@table}") end)
@@ -70,16 +72,29 @@ defmodule AshHooks.PayloadCustodyFixtures.Store do
     send(observer, {:fetch, ref, context})
 
     case repo.one(bound(ref, context)) do
-      nil -> {:error, :not_found}
-      %{fault: "unavailable"} -> {:error, :unavailable}
-      %{fault: "raise"} -> raise "custody fault"
-      %{fault: "throw"} -> throw(:custody_fault)
-      %{fault: "exit"} -> exit(:custody_fault)
+      nil ->
+        {:error, :not_found}
+
+      %{fault: "unavailable"} ->
+        {:error, :unavailable}
+
+      %{fault: "raise"} ->
+        raise "custody fault"
+
+      %{fault: "throw"} ->
+        throw(:custody_fault)
+
+      %{fault: "exit"} ->
+        exit(:custody_fault)
+
       %{fault: "mismatch", bytes: <<first, rest::binary>>} ->
         {:ok, <<rem(first + 1, 256), rest::binary>>}
 
-      %{fault: "size", bytes: bytes} -> {:ok, bytes <> " "}
-      %{bytes: bytes} -> {:ok, bytes}
+      %{fault: "size", bytes: bytes} ->
+        {:ok, bytes <> " "}
+
+      %{bytes: bytes} ->
+        {:ok, bytes}
     end
   end
 
@@ -134,7 +149,8 @@ defmodule AshHooks.PayloadCustodyFixtures do
     repo = if sqlite?, do: OutboxFixtures.SQLiteRepo, else: OutboxFixtures.Postgres.Repo
 
     resources =
-      for name <- [Endpoint, Subscription, Delivery, EventLog, Emitter, Outbox, Domain], into: %{} do
+      for name <- [Endpoint, Subscription, Delivery, EventLog, Emitter, Outbox, Domain],
+          into: %{} do
         {name, Module.concat(namespace, name)}
       end
 
@@ -167,7 +183,7 @@ defmodule AshHooks.PayloadCustodyFixtures do
       quote do
         unquote(dsl) do
           table unquote(table)
-          repo unquote(repo)
+          repo(unquote(repo))
         end
       end
     end
@@ -318,6 +334,7 @@ defmodule AshHooks.PayloadCustodyFixtures do
             {unquote(resources[Emitter]), :changed},
             {unquote(resources[Emitter]), :changed_v2}
           ]
+
           delivery_routes default: nil
           payload_custody {unquote(Store), scope: "binding"}
           deduplication_horizon_seconds 3600

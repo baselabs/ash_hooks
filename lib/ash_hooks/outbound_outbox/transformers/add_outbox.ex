@@ -78,25 +78,27 @@ defmodule AshHooks.OutboundOutbox.Transformers.AddOutbox do
       {:fact_id, :string, [constraints: [max_length: 255, length_count: :bytes, trim?: false]]},
       {:event_type, AshHooks.Type.EventType, [allow_nil?: false]},
       {:version, :integer, [allow_nil?: false, constraints: [min: 1]]}
-    ] ++ storage ++ [
-      {:metadata, :map, [allow_nil?: false, default: %{}]},
-      {:format_version, :integer, [allow_nil?: false, default: 2]},
-      {:dispatch_source, :string, [allow_nil?: false]},
-      {:dispatch_route, :string, [allow_nil?: false]},
-      {:acceptance_token, :uuid, [allow_nil?: false]},
-      {:state, :atom,
-       [allow_nil?: false, default: :pending, constraints: [one_of: [:pending, :done, :failed]]]},
-      {:claim_token, :uuid, []},
-      {:lease_expires_at, :utc_datetime_usec, []},
-      {:attempts, :integer, [allow_nil?: false, default: 0]},
-      {:next_attempt_at, :utc_datetime_usec, [allow_nil?: false, default: &DateTime.utc_now/0]},
-      {:last_error, :string, [constraints: [max_length: 255]]},
-      {:completed_at, :utc_datetime_usec, []},
-      {:failed_at, :utc_datetime_usec, []},
-      {:inserted_at, :utc_datetime_usec, [allow_nil?: false, default: &DateTime.utc_now/0]},
-      {:updated_at, :utc_datetime_usec,
-       [allow_nil?: false, default: &DateTime.utc_now/0, update_default: &DateTime.utc_now/0]}
-    ]
+    ] ++
+      storage ++
+      [
+        {:metadata, :map, [allow_nil?: false, default: %{}]},
+        {:format_version, :integer, [allow_nil?: false, default: 2]},
+        {:dispatch_source, :string, [allow_nil?: false]},
+        {:dispatch_route, :string, [allow_nil?: false]},
+        {:acceptance_token, :uuid, [allow_nil?: false]},
+        {:state, :atom,
+         [allow_nil?: false, default: :pending, constraints: [one_of: [:pending, :done, :failed]]]},
+        {:claim_token, :uuid, []},
+        {:lease_expires_at, :utc_datetime_usec, []},
+        {:attempts, :integer, [allow_nil?: false, default: 0]},
+        {:next_attempt_at, :utc_datetime_usec, [allow_nil?: false, default: &DateTime.utc_now/0]},
+        {:last_error, :string, [constraints: [max_length: 255]]},
+        {:completed_at, :utc_datetime_usec, []},
+        {:failed_at, :utc_datetime_usec, []},
+        {:inserted_at, :utc_datetime_usec, [allow_nil?: false, default: &DateTime.utc_now/0]},
+        {:updated_at, :utc_datetime_usec,
+         [allow_nil?: false, default: &DateTime.utc_now/0, update_default: &DateTime.utc_now/0]}
+      ]
   end
 
   defp identity(state) do
@@ -214,8 +216,14 @@ defmodule AshHooks.OutboundOutbox.Transformers.AddOutbox do
       Keyword.update!(inputs, :accept, fn payload ->
         [:event_uuid, :fact_id, :event_type, :version] ++
           payload ++
-          [:metadata, :format_version, :dispatch_source, :dispatch_route, :acceptance_token,
-           :next_attempt_at]
+          [
+            :metadata,
+            :format_version,
+            :dispatch_source,
+            :dispatch_route,
+            :acceptance_token,
+            :next_attempt_at
+          ]
       end)
 
     [

@@ -167,30 +167,32 @@ defmodule AshHooks.OutboundDelivery.Transformers.AddDeliveryFields do
       {:fact_id, :string, [constraints: [max_length: 255, length_count: :bytes, trim?: false]]},
       {:payload_version, :integer, [constraints: [min: 1]]},
       {:event_type, AshHooks.Type.EventType, [allow_nil?: false]}
-    ] ++ storage ++ [
-      {:endpoint_id, :uuid, [allow_nil?: false]},
-      {:subscription_id, :uuid, []},
-      {:signing_mode, :atom, [constraints: [one_of: [:legacy, :dual, :standard]]]},
-      {:dispatch_source, :string,
-       [allow_nil?: false, default: "v1:direct:unbound", constraints: [max_length: 1024]]},
-      {:dispatch_route, :string,
-       [allow_nil?: false, default: "v1:route:unbound", constraints: [max_length: 1024]]},
-      {:status, :atom,
-       [
-         allow_nil?: false,
-         default: :pending,
-         constraints: [one_of: AshHooks.OutboundDelivery.statuses()]
-       ]},
-      {:attempts, :integer, [allow_nil?: false, default: 0]},
-      {:attempt_token, :uuid, [writable?: false]},
-      {:send_lease_expires_at, :utc_datetime_usec, [writable?: false]},
-      {:enqueue_token, :uuid, [writable?: false]},
-      {:enqueue_lease_expires_at, :utc_datetime_usec, [writable?: false]},
-      {:endpoint_snapshot, :map, [writable?: false]},
-      {:response_status, :integer, [writable?: false]},
-      {:response_snippet, :string, [writable?: false, constraints: [max_length: 2048]]},
-      {:last_error, :string, [constraints: [max_length: 255]]},
-      {:next_attempt_at, :utc_datetime_usec, [writable?: false]}
-    ]
+    ] ++
+      storage ++
+      [
+        {:endpoint_id, :uuid, [allow_nil?: false]},
+        {:subscription_id, :uuid, []},
+        {:signing_mode, :atom, [constraints: [one_of: [:legacy, :dual, :standard]]]},
+        {:dispatch_source, :string,
+         [allow_nil?: false, default: "v1:direct:unbound", constraints: [max_length: 1024]]},
+        {:dispatch_route, :string,
+         [allow_nil?: false, default: "v1:route:unbound", constraints: [max_length: 1024]]},
+        {:status, :atom,
+         [
+           allow_nil?: false,
+           default: :pending,
+           constraints: [one_of: AshHooks.OutboundDelivery.statuses()]
+         ]},
+        {:attempts, :integer, [allow_nil?: false, default: 0]},
+        {:attempt_token, :uuid, [writable?: false]},
+        {:send_lease_expires_at, :utc_datetime_usec, [writable?: false]},
+        {:enqueue_token, :uuid, [writable?: false]},
+        {:enqueue_lease_expires_at, :utc_datetime_usec, [writable?: false]},
+        {:endpoint_snapshot, :map, [writable?: false]},
+        {:response_status, :integer, [writable?: false]},
+        {:response_snippet, :string, [writable?: false, constraints: [max_length: 2048]]},
+        {:last_error, :string, [constraints: [max_length: 255]]},
+        {:next_attempt_at, :utc_datetime_usec, [writable?: false]}
+      ]
   end
 end

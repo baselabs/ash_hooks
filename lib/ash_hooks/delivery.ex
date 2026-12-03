@@ -1150,6 +1150,7 @@ defmodule AshHooks.Delivery do
   defp catalog_test_message(emitter, entity, endpoint, subscription, tenant, opts) do
     contracts = Payload.contracts(emitter, entity.name)
     occurred_at = Keyword.get_lazy(opts, :occurred_at, &DateTime.utc_now/0)
+
     metadata =
       if Storage.config(entity.deliveries, :delivery), do: opts[:metadata] || %{}, else: %{}
 
@@ -2349,7 +2350,14 @@ defmodule AshHooks.Delivery do
     end
   end
 
-  defp refresh_signing_headers(row, endpoint, config, tenant, bytes, %UnknownKey{ref: ref} = reason) do
+  defp refresh_signing_headers(
+         row,
+         endpoint,
+         config,
+         tenant,
+         bytes,
+         %UnknownKey{ref: ref} = reason
+       ) do
     with {:ok, {fresh, canonical}} <-
            AshHooks.Phase.run(
              config[:endpoints],
@@ -2362,7 +2370,8 @@ defmodule AshHooks.Delivery do
       snapshot = Map.merge(endpoint, Map.take(fresh, fields))
       refreshed_config = Keyword.put(config, :custody_tenant, canonical)
 
-      with {:ok, {headers, refs}} <- signing_headers(row, snapshot, refreshed_config, tenant, bytes),
+      with {:ok, {headers, refs}} <-
+             signing_headers(row, snapshot, refreshed_config, tenant, bytes),
            do: {:ok, snapshot, headers, refs}
     else
       true -> {:error, reason}

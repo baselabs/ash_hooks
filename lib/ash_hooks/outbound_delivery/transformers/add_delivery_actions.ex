@@ -103,7 +103,8 @@ defmodule AshHooks.OutboundDelivery.Transformers.AddDeliveryActions do
   defp dispatch_accept(state, payload, id_accepted) do
     accept =
       [:event_uuid, :fact_id, :payload_version, :event_type] ++
-        payload ++ [:endpoint_id, :subscription_id, :signing_mode, :dispatch_source, :dispatch_route]
+        payload ++
+        [:endpoint_id, :subscription_id, :signing_mode, :dispatch_source, :dispatch_route]
 
     accept = maybe_accept_id(id_accepted, accept)
 
