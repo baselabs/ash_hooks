@@ -659,7 +659,10 @@ defmodule AshHooks.Dispatcher do
         AshHooks.Phase.bulk(
           resource |> Ash.Query.do_filter(PrimaryKey.filter(row)) |> Ash.Query.do_filter(fence),
           tenant,
-          &Ash.bulk_update(&1, :mark_send_failed, %{error: error_string(reason), dead_letter?: true},
+          &Ash.bulk_update(
+            &1,
+            :mark_send_failed,
+            %{error: error_string(reason), dead_letter?: true},
             authorize?: false,
             return_records?: true,
             return_errors?: true,

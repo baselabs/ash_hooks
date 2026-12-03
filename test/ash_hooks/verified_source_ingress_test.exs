@@ -2381,7 +2381,10 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
           holder =
             Task.async(fn ->
               @owner_repo.transaction(fn ->
-                @owner_repo.query!("SELECT id FROM #{@table}_source WHERE tenant_id = 2 FOR UPDATE")
+                @owner_repo.query!(
+                  "SELECT id FROM #{@table}_source WHERE tenant_id = 2 FOR UPDATE"
+                )
+
                 send(owner, :second_enrollment_locked)
 
                 receive do
@@ -2393,7 +2396,11 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
           try do
             assert_receive :second_enrollment_locked, 4_000
             raw = Jason.encode!([member(20), member(10)])
-            request = %{batch_request(ctx, raw) | route_binding: route(:receipt_members, nil, nil)}
+
+            request = %{
+              batch_request(ctx, raw)
+              | route_binding: route(:receipt_members, nil, nil)
+            }
 
             assert {:ok, %BatchResult{admitted: 1, retryable: 1}} =
                      Ingress.ingest_batch(ctx.ledger, :receipt_members, raw, request)

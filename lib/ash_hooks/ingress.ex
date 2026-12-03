@@ -1480,7 +1480,9 @@ defmodule AshHooks.Ingress do
     receipt = %{delivery | payload: %{}}
 
     receipt =
-      if Map.has_key?(receipt, :verified_facts), do: %{receipt | verified_facts: nil}, else: receipt
+      if Map.has_key?(receipt, :verified_facts),
+        do: %{receipt | verified_facts: nil},
+        else: receipt
 
     {:ok, receipt}
   end

@@ -133,8 +133,12 @@ defmodule AshHooks.PayloadCustodyFixtures.Store do
 
   defp refuse_delete? do
     case Process.delete({__MODULE__, :deletes_until_refusal}) do
-      nil -> false
-      1 -> true
+      nil ->
+        false
+
+      1 ->
+        true
+
       remaining ->
         Process.put({__MODULE__, :deletes_until_refusal}, remaining - 1)
         false

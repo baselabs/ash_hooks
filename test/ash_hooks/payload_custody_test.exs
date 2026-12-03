@@ -651,13 +651,17 @@ for {module, sqlite?, host?} <- [
         key = %{org_id: tenant, event_uuid: event.id}
         assert PrimaryKey.map(logged) == key
         ref = logged.payload_ref
-        assert_receive {:store, ^ref, %{tenant: ^tenant, scope: ^scope, kind: :event_log, id: ^key}}
+
+        assert_receive {:store, ^ref,
+                        %{tenant: ^tenant, scope: ^scope, kind: :event_log, id: ^key}}
 
         assert {:ok, bytes} = Storage.fetch(logged, :event_log, tenant)
         assert TestPayload.body(bytes) == "body"
 
         other_tenant = if tenant == @tenant, do: "tenant-b", else: @tenant
-        {other_scope, other_event} = Enum.find(events, fn {candidate, _} -> candidate != scope end)
+
+        {other_scope, other_event} =
+          Enum.find(events, fn {candidate, _} -> candidate != scope end)
 
         for {row, wrong_tenant} <- [
               {logged, other_tenant},
@@ -684,7 +688,7 @@ for {module, sqlite?, host?} <- [
         if fault != :nontransactional do
           body =
             quote do
-              repo unquote(f.repo)
+              repo(unquote(f.repo))
               table "invalid_payload_custody"
             end
 
@@ -725,6 +729,7 @@ for {module, sqlite?, host?} <- [
               if fault == :custom_tenant,
                 do: quote(do: attribute(:org_id, CustodyTenantType))
             )
+
             unquote(if fault == :server_key, do: quote(do: integer_primary_key(:id)))
 
             unquote(
