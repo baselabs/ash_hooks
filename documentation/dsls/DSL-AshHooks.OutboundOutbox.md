@@ -31,9 +31,11 @@ column type. Subscription filters still use `jsonb`. The extension declares
 tenant-leading partial indexes on `next_attempt_at` for pending rows and
 `failed_at` for failed rows in the data layer's migration configuration.
 
-The upsert requires both INSERT and UPDATE grants and row
-security policies. Host hooks, notifiers, and database triggers may issue
-additional statements beyond publish's single package statement.
+Publishing reads the publication identity inside the caller's transaction.
+First acceptance uses two statements, the read and an upsert. A duplicate
+that already exists uses one statement. The upsert requires both INSERT and
+UPDATE grants and row security policies. Host hooks, notifiers, and database
+triggers may issue additional statements.
 
 Schedule `AshHooks.fanout_pending/3` separately for every tenant. The trigger
 only reduces latency. Raw repository transactions, returned notifications the
