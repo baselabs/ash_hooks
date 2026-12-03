@@ -10,10 +10,10 @@ defmodule AshHooks.Tenancy do
 
   * If none declares multitenancy, the tenant passes through unchanged.
   * If all declare attribute multitenancy on the same attribute with
-    `global?: false`, a tenant is required. Missing tenants return
-    `{:error, :tenant_required}`.
+    `global?: false`, a tenant is required and must resolve to the same
+    partition for each resource. Missing tenants return `{:error, :tenant_required}`.
   * Mixed declarations, different tenant attributes, context multitenancy,
-    or `global?: true` return `{:error, :tenancy_mismatch}`.
+    `global?: true`, and inconsistent tenant conversion each return `{:error, :tenancy_mismatch}`.
 
   Entry points supply every resource they read or write, including optional
   event-log and attempt-history resources. They reject missing or mismatched
@@ -34,6 +34,7 @@ defmodule AshHooks.Tenancy do
   """
   @spec resolve([module()], term()) :: {:ok, term()} | {:error, error()}
   def resolve(modules, tenant) do
+    modules = Enum.uniq(modules)
     declarations = Enum.map(modules, &declaration/1)
 
     cond do
@@ -44,7 +45,7 @@ defmodule AshHooks.Tenancy do
         {:error, :tenancy_mismatch}
 
       consistent_attribute_set?(declarations) ->
-        require_tenant(tenant)
+        check_tenant(modules, tenant)
 
       true ->
         {:error, :tenancy_mismatch}
@@ -65,8 +66,30 @@ defmodule AshHooks.Tenancy do
     end
   end
 
-  defp require_tenant(nil), do: {:error, :tenant_required}
-  defp require_tenant(tenant), do: {:ok, tenant}
+  defp check_tenant(_modules, nil), do: {:error, :tenant_required}
+  defp check_tenant([_module], tenant), do: {:ok, tenant}
+
+  defp check_tenant(modules, tenant) do
+    case modules |> Enum.map(&partition(&1, tenant)) |> Enum.uniq() do
+      [{:ok, {_key, _filter_value, stored_value}}] when not is_nil(stored_value) -> {:ok, tenant}
+      _partitions -> {:error, :tenancy_mismatch}
+    end
+  end
+
+  defp partition(resource, tenant) do
+    key = Ash.ToTenant.to_tenant(tenant, resource)
+    attribute = Info.attribute(resource, Info.multitenancy_attribute(resource))
+    {module, function, args} = Info.multitenancy_parse_attribute(resource)
+    parsed = apply(module, function, [key | args])
+
+    # Phases bind the converted key. Ash filters on the parsed value and
+    # applies the attribute's write constraints when persisting it.
+    with {:ok, filter_value} <- Ash.Type.cast_input(attribute.type, parsed, attribute.constraints),
+         {:ok, stored_value} <-
+           Ash.Type.apply_constraints(attribute.type, filter_value, attribute.constraints) do
+      {:ok, {key, filter_value, stored_value}}
+    end
+  end
 
   defp consistent_attribute_set?(declarations) do
     attributes = declarations |> Enum.map(& &1.attribute) |> Enum.uniq()

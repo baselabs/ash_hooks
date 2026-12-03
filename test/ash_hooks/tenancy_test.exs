@@ -54,7 +54,11 @@ defmodule AshHooks.TenancyTest do
     multitenancy do
       strategy(:attribute)
       attribute(:org_id)
+      parse_attribute({__MODULE__, :parse_tenant, []})
     end
+
+    def parse_tenant("routing_alias"), do: "org_b"
+    def parse_tenant(tenant), do: tenant
 
     actions do
       defaults([:read, :create, :update])
@@ -1637,6 +1641,44 @@ defmodule AshHooks.TenancyTest do
              Dispatcher.dispatch(AttrMismatchEmitter, :order_paid, event!("mismatch-2"),
                tenant: "org_a"
              )
+  end
+
+  test "dispatch rejects divergent tenant parsers before reading either partition" do
+    endpoint =
+      Ash.create!(Endpoint, %{url: "https://example.test/other", secret_ref: "other-key"},
+        authorize?: false,
+        tenant: "org_b"
+      )
+
+    Ash.create!(Subscription, %{event_types: ["*"], endpoint_id: endpoint.id},
+      authorize?: false,
+      tenant: "routing_alias"
+    )
+
+    assert Ash.get!(Endpoint, endpoint.id, authorize?: false, tenant: "routing_alias").org_id ==
+             "org_b"
+
+    test_pid = self()
+    handler = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        Repo.config()[:telemetry_prefix] ++ [:query],
+        fn _, _, _, _ -> if self() == test_pid, do: send(test_pid, handler) end,
+        nil
+      )
+
+    try do
+      assert {:error, :tenancy_mismatch} =
+               Dispatcher.dispatch(Emitter, :order_paid, event!("mismatch-parser"),
+                 tenant: "routing_alias"
+               )
+
+      refute_received ^handler
+    after
+      :telemetry.detach(handler)
+    end
   end
 
   test "global?: true anywhere in the set is :tenancy_mismatch (fail-closed disabled)" do
