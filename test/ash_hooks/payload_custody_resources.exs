@@ -306,6 +306,18 @@ defmodule AshHooks.PayloadCustodyFixtures do
 
   defp ledger(resources, layer, storage, kind, custody_opts) do
     {extension, table, options} = ledger_config(kind, {Store, custody_opts})
+    composite? = kind == EventLog
+    tenant = tenant(composite?)
+
+    event_key =
+      if composite? do
+        quote do
+          attribute :event_uuid, :string,
+            primary_key?: true,
+            allow_nil?: false,
+            constraints: [max_length: 255]
+        end
+      end
 
     quote do
       defmodule unquote(resources[kind]) do
@@ -315,10 +327,11 @@ defmodule AshHooks.PayloadCustodyFixtures do
           extensions: [unquote(extension)]
 
         unquote(storage.(table))
-        unquote(tenant())
+        unquote(tenant)
 
         attributes do
           timestamps()
+          unquote(event_key)
         end
 
         actions do
@@ -473,10 +486,10 @@ defmodule AshHooks.PayloadCustodyFixtures do
     end
   end
 
-  defp tenant do
+  defp tenant(primary_key? \\ false) do
     quote do
       attributes do
-        attribute :org_id, :string, allow_nil?: false
+        attribute :org_id, :string, allow_nil?: false, primary_key?: unquote(primary_key?)
       end
 
       multitenancy do

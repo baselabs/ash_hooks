@@ -72,15 +72,21 @@ defmodule AshHooks.OutboxAcceptance do
   defp create_tables(resources, owner, sqlite?) do
     Enum.each(resources, fn {_name, resource} ->
       table = table(resource)
+      attributes = Ash.Resource.Info.attributes(resource)
+      primary_key = Ash.Resource.Info.primary_key(resource)
 
       fields =
-        Enum.map_join(
-          Ash.Resource.Info.attributes(resource),
-          ", ",
-          &column(&1, resource == resources.outbox, sqlite?)
-        )
+        Enum.map(attributes, &column(&1, resource == resources.outbox, sqlite?))
 
-      owner.query!("CREATE TABLE #{table} (#{fields})")
+      columns =
+        if primary_key == [] do
+          fields
+        else
+          key_fields = Enum.map_join(primary_key, ", ", &"\"#{&1}\"")
+          fields ++ ["PRIMARY KEY (#{key_fields})"]
+        end
+
+      owner.query!("CREATE TABLE #{table} (#{Enum.join(columns, ", ")})")
     end)
 
     owner.query!(
@@ -128,7 +134,7 @@ defmodule AshHooks.OutboxAcceptance do
         do: "JSON",
         else: sql_type(Ash.Type.storage_type(attr.type, attr.constraints), sqlite?)
 
-    "\"#{attr.name}\" #{type}" <> if(attr.primary_key?, do: " PRIMARY KEY", else: "")
+    "\"#{attr.name}\" #{type}" <> if(attr.primary_key?, do: " NOT NULL", else: "")
   end
 
   defp cleanup(fixture) do

@@ -60,6 +60,7 @@ for {module, sqlite?, host?} <- [
     alias AshHooks.PayloadCustodyFixtures, as: Fixtures
     alias AshHooks.PayloadCustodyFixtures.{Signer, Store}
     alias AshHooks.Test.HttpReceiver
+    alias AshHooks.Test.{CustodyTenantType, Dsl}
     alias AshHooks.TestPayload
     alias Spark.Dsl.Transformer
 
@@ -600,6 +601,148 @@ for {module, sqlite?, host?} <- [
       assert_raise Spark.Error.DslError, ~r/host implementing store\/2/, fn ->
         Verifier.verify(invalid)
       end
+    end
+
+    test "a flow verifier refuses different custody options across ledgers", f do
+      declaration = AshHooks.Info.outbound(f.emitter, :changed)
+      unscoped = Module.concat(__MODULE__, UnscopedEventLog)
+
+      assert_raise Spark.Error.DslError, ~r/outbound ledgers must agree on payload_custody/, fn ->
+        Verifier.verify_flow!(
+          f.outbox,
+          [:outbox, :declarations],
+          %{declaration | events: unscoped},
+          f.outbox
+        )
+      end
+    end
+
+    test "custody ledger compilation refuses unbounded storage declarations", f do
+      for fault <- [:nontransactional, :custom_tenant, :server_key, :writable_field] do
+        module = Module.concat(__MODULE__, "InvalidCustody#{fault}")
+
+        on_exit(fn ->
+          :code.purge(module)
+          :code.delete(module)
+        end)
+
+        assert [{^module, errors}] =
+                 Dsl.errors(fn -> compile_invalid_ledger(module, f, fault) end)
+
+        assert Enum.any?(errors, fn error ->
+                 error.path == [:outbound_event, :payload_custody] and
+                   error.message =~ "requires a transactional ledger"
+               end),
+               inspect(fault)
+      end
+    end
+
+    test "custody binds exact bytes to both tenants, scopes, and composite event keys", f do
+      events =
+        for scope <- [@scope, "scope-2"] do
+          {scope, Cases.event(Ash.UUID.generate(), %{"binding" => scope})}
+        end
+
+      for tenant <- [@tenant, "tenant-b"], {scope, event} <- events do
+        assert {:ok, :accepted} = Cases.publish(f, event, tenant: tenant)
+        assert :done = AshHooks.fanout(f.outbox, event.id, tenant: tenant)
+
+        logged = Enum.find(Cases.rows(f, :event_log, tenant), &(&1.event_uuid == event.id))
+        key = %{org_id: tenant, event_uuid: event.id}
+        assert PrimaryKey.map(logged) == key
+        ref = logged.payload_ref
+        assert_receive {:store, ^ref, %{tenant: ^tenant, scope: ^scope, kind: :event_log, id: ^key}}
+
+        assert {:ok, bytes} = Storage.fetch(logged, :event_log, tenant)
+        assert TestPayload.body(bytes) == "body"
+
+        other_tenant = if tenant == @tenant, do: "tenant-b", else: @tenant
+        {other_scope, other_event} = Enum.find(events, fn {candidate, _} -> candidate != scope end)
+
+        for {row, wrong_tenant} <- [
+              {logged, other_tenant},
+              {%{logged | org_id: other_tenant}, tenant},
+              {%{logged | event_uuid: other_event.id}, tenant},
+              {%{logged | payload_scope: other_scope}, tenant}
+            ] do
+          assert {:error, :payload_custody_missing} = Storage.fetch(row, :event_log, wrong_tenant)
+        end
+      end
+
+      assert Enum.count(Store.rows(f), &(&1.kind == "event_log")) == 4
+    end
+
+    defp compile_invalid_ledger(module, f, fault) do
+      layer =
+        if fault == :nontransactional,
+          do: Ash.DataLayer.Ets,
+          else: Ash.DataLayer.data_layer(f.event_log)
+
+      dsl = if @sqlite?, do: :sqlite, else: :postgres
+
+      storage =
+        if fault != :nontransactional do
+          body =
+            quote do
+              repo unquote(f.repo)
+              table "invalid_payload_custody"
+            end
+
+          {dsl, [], [[do: body]]}
+        end
+
+      tenancy =
+        if fault == :custom_tenant do
+          quote do
+            multitenancy do
+              strategy :attribute
+              attribute :org_id
+            end
+          end
+        end
+
+      payload_ref_opts =
+        Storage.attributes({Store, []}, :payload)
+        |> Enum.find_value(fn
+          {:payload_ref, :string, opts} -> Keyword.put(opts, :writable?, true)
+          _ -> nil
+        end)
+
+      definition =
+        quote do
+          use Ash.Resource,
+            domain: unquote(ResourceInfo.domain(f.event_log)),
+            data_layer: unquote(layer),
+            extensions: [AshHooks.OutboundEvent]
+
+          unquote(storage)
+          unquote(tenancy)
+
+          attributes do
+            timestamps()
+
+            unquote(
+              if fault == :custom_tenant,
+                do: quote(do: attribute(:org_id, CustodyTenantType))
+            )
+            unquote(if fault == :server_key, do: quote(do: integer_primary_key(:id)))
+
+            unquote(
+              if fault == :writable_field,
+                do: quote(do: attribute(:payload_ref, :string, unquote(payload_ref_opts)))
+            )
+          end
+
+          actions do
+            defaults [:read]
+          end
+
+          outbound_event do
+            payload_custody {unquote(Store), []}
+          end
+        end
+
+      Module.create(module, definition, Macro.Env.location(__ENV__))
     end
 
     defp event, do: Cases.event(Ash.UUID.generate(), @metadata)
