@@ -339,7 +339,7 @@ defmodule AshHooks.Outbox do
   defp claim(row, tenant, host_binding) do
     time = now()
     token = Ash.UUID.generate()
-    lease = DateTime.add(time, option(row.__struct__, :fanout_lease_seconds), :second)
+    lease = lease_expiry(row, time)
 
     row
     |> owned_query()
@@ -368,36 +368,70 @@ defmodule AshHooks.Outbox do
     owner = self()
     binding = RepoBinding.capture_child(dispatch_resources(row.__struct__), host_binding)
 
-    reply = Process.alias([:reply])
+    reply = Process.alias()
     {pid, monitor} = spawn_monitor(fn -> run_child(owner, reply, binding, row, tenant) end)
-
     timeout = option(row.__struct__, :fanout_timeout)
 
-    result =
-      await_runner(reply, monitor, timeout, fn ->
-        Process.exit(pid, :kill)
-
-        # Keep the publication claim until the runner has stopped.
-        receive do
-          {:DOWN, ^monitor, :process, ^pid, _reason} -> :ok
-        end
-
-        # A runner's reply arrives before its DOWN.
-        await_runner(reply, monitor, 0, fn -> {:error, :fanout_timeout} end)
-      end)
+    result = await_runner({pid, monitor, reply}, row, tenant, timeout)
 
     Process.unalias(reply)
     Process.demonitor(monitor, [:flush])
 
-    complete(row, tenant, result)
+    # A progress report can have arrived while stopping a timed-out runner.
+    receive do
+      {^reply, :progress} -> :ok
+    after
+      0 -> :ok
+    end
+
+    case result do
+      :stale -> stale_claim(row, tenant)
+      {:renewal_failed, reason} -> {:error, {:publication_transition_failed, reason}}
+      other -> complete(row, tenant, other)
+    end
   end
 
-  defp await_runner(reply, monitor, timeout, on_timeout) do
+  defp await_runner({pid, monitor, reply} = runner, row, tenant, timeout) do
     receive do
-      {^reply, result} -> result
-      {:DOWN, ^monitor, :process, _pid, _reason} -> {:error, :fanout_crashed}
+      {^reply, :progress} ->
+        with {:ok, %{lease_expires_at: lease} = renewed} <- renew(row, tenant),
+             :gt <- DateTime.compare(lease, now()) do
+          send(pid, {reply, :continue})
+          await_runner(runner, renewed, tenant, timeout)
+        else
+          {:error, reason} ->
+            stop_runner(pid, monitor)
+            {:renewal_failed, reason}
+
+          _expired_or_replaced ->
+            stop_runner(pid, monitor)
+            :stale
+        end
+
+      {^reply, :result, result} ->
+        result
+
+      {:DOWN, ^monitor, :process, ^pid, _reason} ->
+        {:error, :fanout_crashed}
     after
-      timeout -> on_timeout.()
+      timeout ->
+        stop_runner(pid, monitor)
+
+        # A runner's result arrives before its DOWN.
+        receive do
+          {^reply, :result, result} -> result
+        after
+          0 -> {:error, :fanout_timeout}
+        end
+    end
+  end
+
+  defp stop_runner(pid, monitor) do
+    Process.exit(pid, :kill)
+
+    # Keep the publication claim until the runner has stopped.
+    receive do
+      {:DOWN, ^monitor, :process, ^pid, _reason} -> :ok
     end
   end
 
@@ -413,10 +447,19 @@ defmodule AshHooks.Outbox do
 
     result =
       with :ok <- RepoBinding.install_child(binding) do
-        safely(fn -> dispatch(row, tenant) end)
+        safely(fn -> dispatch(row, tenant, fn -> report_progress(reply) end) end)
       end
 
-    send(reply, {reply, result})
+    send(reply, {reply, :result, result})
+  end
+
+  defp report_progress(reply) do
+    send(reply, {reply, :progress})
+
+    # A page only starts after the owner has extended its live claim.
+    receive do
+      {^reply, :continue} -> :ok
+    end
   end
 
   defp guard(owner, runner, reply) do
@@ -445,14 +488,18 @@ defmodule AshHooks.Outbox do
     [resource | resources]
   end
 
-  defp dispatch(row, tenant) do
+  defp dispatch(row, tenant, progress) do
     with {:ok, emitter, name, _entity, _endpoint} <- stored_declaration(row),
          message = Message.publication(row, row.metadata),
          {:ok, decoded_base} <- publication_source(row, message, Payload.contracts(emitter, name)),
          {:ok, callback} <- stored_route(row) do
-      AshHooks.Dispatcher.dispatch_publication(emitter, name, message, decoded_base,
-        tenant: tenant,
-        enqueue: callback
+      AshHooks.Dispatcher.dispatch_publication(
+        emitter,
+        name,
+        message,
+        decoded_base,
+        [tenant: tenant, enqueue: callback],
+        progress
       )
     end
   end
@@ -522,19 +569,22 @@ defmodule AshHooks.Outbox do
     end
   end
 
-  defp transition(row, tenant, action, input, outcome) do
+  defp renew(row, tenant) do
     time = now()
+    input = %{claim_token: row.claim_token, lease_expires_at: lease_expiry(row, time)}
+    update(live_claim_query(row, time), :renew, input, tenant)
+  end
 
+  defp lease_expiry(row, time),
+    do: DateTime.add(time, option(row.__struct__, :fanout_lease_seconds), :second)
+
+  defp transition(row, tenant, action, input, outcome) do
     row
-    |> owned_query()
-    |> Ash.Query.filter(
-      state == :pending and claim_token == ^row.claim_token and lease_expires_at > ^time
-    )
+    |> live_claim_query(now())
     |> update(action, Map.put(input, :claim_token, row.claim_token), tenant)
     |> case do
       {:ok, nil} ->
-        emit(:claim, row, :stale, tenant)
-        :stale
+        stale_claim(row, tenant)
 
       {:ok, updated} ->
         {status, reason} = if is_tuple(outcome), do: outcome, else: {outcome, updated.last_error}
@@ -544,6 +594,19 @@ defmodule AshHooks.Outbox do
       {:error, reason} ->
         {:error, {:publication_transition_failed, reason}}
     end
+  end
+
+  defp live_claim_query(row, time) do
+    row
+    |> owned_query()
+    |> Ash.Query.filter(
+      state == :pending and claim_token == ^row.claim_token and lease_expires_at > ^time
+    )
+  end
+
+  defp stale_claim(row, tenant) do
+    emit(:claim, row, :stale, tenant)
+    :stale
   end
 
   def fanout_pending(resource, batch_size, opts) do

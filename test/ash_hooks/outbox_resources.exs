@@ -85,13 +85,25 @@ end
 
 defmodule AshHooks.OutboxFixtures.SubscriptionPreparation do
   use Ash.Resource.Preparation
+  alias Ash.Query
 
   def prepare(query, _opts, _context) do
     case Application.get_env(:ash_hooks, :outbox_read_failure) do
       :raise -> raise "subscription preparation failed"
       :throw -> throw(:subscription_preparation_failed)
-      _other -> query
+      _other -> probe_page(query, Application.get_env(:ash_hooks, :outbox_page_probe))
     end
+  end
+
+  defp probe_page(query, nil), do: query
+
+  defp probe_page(query, {limit, delay}) do
+    query
+    |> Query.page(limit: limit)
+    |> Query.after_action(fn _query, rows ->
+      Process.sleep(delay)
+      {:ok, rows}
+    end)
   end
 end
 
@@ -252,7 +264,15 @@ defmodule AshHooks.OutboxFixtures.SQLite.Subscription do
 
   actions do
     default_accept :*
-    defaults [:read, :create, :update]
+    defaults [:create, :update]
+
+    read :read do
+      primary? true
+
+      pagination do
+        offset? true
+      end
+    end
   end
 
   preparations do
@@ -644,7 +664,15 @@ defmodule AshHooks.OutboxFixtures.Postgres.Subscription do
 
   actions do
     default_accept :*
-    defaults [:read, :create, :update]
+    defaults [:create, :update]
+
+    read :read do
+      primary? true
+
+      pagination do
+        offset? true
+      end
+    end
   end
 
   preparations do

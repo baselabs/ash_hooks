@@ -79,12 +79,12 @@ defmodule AshHooks.OutboundOutbox do
         type: :pos_integer,
         default: 25_000,
         doc:
-          "Runner deadline in milliseconds. Must be below the lease; the runner is killed at this deadline."
+          "Maximum milliseconds without a completed fanout page, including delivery admissions. Must be below the lease."
       ],
       fanout_lease_seconds: [
         type: :pos_integer,
         default: 30,
-        doc: "Claim lease in seconds. There is no renewal."
+        doc: "Claim lease in seconds. The owner renews it after each completed fanout page."
       ],
       fanout_max_attempts: [
         type: :pos_integer,

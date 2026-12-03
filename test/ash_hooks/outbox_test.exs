@@ -1121,6 +1121,69 @@ for {module, namespace} <- [
       assert [%{id: ^id, payload: ^bytes, payload_version: 1}] = Cases.rows(f, :delivery)
     end
 
+    test "completed pages renew fanout across the timeout and the original lease", f do
+      Application.put_env(:ash_hooks, :outbox_page_probe, {1, 600})
+      on_exit(fn -> Application.delete_env(:ash_hooks, :outbox_page_probe) end)
+
+      for pages <- [2, 4] do
+        Cases.endpoint(f)
+        Cases.endpoint(f)
+        event = Cases.event()
+        assert {:ok, :accepted} = Cases.publish(f, event)
+
+        assert :done = Cases.fanout(f, event.id)
+        assert %{state: :done, attempts: 1} = Cases.publication(f, event.id)
+        assert Enum.count(Cases.rows(f, :delivery), &(&1.event_uuid == event.id)) == pages
+      end
+    end
+
+    test "a replaced claim stops fanout at the first page boundary", f do
+      endpoints = for _ <- 1..3, do: Cases.endpoint(f, pinned_payload_version: 1)
+      event = Cases.event()
+      assert {:ok, :accepted} = Cases.publish(f, event)
+
+      Application.put_env(:ash_hooks, :outbox_page_probe, {2, 0})
+      Application.put_env(:ash_hooks, :outbox_variant_observer, self())
+
+      on_exit(fn ->
+        Application.delete_env(:ash_hooks, :outbox_page_probe)
+        Application.delete_env(:ash_hooks, :outbox_variant_observer)
+      end)
+
+      fanout = Task.async(fn -> Cases.fanout(f, event.id) end)
+      assert_receive {:outbox_variant_ready, runner}, 5_000
+      monitor = Process.monitor(runner)
+
+      new_claim = Ash.UUID.generate()
+
+      Cases.set(f, event.id,
+        claim_token: new_claim,
+        lease_expires_at: DateTime.add(DateTime.utc_now(), 5)
+      )
+
+      send(runner, :insert_delivery)
+
+      assert :stale = Task.await(fanout, 5_000)
+      assert_receive {:DOWN, ^monitor, :process, ^runner, :killed}
+      refute_received {:outbox_variant_ready, ^runner}
+      assert %{state: :pending, claim_token: ^new_claim} = Cases.publication(f, event.id)
+      first_endpoint = endpoints |> Enum.map(& &1.id) |> Enum.min()
+      assert [%{endpoint_id: ^first_endpoint}] = Cases.rows(f, :delivery)
+    end
+
+    test "fanout times out when a single page makes no progress", f do
+      Cases.endpoint(f)
+      event = Cases.event()
+      assert {:ok, :accepted} = Cases.publish(f, event)
+
+      Application.put_env(:ash_hooks, :outbox_page_probe, {1, 1_200})
+      on_exit(fn -> Application.delete_env(:ash_hooks, :outbox_page_probe) end)
+
+      assert {:pending, :fanout_timeout} = Cases.fanout(f, event.id)
+      assert %{state: :pending, attempts: 1} = Cases.publication(f, event.id)
+      assert [] = Cases.rows(f, :delivery)
+    end
+
     @tag :real_receiver
     test "pause leaves a selected fanout eligible and suppresses the next publication", f do
       session = RealReceiver.open!()

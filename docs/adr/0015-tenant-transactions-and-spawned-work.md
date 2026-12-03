@@ -89,8 +89,10 @@ reads, event-log recording, delivery writes, admission fences and final outbox
 transitions each use bounded tenant phases. Payload builders and enqueue
 callbacks run outside those phases. The generated worker opens its own bounded
 tenant phase for durable queue insertion, as it does for immediate dispatch.
-The fanout runner has an owned monitor and a deadline below its lease; expiry
-kills it. Finish, release and park require the complete key, tenant, ownership,
+The fanout runner has an owned monitor and a no-progress deadline below its
+lease. The owner renews the lease after each completed page before the runner
+can start another page. Deadline expiry or loss of the claim stops the runner.
+Renew, finish, release and park require the complete key, tenant, ownership,
 claim token and live lease. A stale runner emits no result event.
 
 ## Consequences

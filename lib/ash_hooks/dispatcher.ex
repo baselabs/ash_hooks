@@ -88,6 +88,8 @@ defmodule AshHooks.Dispatcher do
   alias AshHooks.Type.EventType
   alias Spark.Dsl.Extension
 
+  @fanout_page_size 100
+
   @typedoc """
   The dispatch result contract (public since 1.2.0): one map per endpoint.
   """
@@ -136,20 +138,21 @@ defmodule AshHooks.Dispatcher do
   @spec dispatch(module(), atom(), Event.t() | term(), keyword()) ::
           {:ok, [dispatch_result()]} | {:error, term()}
   def dispatch(resource, name, event, opts \\ []),
-    do: dispatch_event(resource, name, event, opts, :fact)
+    do: dispatch_event(resource, name, event, opts, :fact, nil)
 
   @doc false
-  def dispatch_publication(resource, name, message, decoded_base, opts),
+  def dispatch_publication(resource, name, message, decoded_base, opts, progress),
     do:
       dispatch_event(
         resource,
         name,
         message,
         Keyword.put(opts, :outbox_admission?, true),
-        {:wire, decoded_base}
+        {:wire, decoded_base},
+        progress
       )
 
-  defp dispatch_event(resource, name, event, opts, identity) do
+  defp dispatch_event(resource, name, event, opts, identity, progress) do
     contracts = AshHooks.Payload.contracts(resource, name)
 
     with {:ok, entity} <- fetch_outbound(resource, name),
@@ -164,8 +167,13 @@ defmodule AshHooks.Dispatcher do
            ),
          {:ok, message, decoded_base} <-
            represent(identity, event, entity, contracts, deliv_mod, tenant),
-         {:ok, matches, error_entries} <-
-           match_subscriptions(entity, endpoint_mod, message, tenant) do
+         keys = Enum.uniq([:endpoint_id | Ash.Resource.Info.primary_key(subs_mod)]),
+         query =
+           subs_mod
+           |> Query.select(message, entity.wildcard)
+           |> Ash.Query.sort(keys)
+           |> Ash.Query.limit(@fanout_page_size),
+         {:ok, page} <- read_page(query, tenant) do
       binding = %{
         source: OutboundBinding.source(resource, name, endpoint_mod),
         route: route,
@@ -175,15 +183,15 @@ defmodule AshHooks.Dispatcher do
 
       record_dispatched_event(entity, message, binding.source, tenant)
 
-      results =
-        matches
-        |> Enum.group_by(fn {subscription, _endpoint} -> subscription.endpoint_id end)
-        |> Enum.sort_by(fn {endpoint_id, _matches} -> endpoint_id end)
-        |> Enum.map(fn {_endpoint_id, pairs} ->
+      admit = fn subscriptions, acc ->
+        subscriptions
+        |> Enum.filter(&(subscription_match(&1, message, entity.wildcard, :all) == :match))
+        |> resolve_group(endpoint_mod, tenant, acc, fn pairs ->
           dispatch_one(deliv_mod, message, pairs, opts, entity, binding, tenant)
         end)
+      end
 
-      {:ok, error_entries ++ results}
+      dispatch_pages(query, Enum.reverse(keys), tenant, page, admit, progress, {nil, {[], []}})
     end
   end
 
@@ -669,19 +677,6 @@ defmodule AshHooks.Dispatcher do
     end
   end
 
-  defp match_subscriptions(entity, endpoint_mod, event, tenant) do
-    query = Query.select(entity.subscriptions, event, entity.wildcard)
-
-    with {:ok, subscriptions} <- read_subscriptions(query, tenant) do
-      {matches, error_entries} =
-        subscriptions
-        |> Enum.filter(&(subscription_match(&1, event, entity.wildcard, :all) == :match))
-        |> resolve_endpoints(endpoint_mod, tenant)
-
-      {:ok, matches, error_entries}
-    end
-  end
-
   defp subscription_match(subscription, event, policy, coverage) do
     pausable? =
       Extension.get_opt(subscription.__struct__, [:subscription], :pausable, :off) == :on
@@ -753,9 +748,7 @@ defmodule AshHooks.Dispatcher do
   end
 
   defp read_subscriptions(query, tenant) do
-    case AshHooks.Contention.run(fn ->
-           AshHooks.Phase.run(query, tenant, &Ash.read(&1, authorize?: false, tenant: tenant))
-         end) do
+    case read_page(query, tenant) do
       {:ok, subscriptions} -> collect_pages(subscriptions, [], query.resource, tenant)
       {:error, error} -> {:error, error}
     end
@@ -778,21 +771,55 @@ defmodule AshHooks.Dispatcher do
   defp collect_pages(subscriptions, [], _resource, _tenant) when is_list(subscriptions),
     do: {:ok, subscriptions}
 
-  # Endpoint resolution distinguishes three outcomes per subscription
-  # : an ENABLED endpoint matches; a gone or disabled
-  # one is SKIPPED by design (no row, no entry); a READ ERROR is surfaced as a per-endpoint :endpoint_error result,
-  # never silently conflated with gone, or a transient blip would drop the
-  # event with nothing recorded and nothing re-drivable.
-  defp resolve_endpoints(subscriptions, endpoint_mod, tenant) do
-    subscriptions
-    |> Enum.reduce({[], []}, fn subscription, {matches, errors} ->
-      case resolve_endpoint(endpoint_mod, subscription.endpoint_id, tenant) do
-        {:match, endpoint} -> {[{subscription, endpoint} | matches], errors}
-        :skip -> {matches, errors}
-        {:error, reason} -> {matches, [entry(subscription, reason) | errors]}
+  defp dispatch_pages(query, keys, tenant, page, admit, progress, state) do
+    {rows, more?} = page_rows(page, @fanout_page_size)
+
+    {carry, acc} =
+      rows
+      |> Enum.chunk_by(& &1.endpoint_id)
+      |> Enum.reduce(state, fn [first | _] = group, {carry, acc} ->
+        case carry do
+          {id, prior} when id == first.endpoint_id ->
+            {{id, Enum.reverse(group, prior)}, acc}
+
+          _ ->
+            {{first.endpoint_id, Enum.reverse(group)}, admit_group(carry, acc, admit)}
+        end
+      end)
+
+    if more? do
+      if progress, do: progress.()
+
+      with {:ok, next} <- read_page(after_key(query, keys, List.last(rows)), tenant) do
+        dispatch_pages(query, keys, tenant, next, admit, progress, {carry, acc})
       end
-    end)
-    |> then(fn {matches, errors} -> {Enum.reverse(matches), Enum.reverse(errors)} end)
+    else
+      {errors, results} = admit_group(carry, acc, admit)
+      if progress, do: progress.()
+      {:ok, Enum.reverse(errors, Enum.reverse(results))}
+    end
+  end
+
+  # The trailing group may continue on the next page. Keep its rows in
+  # reverse order until its end so it needs only one endpoint resolution.
+  defp admit_group(nil, acc, _admit), do: acc
+  defp admit_group({_id, rows}, acc, admit), do: admit.(Enum.reverse(rows), acc)
+
+  defp resolve_group([], _endpoint_mod, _tenant, acc, _dispatch), do: acc
+
+  defp resolve_group([first | _] = subscriptions, endpoint_mod, tenant, {errors, results}, dispatch) do
+    case resolve_endpoint(endpoint_mod, first.endpoint_id, tenant) do
+      {:match, endpoint} ->
+        pairs = Enum.map(subscriptions, &{&1, endpoint})
+        {errors, [dispatch.(pairs) | results]}
+
+      :skip ->
+        {errors, results}
+
+      {:error, reason} ->
+        errors = Enum.reduce(subscriptions, errors, &[entry(&1, reason) | &2])
+        {errors, results}
+    end
   end
 
   # A cross-tenant endpoint_id resolves NotFound under the dispatch's
@@ -998,18 +1025,11 @@ defmodule AshHooks.Dispatcher do
   end
 
   defp reconcile_pages(query, reversed_keys, cursor, tenant, acc, reconcile) do
-    result =
-      AshHooks.Contention.run(fn ->
-        AshHooks.Phase.run(
-          after_recovery_cursor(query, reversed_keys, cursor),
-          tenant,
-          &Ash.read(&1, authorize?: false, tenant: tenant)
-        )
-      end)
+    result = read_page(after_key(query, reversed_keys, cursor), tenant)
 
     case result do
       {:ok, page} ->
-        {rows, more?} = recovery_page(page)
+        {rows, more?} = page_rows(page, @reconcile_page_size)
         acc = Enum.reduce(rows, acc, fn row, acc -> [reconcile.(row) | acc] end)
 
         if more? do
@@ -1027,14 +1047,20 @@ defmodule AshHooks.Dispatcher do
     end
   end
 
-  defp recovery_page(%{results: rows, more?: more?}), do: {rows, more?}
-  defp recovery_page(rows) when is_list(rows), do: {rows, length(rows) == @reconcile_page_size}
+  defp read_page(query, tenant) do
+    AshHooks.Contention.run(fn ->
+      AshHooks.Phase.run(query, tenant, &Ash.read(&1, authorize?: false, tenant: tenant))
+    end)
+  end
 
-  # Enqueue may remove rows from the candidate set. Advance by the full key
-  # even when the host's primary read action only offers offset pagination.
-  defp after_recovery_cursor(query, _keys, nil), do: query
+  defp page_rows(%{results: rows, more?: more?}, _limit), do: {rows, more?}
+  defp page_rows(rows, limit) when is_list(rows), do: {rows, length(rows) == limit}
 
-  defp after_recovery_cursor(query, reversed_keys, row) do
+  # Pause and enqueue can remove rows from their candidate sets. Advance by
+  # the full sort key even when a host action only offers offset pagination.
+  defp after_key(query, _keys, nil), do: query
+
+  defp after_key(query, reversed_keys, row) do
     predicate =
       Enum.reduce(reversed_keys, false, fn key, tail ->
         field = Ash.Expr.ref(key)

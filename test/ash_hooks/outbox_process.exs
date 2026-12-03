@@ -33,7 +33,9 @@ defmodule AshHooks.OutboxProcess do
     count = Process.get(:outbox_builder_calls, 0) + 1
     Process.put(:outbox_builder_calls, count)
 
-    if observer = Process.get(:outbox_variant_observer) do
+    if observer =
+         Process.get(:outbox_variant_observer) ||
+           Application.get_env(:ash_hooks, :outbox_variant_observer) do
       send(observer, {:outbox_variant_ready, self()})
 
       receive do

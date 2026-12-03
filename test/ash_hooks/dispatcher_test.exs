@@ -679,6 +679,51 @@ defmodule AshHooks.DispatcherTest do
       assert length(delivery_rows()) == 5
     end
 
+    test "fanout resolves each endpoint once and keeps the winner across subscription pages" do
+      endpoint = endpoint!()
+      other = endpoint!()
+
+      subscriptions = for _ <- 1..3, do: subscription!(endpoint.id)
+      subscription!(other.id)
+
+      winner = Enum.min_by(subscriptions, & &1.id)
+      endpoint_id = endpoint.id
+      winner_id = winner.id
+      unpaged = event!()
+      paged = event!()
+
+      assert {:ok, original} = Dispatcher.dispatch(Emitter, :order_paid, unpaged)
+      assert %{subscription_id: ^winner_id} = Enum.find(original, &(&1.endpoint_id == endpoint_id))
+
+      handler = make_ref()
+      owner = self()
+      prefix = Repo.config()[:telemetry_prefix] || [:ash_hooks, :test, :repo]
+
+      :ok =
+        :telemetry.attach(
+          handler,
+          prefix ++ [:query],
+          fn _, _, %{query: sql}, _ ->
+            if self() == owner and String.contains?(sql, ~s(FROM "#{@endpoints}")) do
+              send(owner, handler)
+            end
+          end,
+          nil
+        )
+
+      try do
+        assert {:ok, results} = Dispatcher.dispatch(PagedEmitter, :order_paid, paged)
+        assert length(results) == 2
+        assert %{subscription_id: ^winner_id} = Enum.find(results, &(&1.endpoint_id == endpoint_id))
+
+        assert_received ^handler
+        assert_received ^handler
+        refute_received ^handler
+      after
+        :telemetry.detach(handler)
+      end
+    end
+
     test "\"*\" default receives every event type" do
       ep = endpoint!()
       subscription!(ep.id)

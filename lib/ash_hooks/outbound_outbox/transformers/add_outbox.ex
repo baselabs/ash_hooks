@@ -185,6 +185,12 @@ defmodule AshHooks.OutboundOutbox.Transformers.AddOutbox do
         )
       ),
       update(
+        :renew,
+        [claim_token: :uuid, lease_expires_at: :utc_datetime_usec],
+        [],
+        live_filter()
+      ),
+      update(
         :finish,
         [claim_token: :uuid, completed_at: :utc_datetime_usec],
         [
@@ -225,9 +231,9 @@ defmodule AshHooks.OutboundOutbox.Transformers.AddOutbox do
   end
 
   defp update(name, args, changes, filter) do
-    # Claim tokens fence transitions, but are not overwritten by finish/release/park.
+    # Only the initial claim writes its token. Other actions use it as a fence.
     writes =
-      if name in [:finish, :release, :park], do: Keyword.delete(args, :claim_token), else: args
+      if name == :claim, do: args, else: Keyword.delete(args, :claim_token)
 
     {:update, name,
      [
