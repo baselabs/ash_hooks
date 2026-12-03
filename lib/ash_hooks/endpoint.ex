@@ -242,8 +242,9 @@ defmodule AshHooks.Endpoint do
   `{:ok, endpoint, disclosure}`: a `whsec_` secret for v1, a `whpk_` public half
   for v1a, or the exact raw key bytes for legacy. Import and byte rolls return
   `{:ok, endpoint}`. Never persist, log, or emit the one-time disclosure.
-  Custody issuance refuses enclosing transactions with `:inside_transaction`;
-  an issue lost to the registry sweep returns `:key_issue_expired`.
+  Custody issuance refuses enclosing transactions with `:inside_transaction`.
+  Attachment returns `:key_issue_expired` when the issue exceeds the registry's
+  `:issue_timeout` or the sweep has already retired it.
 
   Other options:
   `:slot` (`:standard` by default, or `:legacy` with `legacy_key_lifecycle :on`),
