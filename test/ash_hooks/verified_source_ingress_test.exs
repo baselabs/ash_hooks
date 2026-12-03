@@ -2198,6 +2198,28 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
           :ok
         end
 
+        test "refuses single handling inside a transaction that can roll back the receipt", ctx do
+          Process.put(:receipt_signing_material, ctx.material)
+          raw = Jason.encode!(%{"id" => "same", "type" => "orders", "receipt_test" => "body"})
+
+          options = %{
+            headers: [{"x-signature", signature(ctx, raw)}],
+            tenant: 1,
+            scope: %{topic: "orders"}
+          }
+
+          assert {:error, :caller_rollback} =
+                   Phase.run(ctx.ledger, 1, fn ->
+                     result = ingest(ctx, :receipt_single, raw, options)
+                     send(self(), {:ingress_result, result})
+                     Phase.rollback(ctx.ledger, :caller_rollback)
+                   end)
+
+          assert_received {:ingress_result, {:error, %KeyUnavailable{}}}
+          refute_received {:receipt_handled, _, _}
+          assert receipts(ctx, 1) == []
+        end
+
         test "single retries use the signed request; different bytes and reaping cannot drive it",
              ctx do
           Process.put(:receipt_signing_material, ctx.material)

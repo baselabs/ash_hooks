@@ -775,10 +775,23 @@ defmodule AshHooks.Ingress do
   end
 
   defp ingest(resource, name, raw_body, ctx, resolution, started) do
-    with {:ok, ctx} <- preflight_tenant(resource, name, ctx),
+    with :ok <- preflight_single_transaction(resource, name),
+         {:ok, ctx} <- preflight_tenant(resource, name, ctx),
          {:ok, env} <- resolve_and_verify(resource, name, raw_body, ctx, resolution, started),
          {:ok, created?, delivery} <- admit_verified(resource, env) do
       drive(resource, env, delivery, created?)
+    end
+  end
+
+  defp preflight_single_transaction(resource, name) do
+    case Info.inbound(resource, name) do
+      %{payload_retention: :none, source_record: source} ->
+        with {:error, reason} <- VerificationKeys.outside_transaction(resource, source) do
+          {:error, Errors.from_reason(reason, provider: name)}
+        end
+
+      _ ->
+        :ok
     end
   end
 

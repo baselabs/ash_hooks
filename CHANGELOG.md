@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Refuse receipt-only single ingress inside a caller transaction that could roll back its receipt.
+
 ## [4.3.0] - 2026-12-03
 
 ### Added
