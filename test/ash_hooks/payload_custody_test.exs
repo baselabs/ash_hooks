@@ -60,8 +60,7 @@ for {module, sqlite?, host?} <- [
     alias AshHooks.PayloadCustodyFixtures.{Signer, Store}
     alias AshHooks.PrimaryKey
     alias AshHooks.Signing
-    alias AshHooks.Test.HttpReceiver
-    alias AshHooks.Test.{CustodyTenantType, Dsl}
+    alias AshHooks.Test.{CustodyTenantType, Dsl, HttpReceiver}
     alias AshHooks.TestPayload
     alias Spark.Dsl.Transformer
 
