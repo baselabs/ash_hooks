@@ -72,27 +72,26 @@ defmodule AshHooks.ReconcileTest do
           default_limit(200)
         end
 
-        prepare fn query, _context ->
-          if Process.get(:small_recovery_pages) do
-            Ash.Query.page(query, limit: 2)
-          else
-            query
-          end
-        end
-
-        prepare after_action(fn _query, rows, _context ->
-                  if Process.get(:observe_recovery_pages) do
-                    send(self(), {:recovery_step, :read})
-                  end
-
-                  if Process.get(:reject_recovery_read) do
-                    {:error, UnknownError.exception(error: "recovery read refused")}
-                  else
-                    {:ok, rows}
-                  end
-                end)
+        prepare &__MODULE__.prepare_recovery_page/2
       end
     end
+
+    # Atomic reconciliation updates also prepare the primary read. Only a
+    # page request should trigger the test observations or injected error.
+    def prepare_recovery_page(%{page: page} = query, _context) when is_list(page) do
+      query =
+        if Process.get(:small_recovery_pages), do: Ash.Query.page(query, limit: 2), else: query
+
+      if Process.get(:observe_recovery_pages), do: send(self(), {:recovery_step, :read})
+
+      if Process.get(:reject_recovery_read) do
+        Ash.Query.add_error(query, UnknownError.exception(error: "recovery read refused"))
+      else
+        query
+      end
+    end
+
+    def prepare_recovery_page(query, _context), do: query
   end
 
   defmodule Subscription do
