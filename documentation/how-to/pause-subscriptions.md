@@ -12,8 +12,10 @@ Start with a subscription resource and an authorized update action from the
 
 Outbound subscription `pausable :on` adds a required boolean `paused`, default
 `false`. The default `:off` adds no column. Migrate existing rows with that default and expose an authorized update
-action accepting it. Updating to `true` suppresses new delivery rows; existing
-pending or in-flight deliveries continue. Updating to `false` resumes fanout.
+action accepting it. Fanout skips the subscription when it reads it after an
+update to `true` commits. A fanout that already selected the subscription can
+still create its delivery. Pending and in-flight deliveries continue.
+Updating to `false` resumes fanout.
 It is independent of inbound source pause and endpoint disable. The Livebook
 executes pause, suppression, existing delivery completion, and resume.
 

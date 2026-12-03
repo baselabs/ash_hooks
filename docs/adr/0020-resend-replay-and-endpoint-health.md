@@ -59,10 +59,10 @@ Neither health recovery nor successful later traffic automatically re-enables
 an endpoint. Re-enabling is a host-authorized manual action.
 
 `subscription.pausable :on` injects a nonnullable `paused` boolean defaulting
-to false. The declaration defaults to `:off`, with no added column. Pausing
-stops new delivery-row creation for that subscription; already-created
-deliveries continue. Hosts pause and resume through ordinary resource updates.
-This is distinct from endpoint disablement, which the runtime also checks.
+to false. The declaration defaults to `:off`, with no added column. Hosts pause
+and resume through ordinary resource updates. The
+[pause amendment](#amendment-subscription-pause-and-fanout-selection) defines
+when fanout observes the update. Endpoint disablement has its own runtime check.
 
 ## Consequences
 
@@ -78,6 +78,12 @@ Replay checks declaration provenance recorded on the event. A missing
 delivery is a new admission under the current subscription and pin. Existing
 deliveries retain their saved bytes and version.
 See [ADR 0034](0034-event-representations-and-declaration-migration.md).
+
+## Amendment: Subscription pause and fanout selection
+
+Pause takes effect for every fanout that reads the subscription after the
+pause commits. A fanout that already selected the subscription can still
+admit its delivery, which proceeds through the ordinary delivery lifecycle.
 
 ## Amendment for typed outbound payloads
 

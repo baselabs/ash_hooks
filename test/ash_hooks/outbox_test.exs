@@ -16,7 +16,7 @@ for {module, namespace} <- [
     alias AshHooks.OutboundOutbox.Notifier, as: OutboxNotifier
     alias AshHooks.OutboxAcceptance, as: Cases
     alias AshHooks.OutboxFixtures.HintWorker
-    alias AshHooks.Test.HttpReceiver
+    alias AshHooks.Test.{HttpReceiver, RealReceiver}
     @moduletag timeout: 180_000
     @namespace namespace
     if @namespace == AshHooks.OutboxFixtures.Postgres, do: @moduletag(:postgres)
@@ -1119,6 +1119,54 @@ for {module, namespace} <- [
       refute_received {:enqueued_delivery, _, _, _}
 
       assert [%{id: ^id, payload: ^bytes, payload_version: 1}] = Cases.rows(f, :delivery)
+    end
+
+    @tag :real_receiver
+    test "pause leaves a selected fanout eligible and suppresses the next publication", f do
+      session = RealReceiver.open!()
+      on_exit(fn -> RealReceiver.close!(session) end)
+
+      endpoint = Cases.endpoint(f, url: RealReceiver.url(session), pinned_payload_version: 1)
+      [subscription] = Cases.rows(f, :subscription)
+      event = Cases.event()
+      parent = self()
+      tenant = "tenant-a"
+
+      fanout =
+        Task.async(fn ->
+          Process.put(:outbox_variant_observer, parent)
+          AshHooks.dispatch(f.emitter, :changed, event, tenant: tenant)
+        end)
+
+      pid = fanout.pid
+      assert_receive {:outbox_variant_ready, ^pid}, 5_000
+      assert [] = Cases.rows(f, :delivery)
+
+      assert %{paused: true} =
+               Ash.update!(subscription, %{paused: true}, authorize?: false, tenant: tenant)
+
+      send(pid, :insert_delivery)
+      assert {:ok, [%{status: :deferred}]} = Task.await(fanout, 5_000)
+      assert [row] = Cases.rows(f, :delivery)
+
+      assert :ok =
+               Delivery.run(
+                 %{"endpoint_id" => endpoint.id, "event_uuid" => row.event_uuid, "tenant" => tenant},
+                 deliveries: f.delivery,
+                 endpoints: f.endpoint,
+                 secret_resolver: fn "key-reference" ->
+                   {:ok, "whsec_" <> Base.encode64(:crypto.strong_rand_bytes(32))}
+                 end,
+                 destination_policy: fn _url, _context -> :allow end,
+                 http_opts: [validate_destination: false]
+               )
+
+      next = Cases.event()
+      assert {:ok, :accepted} = Cases.publish(f, next)
+      assert :done = Cases.fanout(f, next.id)
+      assert [%{status: :succeeded, event_uuid: id}] = Cases.rows(f, :delivery)
+      assert id == event.id
+      assert [_request] = RealReceiver.requests!(session)
     end
 
     test "replay refuses a surviving delivery bound to a different declaration", f do
