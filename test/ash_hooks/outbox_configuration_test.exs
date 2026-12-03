@@ -40,6 +40,11 @@ defmodule AshHooks.OutboxConfigurationTest do
            end)
   end
 
+  test "the injected renewal is private and can coexist with a host renew action" do
+    assert %{type: :update, public?: true} = Info.action(@resource, :renew)
+    assert %{type: :update, public?: false} = Info.action(@resource, :ash_hooks_renew)
+  end
+
   test "A17 migration configuration includes tenant-leading recovery indexes" do
     for {resource, path} <- [
           {@resource, [:sqlite, :custom_indexes]},

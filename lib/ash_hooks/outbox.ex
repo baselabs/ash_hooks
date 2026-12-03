@@ -573,7 +573,7 @@ defmodule AshHooks.Outbox do
   defp renew(row, tenant) do
     time = now()
     input = %{claim_token: row.claim_token, lease_expires_at: lease_expiry(row, time)}
-    update(live_claim_query(row, time), :renew, input, tenant)
+    update(live_claim_query(row, time), :ash_hooks_renew, input, tenant)
   end
 
   defp lease_expiry(row, time),

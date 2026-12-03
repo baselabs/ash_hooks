@@ -185,7 +185,7 @@ defmodule AshHooks.OutboundOutbox.Transformers.AddOutbox do
         )
       ),
       update(
-        :renew,
+        :ash_hooks_renew,
         [claim_token: :uuid, lease_expires_at: :utc_datetime_usec],
         [],
         live_filter()
@@ -238,6 +238,7 @@ defmodule AshHooks.OutboundOutbox.Transformers.AddOutbox do
     {:update, name,
      [
        accept: [],
+       public?: name != :ash_hooks_renew,
        arguments: Enum.map(args, fn {name, type} -> argument(name, type) end),
        changes:
          [change(Builtins.filter(filter)) | changes] ++

@@ -390,6 +390,10 @@ defmodule AshHooks.OutboxFixtures.SQLite.Outbox do
 
   actions do
     defaults [:read]
+
+    update :renew do
+      accept []
+    end
   end
 
   policies do
