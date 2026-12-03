@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Delete custody references inside the generated outbound prune actions and roll back when deletion fails.
 - Cover custody fetch failures across fanout, replay, and queue admission, and rollback across prune scopes.
 - Cover custody declaration refusals and verify tenant, scope, and composite-key binding with real storage.
+- Clarify when receipt-only handlers receive verified facts.
 
 ## [4.3.0] - 2026-12-03
 
