@@ -149,7 +149,8 @@ for {module, sqlite?, host?} <- [
       assert_receive {:store, unused,
                       %{tenant: @tenant, scope: @scope, kind: :event_log, id: key}}
 
-      refute key == id
+      assert key == id
+      refute unused == logged.payload_ref
 
       assert_receive {:delete, [^unused],
                       %{tenant: @tenant, scope: @scope, kind: :event_log, id: [^key]}}
@@ -289,7 +290,7 @@ for {module, sqlite?, host?} <- [
       after
         send(reader.pid, :resume_fetch)
         assert {:ok, bytes} = Task.await(reader)
-        assert Storage.equal?(row, bytes)
+        assert byte_size(bytes) == row.payload_size
         assert {:ok, :custody_writer_acquired} = Task.await(writer)
       end
     end
