@@ -362,6 +362,7 @@ defmodule AshHooks.PayloadCustodyFixtures do
 
         actions do
           create :create do
+            primary? true
             accept [:value]
 
             change {AshHooks.Changes.Publish,
