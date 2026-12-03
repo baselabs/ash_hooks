@@ -5,6 +5,9 @@
 defmodule AshHooks.PayloadCustody.Storage do
   @moduledoc false
 
+  use Ash.Resource.Change
+
+  alias Ash.Error.Unknown.UnknownError
   alias Ash.Resource.{Builder, Info}
   alias AshHooks.{Custody, Payload, Phase, PrimaryKey}
   alias Spark.Dsl.Extension
@@ -181,28 +184,64 @@ defmodule AshHooks.PayloadCustody.Storage do
       else: {:ok, key}
   end
 
+  def prune_changes(state, kind) do
+    if config(state, kind) do
+      {:ok, change} = Builder.build_action_change({__MODULE__, kind: kind})
+      [change]
+    else
+      []
+    end
+  end
+
+  @impl true
+  def change(changeset, opts, _context) do
+    Ash.Changeset.after_action(changeset, fn changeset, row ->
+      case delete_pruned(changeset, opts[:kind], changeset.tenant, [row]) do
+        :ok -> {:ok, row}
+        {:error, reason} -> {:error, prune_error(reason)}
+      end
+    end)
+  end
+
+  @impl true
+  def atomic(_changeset, _opts, _context), do: :ok
+
+  @impl true
+  def after_batch([], _opts, _context), do: :ok
+
+  def after_batch([{changeset, _row} | _] = batch, opts, context) do
+    rows = Enum.map(batch, &elem(&1, 1))
+
+    case delete_pruned(changeset, opts[:kind], context.tenant, rows) do
+      :ok -> :ok
+      {:error, reason} -> [{:error, prune_error(reason)}]
+    end
+  end
+
   def prune(query, kind, tenant, after_destroy \\ fn _rows -> :ok end) do
-    operation = fn ->
-      with {:ok, rows} <- destroy(query, tenant),
+    if config(query.resource, kind) do
+      prune_custody(query, tenant, after_destroy)
+    else
+      with {:ok, rows} <- destroy(query, tenant, []),
            :ok <- after_destroy.(rows) do
         {:ok, rows}
       end
     end
-
-    case config(query.resource, kind) do
-      nil -> operation.()
-      config -> prune_custody(query.resource, kind, tenant, operation, config)
-    end
   end
 
-  defp destroy(query, tenant) do
+  defp destroy(query, tenant, opts) do
     case Phase.bulk(query, tenant, fn query ->
-           Ash.bulk_destroy(query, :prune, %{},
-             authorize?: false,
-             return_records?: true,
-             return_errors?: true,
-             strategy: [:atomic],
-             tenant: tenant
+           Ash.bulk_destroy(
+             query,
+             :prune,
+             %{},
+             [
+               authorize?: false,
+               return_records?: true,
+               return_errors?: true,
+               strategy: [:atomic],
+               tenant: tenant
+             ] ++ opts
            )
          end) do
       %Ash.BulkResult{status: :success, records: rows} -> {:ok, rows}
@@ -210,17 +249,38 @@ defmodule AshHooks.PayloadCustody.Storage do
     end
   end
 
-  defp prune_custody(resource, kind, tenant, operation, {module, opts}) do
+  defp prune_custody(query, tenant, after_destroy) do
+    resource = query.resource
+
     Phase.run(resource, tenant, fn ->
-      with {:ok, canonical} <- Custody.canonical_tenant(tenant, resource, opts),
-           {:ok, rows} <- operation.(),
-           :ok <- delete_groups(module, kind, canonical, rows) do
-        {:ok, rows}
-      else
-        {:error, reason} -> Phase.rollback(resource, reason)
+      # The outer phase rolls back the action and history together. Pass the
+      # existing history cleanup into the action so it runs before custody deletion.
+      case destroy(query, tenant,
+             context: %{ash_hooks_prune_history: after_destroy},
+             rollback_on_error?: false
+           ) do
+        {:ok, _rows} = result -> result
+        {:error, reason} -> Phase.rollback(resource, prune_reason(reason))
       end
     end)
   end
+
+  defp delete_pruned(changeset, kind, tenant, rows) do
+    resource = changeset.resource
+    {module, opts} = config(resource, kind)
+    after_destroy = Map.get(changeset.context, :ash_hooks_prune_history, fn _rows -> :ok end)
+
+    with {:ok, canonical} <- Custody.canonical_tenant(tenant, resource, opts),
+         :ok <- after_destroy.(rows) do
+      delete_groups(module, kind, canonical, rows)
+    end
+  end
+
+  defp prune_error(reason), do: UnknownError.exception(field: __MODULE__, value: reason)
+
+  defp prune_reason(%Ash.Error.Unknown{errors: [error]}), do: prune_reason(error)
+  defp prune_reason(%UnknownError{field: __MODULE__, value: reason}), do: reason
+  defp prune_reason(error), do: error
 
   defp delete_groups(module, kind, tenant, rows) do
     rows

@@ -68,14 +68,12 @@ defmodule AshHooks.OutboundDelivery.Transformers.AddDeliveryActions do
   defp add_rest(dsl_state, :none, requeue), do: add(dsl_state, requeue)
 
   defp add_rest(dsl_state, _destroy, requeue) do
-    with {:ok, prune} <- build_prune(),
+    changes = Storage.prune_changes(dsl_state, :delivery)
+
+    with {:ok, prune} <- Builder.build_action(:destroy, :prune, accept: [], changes: changes),
          {:ok, dsl_state} <- add(dsl_state, prune) do
       add(dsl_state, requeue)
     end
-  end
-
-  defp build_prune do
-    Builder.build_action(:destroy, :prune, accept: [])
   end
 
   defp add(dsl_state, entity) do

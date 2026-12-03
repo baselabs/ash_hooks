@@ -414,6 +414,30 @@ for {module, sqlite?, host?} <- [
       assert_transmitted(f, replayed, "body", AshHooks.Http.Bounded)
     end
 
+    test "direct prune actions delete custody bytes and roll back a failed delete", f do
+      endpoint = Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref())
+      delivery = admit(f, endpoint)
+      Cases.set(f, delivery.event_uuid, completed_at: DateTime.add(DateTime.utc_now(), -7200))
+      [publication] = Cases.rows(f, :outbox)
+      [logged] = Cases.rows(f, :event_log)
+
+      for {row, kind} <- [{delivery, :delivery}, {logged, :event_log}, {publication, :outbox}] do
+        ref = row.payload_ref
+        Store.fault(f, ref, "delete")
+
+        assert {:error, _} = Ash.destroy(row, action: :prune, tenant: @tenant, authorize?: false)
+        assert_deleted(row, kind)
+        assert [%{payload_ref: ^ref}] = Cases.rows(f, kind)
+        assert Enum.any?(Store.rows(f), &(&1.ref == ref))
+
+        Store.fault(f, ref, nil)
+        assert :ok = Ash.destroy(row, action: :prune, tenant: @tenant, authorize?: false)
+        assert_deleted(row, kind)
+        assert Cases.rows(f, kind) == []
+        refute Enum.any?(Store.rows(f), &(&1.ref == ref))
+      end
+    end
+
     test "retention rolls back a failed delete and removes refs for all three ledger kinds", f do
       endpoint = Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref())
       row = admit(f, endpoint)
