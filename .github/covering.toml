@@ -9,8 +9,8 @@
 # job is runner setup or needs a CI secret, and is listed under ci_only.
 
 gate = [
-  "python3 scripts/covering_parity.py check",
-  "bash scripts/check-edit.sh",
+  { run = "python3 scripts/covering_parity.py check" },
+  { run = "bash scripts/check-edit.sh", env = { MIX_ENV = "test", MIX_OS_CONCURRENCY_LOCK = "0" } },
 ]
 
 setup = [
@@ -47,11 +47,6 @@ reason = "Checks the runner's BEAM against .tool-versions; locally the version m
 job = "gate"
 step = "Read the PostgreSQL lanes"
 reason = "Writes the PostgreSQL matrix output; check-edit.sh runs the same lane read and its self-test."
-
-[[ci_only]]
-job = "gate"
-step = "Install the workflow parser on hosted runners when needed"
-reason = "Installs an Ubuntu system package on a hosted runner if its system Python lacks PyYAML."
 
 [[ci_only]]
 job = "gate"

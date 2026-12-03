@@ -19,7 +19,7 @@ The covering command is `MIX_ENV=test mix covering_tests origin/main`.
 It runs the commands `.github/covering.toml` declares for qualification's `gate` job,
 through `python3 scripts/covering_parity.py gate`, before compiling and running the
 changed-path test slice. The first of those commands checks the declaration against
-the workflow and needs Python 3.11 or later with PyYAML.
+the workflow and needs Python 3.11 or later.
 
 The quick workflow uses the command's `--selection-file` option to start the
 platform PostgreSQL engine and real webhook receiver when the slice needs them,

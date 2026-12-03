@@ -81,12 +81,6 @@ jobs:
             deps
             _build
           key: test-${{ needs.toolchain.outputs.elixir }}-${{ needs.toolchain.outputs.otp }}-noopt--${{ hashFiles('mix.lock') }}
-      - name: Install the workflow parser on hosted runners when needed
-        run: |
-          if ! python3 -c 'import yaml' 2>/dev/null; then
-            sudo apt-get update -q
-            sudo apt-get install -y -q --no-install-recommends python3-yaml
-          fi
       - name: Scan tracked files with the private confidentiality policy
         env:
           PUBLIC_DOCS_DENYLIST: ${{ secrets.PUBLIC_DOCS_DENYLIST }}

@@ -31,6 +31,8 @@ runs:
       working-directory: ${{ runner.temp }}
       env:
         WANT_HEX: ${{ inputs.hex }}
+        MIX_ENV: test
+        MIX_OS_CONCURRENCY_LOCK: "0" # Remove when the pinned Elixir includes the build-lock port fix (elixir-lang/elixir#15765).
       run: |
         mix local.hex "$WANT_HEX" --force
         installed=$(mix hex.info | awk '$1 == "Hex:" {print $2}')
