@@ -13,8 +13,11 @@ defmodule AshHooks.PayloadCustody.Storage do
   @ref_limit 255
   @scope_limit 255
 
+  # A module that is not a resource has no custody; its own resolution
+  # failure stays with the caller's per-endpoint containment.
   def config(resource, kind) do
-    Extension.get_opt(resource, [Keyword.fetch!(@kinds, kind)], :payload_custody, nil)
+    if Info.resource?(resource),
+      do: Extension.get_opt(resource, [Keyword.fetch!(@kinds, kind)], :payload_custody, nil)
   end
 
   def attributes(nil, name), do: [{name, :binary, [allow_nil?: false]}]

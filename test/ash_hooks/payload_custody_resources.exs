@@ -180,12 +180,13 @@ defmodule AshHooks.PayloadCustodyFixtures do
     dsl = if sqlite?, do: :sqlite, else: :postgres
 
     fn table ->
-      quote do
-        unquote(dsl) do
+      body =
+        quote do
           table unquote(table)
           repo(unquote(repo))
         end
-      end
+
+      {dsl, [], [[do: body]]}
     end
   end
 
