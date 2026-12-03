@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-03
+
 ### Changed
 
 - **Ash floor raised to 3.39.0** (`{:ash, ">= 3.39.0 and < 4.0.0-0"}`), excluding
@@ -1937,7 +1939,8 @@ see migration notes in [Upgrading](documentation/topics/support/upgrading.md).
   either ledger at all, no response-body persistence by default,
   classified-only error strings.
 
-[Unreleased]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.0.1...HEAD
+[Unreleased]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.1.0...HEAD
+[4.1.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.0.1...baselabs_ash_hooks-v4.1.0
 [4.0.1]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.0.0...baselabs_ash_hooks-v4.0.1
 [4.0.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.18.0...baselabs_ash_hooks-v4.0.0
 [3.18.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v3.17.0...baselabs_ash_hooks-v3.18.0
