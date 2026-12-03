@@ -151,19 +151,24 @@ defmodule AshHooks.InboundSource.VerifiedEnrollment do
 
   def persist_local(source, tenant, operation) do
     Contention.run(fn ->
-      source_phase(source, tenant, [], operation, &{:error, &1})
+      contain_storage_error(fn -> Phase.run(source, tenant, operation) end, &{:error, &1})
     end)
     |> admission_result()
   end
 
   defp on_source_repo(ledger, source, tenant, opts, operation) do
-    if Storage.same_repo?(ledger, source),
-      do: source_phase([ledger, source], tenant, opts, operation, fn _ -> unavailable() end),
-      else: unavailable()
+    contain_storage_error(
+      fn ->
+        if Storage.same_repo?(ledger, source),
+          do: Phase.run([ledger, source], tenant, operation, opts),
+          else: unavailable()
+      end,
+      fn _ -> unavailable() end
+    )
   end
 
-  defp source_phase(resources, tenant, opts, operation, on_error) do
-    Phase.run(resources, tenant, operation, opts)
+  defp contain_storage_error(operation, on_error) do
+    operation.()
   rescue
     error in [Ash.Error.Unknown, DBConnection.ConnectionError, Exqlite.Error, Postgrex.Error] ->
       on_error.(error)
