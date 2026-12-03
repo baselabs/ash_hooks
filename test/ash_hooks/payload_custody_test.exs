@@ -53,12 +53,13 @@ for {module, sqlite?, host?} <- [
     alias Ash.Error.Unknown.UnknownError
     alias Ash.Resource.Info, as: ResourceInfo
     alias AshHooks.{Delivery, Dispatcher, OutboundBinding, OutboundEvent, OutboundOutbox}
-    alias AshHooks.{PrimaryKey, Signing}
     alias AshHooks.Errors.Invalid.Publication
     alias AshHooks.OutboxAcceptance, as: Cases
     alias AshHooks.PayloadCustody.{Storage, Verifier}
     alias AshHooks.PayloadCustodyFixtures, as: Fixtures
     alias AshHooks.PayloadCustodyFixtures.{Signer, Store}
+    alias AshHooks.PrimaryKey
+    alias AshHooks.Signing
     alias AshHooks.Test.HttpReceiver
     alias AshHooks.Test.{CustodyTenantType, Dsl}
     alias AshHooks.TestPayload

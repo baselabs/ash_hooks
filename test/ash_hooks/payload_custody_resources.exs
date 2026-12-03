@@ -89,7 +89,11 @@ defmodule AshHooks.PayloadCustodyFixtures.Store do
       end
     end
 
-    case repo.one(bound(ref, context)) do
+    stored_result(repo.one(bound(ref, context)))
+  end
+
+  defp stored_result(stored) do
+    case stored do
       nil ->
         {:error, :not_found}
 

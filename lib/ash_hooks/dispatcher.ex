@@ -611,13 +611,14 @@ defmodule AshHooks.Dispatcher do
   def enqueue_result(nil, _row, _tenant), do: :deferred
 
   def enqueue_result(enqueuer, row, tenant) when is_function(enqueuer, 2) do
-    with {:ok, message} <- Message.delivery(row, tenant) do
-      case safe_enqueuer(enqueuer, row, message) do
-        :ok -> :ok
-        {:error, reason} -> {:error, error_string(reason)}
-        _other -> {:error, :invalid_enqueue_result}
-      end
-    else
+    case Message.delivery(row, tenant) do
+      {:ok, message} ->
+        case safe_enqueuer(enqueuer, row, message) do
+          :ok -> :ok
+          {:error, reason} -> {:error, error_string(reason)}
+          _other -> {:error, :invalid_enqueue_result}
+        end
+
       {:error, reason}
       when reason in [:payload_custody_missing, :payload_custody_mismatch] and
              row.status != :disable_pending ->

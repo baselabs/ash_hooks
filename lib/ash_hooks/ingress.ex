@@ -1819,14 +1819,7 @@ defmodule AshHooks.Ingress do
     key = PrimaryKey.map(delivery)
     expected_digest = if request_event, do: env.digest
 
-    # A verified request can supply the alias for its own pre-cutover receipt.
-    adoption_alias =
-      if request_event && env.inbound.source_record && is_nil(Map.get(delivery, :provider_alias)),
-        do: env[:provider_alias]
-
-    expected_alias =
-      if request_event && env.inbound.source_record && is_nil(adoption_alias),
-        do: env[:provider_alias]
+    {adoption_alias, expected_alias} = claim_aliases(env, delivery, request_event)
 
     opts = [
       tenant: env[:tenant],
@@ -1849,6 +1842,16 @@ defmodule AshHooks.Ingress do
              {:ok, final} <- handle_and_mark(resource, handling_env, key, claimed) do
           {:ok, result(created?), final}
         end
+    end
+  end
+
+  # A verified request can supply the alias for its own pre-cutover receipt;
+  # otherwise a retry must verify with the alias already on the receipt.
+  defp claim_aliases(env, delivery, request_event) do
+    cond do
+      is_nil(request_event) or is_nil(env.inbound.source_record) -> {nil, nil}
+      is_nil(Map.get(delivery, :provider_alias)) -> {env[:provider_alias], nil}
+      true -> {nil, env[:provider_alias]}
     end
   end
 
