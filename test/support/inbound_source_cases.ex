@@ -297,6 +297,7 @@ defmodule AshHooks.Test.InboundSourceCases do
       :durable_provider,
       :independent_recovery,
       :nil_alias_exclusion,
+      :receipt_retry_provider_fence,
       :adoption,
       :adoption_failure,
       :adoption_live_claim,
@@ -1151,6 +1152,29 @@ defmodule AshHooks.Test.InboundSourceCases do
     assert_received {:handled, SourceProvider, _, context}
     assert context.delivery_id == receipt.id
     refute_received {:handled, OtherSourceProvider}
+  end
+
+  def receipt_retry_provider_fence(ctx) do
+    attributes = %{attrs() | source: :receipt_only}
+    {:ok, source, disclosure} = create(ctx, attrs: attributes)
+    request = [source: :receipt_only, body: ~s({"id":"same","retry":true})]
+
+    assert {:ok, :created, %{status: :failed_retryable, provider_alias: :first} = receipt} =
+             ingest(ctx, disclosure, request)
+
+    assert_received {:handled, SourceProvider, _, _}
+    changed = update!(source, provider: :second)
+
+    assert {:ok, :duplicate, ^receipt} = ingest(ctx, disclosure, request)
+    refute_received {:handled, SourceProvider, _, _}
+    refute_received {:handled, OtherSourceProvider}
+
+    update!(changed, provider: :first)
+
+    assert {:ok, :duplicate, %{status: :failed_retryable, attempts: 2}} =
+             ingest(ctx, disclosure, request)
+
+    assert_received {:handled, SourceProvider, _, _}
   end
 
   def independent_recovery(ctx) do
@@ -2021,6 +2045,11 @@ defmodule AshHooks.Test.InboundSourceCases do
         webhooks do
           inbound :checked do
             source_record(unquote(ctx.source))
+          end
+
+          inbound :receipt_only do
+            source_record(unquote(ctx.source))
+            payload_retention(:none)
           end
 
           unquote(protected_route(ctx.source, layer))

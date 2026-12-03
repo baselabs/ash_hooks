@@ -1269,6 +1269,7 @@ defmodule AshHooks.Ingress do
             resource
             |> Ash.Query.do_filter(key)
             |> claim_alias_filter(adoption_alias)
+            |> ingress_eq(:provider_alias, opts[:expected_provider_alias])
             |> ingress_eq(:payload_digest, opts[:expected_digest])
             |> claimable_filter(attempt_now),
             tenant,
@@ -1821,7 +1822,15 @@ defmodule AshHooks.Ingress do
       if request_event && env.inbound.source_record && is_nil(Map.get(delivery, :provider_alias)),
         do: env[:provider_alias]
 
-    opts = [tenant: env[:tenant], expected_digest: expected_digest]
+    expected_alias =
+      if request_event && env.inbound.source_record && is_nil(adoption_alias),
+        do: env[:provider_alias]
+
+    opts = [
+      tenant: env[:tenant],
+      expected_digest: expected_digest,
+      expected_provider_alias: expected_alias
+    ]
 
     case claim(resource, key, opts, adoption_alias) do
       {:error, :lease_held} when request_event != nil ->
