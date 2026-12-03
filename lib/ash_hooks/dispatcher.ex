@@ -530,8 +530,13 @@ defmodule AshHooks.Dispatcher do
       :deferred ->
         %{status: :deferred, error: nil}
 
+      {:terminal, _row, reason} ->
+        %{status: :enqueue_failed, error: reason}
+
       {:error, reason} ->
-        case mark_enqueue_failed(deliv_mod, row, reason, tenant) do
+        error = if is_binary(reason), do: reason, else: error_string(reason)
+
+        case mark_enqueue_failed(deliv_mod, row, error, tenant) do
           :ok ->
             :telemetry.execute(
               [:ash_hooks, :dispatch, :enqueue_failed],
@@ -606,11 +611,58 @@ defmodule AshHooks.Dispatcher do
         {:error, reason} -> {:error, error_string(reason)}
         _other -> {:error, :invalid_enqueue_result}
       end
+    else
+      {:error, reason}
+      when reason in [:payload_custody_missing, :payload_custody_mismatch] and
+             row.status != :disable_pending ->
+        settle_enqueue_payload_loss(row, reason, tenant)
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
   def enqueue_result({m, f}, row, tenant) when is_atom(m) and is_atom(f) do
     enqueue_result(&apply(m, f, [&1, &2]), row, tenant)
+  end
+
+  defp settle_enqueue_payload_loss(row, reason, tenant) do
+    resource = row.__struct__
+
+    # Own the same delivery generation and enqueue claim observed before fetch.
+    # A concurrent send, lease renewal, resend, or re-admission wins the race.
+    fence =
+      Map.take(row, [
+        :dispatch_source,
+        :dispatch_route,
+        :status,
+        :attempts,
+        :attempt_token,
+        :send_lease_expires_at,
+        :enqueue_token,
+        :enqueue_lease_expires_at,
+        :resend_count
+      ])
+
+    result =
+      AshHooks.Contention.run(fn ->
+        AshHooks.Phase.bulk(
+          resource |> Ash.Query.do_filter(PrimaryKey.filter(row)) |> Ash.Query.do_filter(fence),
+          tenant,
+          &Ash.bulk_update(&1, :mark_send_failed, %{error: error_string(reason), dead_letter?: true},
+            authorize?: false,
+            return_records?: true,
+            return_errors?: true,
+            strategy: [:atomic],
+            tenant: tenant
+          )
+        )
+      end)
+
+    case bulk_one(result, :stale_enqueue_claim) do
+      {:ok, settled} -> {:terminal, settled, reason}
+      {:error, _reason} -> {:error, reason}
+    end
   end
 
   defp safe_enqueuer(enqueuer, row, event) do
@@ -1153,6 +1205,9 @@ defmodule AshHooks.Dispatcher do
 
   defp reconcile_enqueue_result(deliv_mod, claimed, result, tenant) do
     case result do
+      {:terminal, settled, reason} ->
+        reconcile_result(settled, :enqueue_failed, reason)
+
       :ok ->
         # A successful release PRESERVES the row's failure diagnostic by replaying
         # its current value; re-admission is a transport event, not a delivery

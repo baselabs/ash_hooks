@@ -52,7 +52,8 @@ for {module, sqlite?, host?} <- [
 
     alias Ash.Error.Unknown.UnknownError
     alias Ash.Resource.Info, as: ResourceInfo
-    alias AshHooks.{Delivery, OutboundBinding, OutboundEvent, OutboundOutbox, PrimaryKey, Signing}
+    alias AshHooks.{Delivery, Dispatcher, OutboundBinding, OutboundEvent, OutboundOutbox}
+    alias AshHooks.{PrimaryKey, Signing}
     alias AshHooks.Errors.Invalid.Publication
     alias AshHooks.OutboxAcceptance, as: Cases
     alias AshHooks.PayloadCustody.{Storage, Verifier}
@@ -317,6 +318,57 @@ for {module, sqlite?, host?} <- [
 
         assert %{status: ^status, last_error: ^class} =
                  Enum.find(Cases.rows(f, :delivery), &(&1.id == row.id))
+      end
+    end
+
+    test "queue admission settles missing and corrupt custody and retries unavailability", f do
+      endpoint = Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref())
+      owner = self()
+
+      opts = [
+        tenant: @tenant,
+        older_than: DateTime.add(DateTime.utc_now(), 30),
+        enqueue_key: "custody-test",
+        enqueue: fn row, message ->
+          send(owner, {:admitted_to_queue, row.id, message.payload})
+          :ok
+        end
+      ]
+
+      for {fault, reason} <- [
+            {"missing", :payload_custody_missing},
+            {"mismatch", :payload_custody_mismatch},
+            {"size", :payload_custody_mismatch},
+            {"unavailable", :payload_custody_unavailable}
+          ] do
+        row = admit(f, endpoint)
+        damage(f, row, fault)
+
+        assert {:ok, [%{status: :enqueue_failed, error: ^reason}]} =
+                 Dispatcher.reconcile_pending(f.emitter, :changed, opts)
+
+        assert_context(:fetch, row, :delivery)
+        refute_received {:admitted_to_queue, _, _}
+
+        settled = Enum.find(Cases.rows(f, :delivery), &(&1.id == row.id))
+        assert is_nil(settled.enqueue_token)
+        assert is_nil(settled.enqueue_lease_expires_at)
+        assert settled.last_error == Atom.to_string(reason)
+
+        if fault == "unavailable" do
+          assert settled.status == :pending
+          Store.fault(f, row.payload_ref, nil)
+
+          assert {:ok, [%{status: :reconciled}]} =
+                   Dispatcher.reconcile_pending(f.emitter, :changed, opts)
+
+          assert_received {:admitted_to_queue, id, bytes}
+          assert id == row.id
+          assert TestPayload.body(bytes) == "body"
+        else
+          assert settled.status == :dead_letter
+          assert {:ok, []} = Dispatcher.reconcile_pending(f.emitter, :changed, opts)
+        end
       end
     end
 

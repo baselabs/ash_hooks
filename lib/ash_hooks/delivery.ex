@@ -1483,6 +1483,9 @@ defmodule AshHooks.Delivery do
         # a raise/exit/throw is an enqueue failure, never a resend failure;
         # the re-arm is durable and the reason is classified as dispatch's
         case Dispatcher.enqueue_result(opts[:enqueue], updated, tenant) do
+          {:terminal, settled, reason} ->
+            {:ok, %{status: :resent, delivery: settled, enqueue: {:error, reason}}}
+
           {:error, reason} ->
             {:ok, %{status: :resent, delivery: updated, enqueue: {:error, reason}}}
 

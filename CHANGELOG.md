@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Handle committed receipt-only member groups before admitting later groups in the same request.
 - Require receipt-only retries to verify with the provider alias stored on the original receipt.
 - Release the ledger transaction before fetching an outbound payload from custody.
+- Dead-letter deliveries whose custody payload is missing or corrupt before queue admission.
 
 ## [4.3.0] - 2026-12-03
 
