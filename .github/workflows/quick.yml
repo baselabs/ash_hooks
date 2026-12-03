@@ -43,11 +43,10 @@ jobs:
   quick:
     needs: toolchain
     runs-on: ubuntu-24.04
-    # Twice (22m53s with the test cache restored, run 46949041900, the first run
-    # with the edit checks inside covering_tests, plus 101s cold deps.get and
-    # compile, cache-warmer run 46888772482 on a miss for the same key);
-    # measure again on the first cold green.
-    timeout-minutes: 50
+    # Twice (18m08s, the slowest green with the test cache restored, run
+    # 46990144696, plus 175s for a miss on the same key, cold green 47005104726
+    # against warm 47000006856).
+    timeout-minutes: 43
     env:
       MIX_OS_CONCURRENCY_LOCK: "0" # Remove when the pinned Elixir includes the build-lock port fix (elixir-lang/elixir#15765).
       MIX_ENV: test
