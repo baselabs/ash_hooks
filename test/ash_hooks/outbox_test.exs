@@ -789,6 +789,31 @@ for {module, namespace} <- [
         end
       end
 
+      test "a rejected completion leaves the publication and admitted delivery recoverable", f do
+        endpoint = Cases.endpoint(f)
+        event = Cases.event()
+        assert {:ok, :accepted} = Cases.publish(f, event)
+        table = Cases.table(f.outbox)
+
+        f.owner.query!(
+          "ALTER TABLE #{table} ADD CONSTRAINT reject_finish CHECK (state <> 'done')"
+        )
+
+        try do
+          assert {:error, {:publication_transition_failed, _error}} = Cases.fanout(f, event.id)
+          assert %{state: :pending, attempts: 1} = Cases.publication(f, event.id)
+        after
+          f.owner.query!("ALTER TABLE #{table} DROP CONSTRAINT reject_finish")
+        end
+
+        endpoint_id = endpoint.id
+        assert [%{id: delivery_id, endpoint_id: ^endpoint_id}] = Cases.rows(f, :delivery)
+
+        Cases.expire(f, event)
+        assert :done = Cases.fanout(f, event.id)
+        assert [%{id: ^delivery_id}] = Cases.rows(f, :delivery)
+      end
+
       test "A1 and A13 grant failures remain visible at every outbox write entry point", f do
         [pending, failed, done] = events = for _ <- 1..3, do: Cases.event()
         for event <- events, do: assert({:ok, :accepted} = Cases.publish(f, event))

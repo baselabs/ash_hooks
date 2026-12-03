@@ -19,7 +19,7 @@ defmodule AshHooks.Test.SignedBodyProvider do
   @impl true
   def verify_signature(
         body,
-        %{host_context: {:verify_after, owner, ref}} = context,
+        %{host_context: {:verify_after, owner, ref, timeout}} = context,
         %AshHooks.Custody.Key{ref: ref} = key
       ) do
     send(owner, {:source_read, self()})
@@ -27,7 +27,7 @@ defmodule AshHooks.Test.SignedBodyProvider do
     receive do
       :verify -> super(body, context, key)
     after
-      10_000 -> raise "timed out waiting to verify the source snapshot"
+      timeout -> raise "timed out waiting to verify the source snapshot"
     end
   end
 

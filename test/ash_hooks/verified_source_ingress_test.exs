@@ -1963,6 +1963,32 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
       alias AshHooks.Inbound.MemberDelivery, as: MemberWorker
 
       describe "verified member worker" do
+        test "a failed receipt lookup in the worker leaves admission retryable", ctx do
+          caller = self()
+
+          request =
+            Task.async(fn ->
+              deadline = System.monotonic_time(:millisecond) + 5_000
+
+              MemberWorker.run([ctx.ledger], deadline, fn _progress ->
+                send(caller, {:receipt_worker, self()})
+
+                receive do
+                  :read_receipt ->
+                    Phase.run(ctx.ledger, 1, fn ->
+                      Ash.get!(ctx.ledger, Ash.UUID.generate(), tenant: 1, authorize?: false)
+                    end)
+                end
+              end)
+            end)
+
+          assert_receive {:receipt_worker, worker}
+          monitor = Process.monitor(worker)
+          send(worker, :read_receipt)
+          assert {:error, %KeyUnavailable{}} = Task.await(request)
+          assert_receive {:DOWN, ^monitor, :process, ^worker, :normal}
+        end
+
         test "a member worker stops when its caller exits", ctx do
           test_pid = self()
           deadline = System.monotonic_time(:millisecond) + 5_000

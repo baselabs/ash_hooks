@@ -21,6 +21,21 @@ defmodule AshHooks.HostExtensionSeamsTest do
   alias AshHooks.Test.Repo, as: TestRepo
   alias Spark.Dsl.Extension
 
+  defmodule PreparedTransport do
+    @moduledoc false
+    @behaviour AshHooks.Http
+
+    @impl true
+    defdelegate request(method, url, headers, body, opts), to: AshHooks.Http.Httpc
+
+    @impl true
+    def send_prepared(request, opts) do
+      {observer, opts} = Keyword.pop!(opts, :observer)
+      send(observer, {:prepared_transport, request})
+      AshHooks.Http.Bounded.send_prepared(request, opts)
+    end
+  end
+
   def repo,
     do:
       if(System.get_env("ASH_HOOKS_POSTGRES") == "1",
@@ -973,6 +988,27 @@ defmodule AshHooks.HostExtensionSeamsTest do
     assert attempt.signing_key_refs == [endpoint.host_signing_key_ref]
     assert attempt.signing_key_ref == endpoint.host_signing_key_ref
     assert attempt.outcome == :succeeded
+  end
+
+  test "a host transport sends the complete signed request to the receiver" do
+    {listener, url} = listener()
+    endpoint = endpoint!(CustodyEndpoint, %{url: url})
+    row = delivery!(endpoint)
+    receiver = receive_async(listener)
+
+    config =
+      Keyword.merge(config(CustodyEndpoint),
+        http: PreparedTransport,
+        http_opts: [observer: self(), validate_destination: false]
+      )
+
+    assert :ok = Runtime.run(args(row, CustodyEndpoint), config)
+    assert_receive {:signing, unsigned, _, false}
+    assert_receive {:prepared_transport, signed}
+    signature = signature(unsigned, endpoint.host_signing_key_ref)
+    assert signed.headers == unsigned.headers ++ [{"signature", signature}]
+    assert Task.await(receiver) == signature_input(signed)
+    assert only_attempt(row).outcome == :succeeded
   end
 
   test "native and host signatures compose and provenance includes only the selected native mode" do

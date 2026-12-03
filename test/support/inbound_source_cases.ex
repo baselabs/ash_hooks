@@ -933,7 +933,7 @@ defmodule AshHooks.Test.InboundSourceCases do
         ingest(ctx, disclosure,
           source: :signed_time,
           body: body,
-          host_context: {:verify_after, owner, ref}
+          host_context: {:verify_after, owner, ref, 10_000}
         )
       end)
 

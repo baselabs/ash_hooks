@@ -811,6 +811,27 @@ defmodule AshHooks.EventLogTest do
       assert Ash.read!(Delivery, authorize?: false) == []
     end
 
+    test "a replay subscription read failure is returned and the event remains replayable" do
+      endpoint = endpoint!()
+      assert {:ok, []} = dispatch!("replay_subscription_read_failure")
+      subscribe!(endpoint)
+      opts = [event_uuid: "replay_subscription_read_failure"]
+
+      Repo.query!("ALTER TABLE #{@subscriptions} RENAME TO event_log_unavailable_subscriptions")
+
+      try do
+        assert {:ok, %{created: 0, re_sent: 0, skipped: 0, errors: [error]}} =
+                 replay(endpoint, opts)
+
+        assert Exception.message(error) =~ @subscriptions
+        assert Ash.read!(Delivery, authorize?: false) == []
+      after
+        Repo.query!("ALTER TABLE event_log_unavailable_subscriptions RENAME TO #{@subscriptions}")
+      end
+
+      assert {:ok, %{created: 1, re_sent: 0, skipped: 0, errors: []}} = replay(endpoint, opts)
+    end
+
     test "replaying one event to an endpoint that had no row creates it, id kept, who recorded" do
       original = endpoint!(:disabled)
       later = endpoint!()

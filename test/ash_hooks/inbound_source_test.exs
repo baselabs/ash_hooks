@@ -4,7 +4,7 @@
 
 defmodule AshHooks.InboundSourceTest do
   use ExUnit.Case, async: false
-  alias AshHooks.Errors.Unknown.ReplayStoreUnavailable
+  alias AshHooks.Errors.Unknown.{ReplayStoreUnavailable, UnknownError}
   alias AshHooks.Test.InboundSourceCases, as: Cases
   alias AshHooks.Test.KeyIssuingCases
   alias AshHooks.Test.KeyLifecycleHookCases
@@ -107,6 +107,50 @@ defmodule AshHooks.InboundSourceTest do
 
     assert {:ok, :duplicate, %{status: :processed}} =
              Cases.ingest(ctx, disclosure, source: :signed_time, body: body)
+  end
+
+  test "a host validation can reject the verified source guard before receipt admission", ctx do
+    start_supervised!(
+      {RegistryOtherRepo, database: ":memory:", journal_mode: :memory, pool_size: 1}
+    )
+
+    validations =
+      quote do
+        validations do
+          validate negate(action_is(:guard_local_keys)), on: [:update]
+        end
+      end
+
+    ctx =
+      ctx
+      |> Map.put(:endpoint_changes, validations)
+      |> Cases.separate_ledger(AshSqlite.DataLayer, RegistryOtherRepo)
+
+    {:ok, _, disclosure} = Cases.create_signed_time(ctx)
+    gate_admission(fn -> send(self(), :source_verified) end)
+
+    assert {:error, %ReplayStoreUnavailable{}} =
+             Cases.ingest(ctx, disclosure, source: :signed_time, body: signed_body())
+
+    assert_received :source_verified
+    assert Ash.read!(ctx.source_ledger, tenant: 17, authorize?: false) == []
+    refute_received {:signed_body_handled, _}
+  end
+
+  test "a source verification timeout refuses admission", ctx do
+    {:ok, source, disclosure} = Cases.create_signed_time(ctx)
+    caller = self()
+
+    assert {:error, %UnknownError{}} =
+             Cases.ingest(ctx, disclosure,
+               source: :signed_time,
+               body: signed_body(),
+               host_context: {:verify_after, caller, source.secret_ref, 0}
+             )
+
+    assert_received {:source_read, ^caller}
+    assert Ash.read!(ctx.source_ledger, tenant: 17, authorize?: false) == []
+    refute_received {:signed_body_handled, _}
   end
 
   defp signed_body, do: Jason.encode!(%{"sent_at" => System.system_time(:millisecond)})
