@@ -34,6 +34,7 @@ defmodule AshHooks.Test.KeyRegistryCases do
       :outer_transaction_refused,
       :late_store_tombstone,
       :attach_timeout_race,
+      :attachment_expires_before_sweep,
       :owner_deletion,
       :owner_replacement,
       :rollback_retirement,
@@ -196,7 +197,10 @@ defmodule AshHooks.Test.KeyRegistryCases do
     assert {:error, :crash} =
              transaction(ctx, fn ->
                owner = endpoint!(ctx, secret_ref: row.ref, secret_kind: @kind)
-               assert {:ok, _} = Transitions.attach(ctx.endpoint, row.ref, tenant: 17)
+
+               assert {:ok, _} =
+                        Transitions.attach(ctx.endpoint, row.ref, tenant: 17, now: @clock)
+
                assert owner.secret_ref == row.ref
                Ash.DataLayer.rollback(ctx.endpoint, :crash)
              end)
@@ -235,7 +239,7 @@ defmodule AshHooks.Test.KeyRegistryCases do
           :go ->
             transaction(ctx, fn ->
               endpoint!(ctx, secret_ref: row.ref, secret_kind: @kind)
-              Transitions.attach(ctx.endpoint, row.ref, tenant: 17)
+              Transitions.attach(ctx.endpoint, row.ref, tenant: 17, now: @clock)
             end)
         end
       end)
@@ -263,6 +267,21 @@ defmodule AshHooks.Test.KeyRegistryCases do
     assert owner.secret_ref == row.ref
     assert stored(ctx, row).state in [:attached, :destroyed]
     assert stored(ctx, row).state == :attached == attached?
+  end
+
+  def attachment_expires_before_sweep(ctx) do
+    timeout = Extension.get_opt(ctx.registry, [:key_registry], :issue_timeout)
+    {:ok, row} = issue(ctx, now: DateTime.add(DateTime.utc_now(), -timeout - 1))
+    assert :ok = ctx.custodian.store(row.ref, @material, "17", @kind)
+    assert stored(ctx, row).state == :issued
+
+    assert {:ok, {:error, :key_issue_expired}} =
+             transaction(ctx, fn ->
+               endpoint!(ctx, secret_ref: row.ref, secret_kind: row.kind)
+               Transitions.attach(ctx.endpoint, row.ref, tenant: 17)
+             end)
+
+    assert stored(ctx, row).state == :issued
   end
 
   def owner_deletion(ctx) do
@@ -962,8 +981,24 @@ defmodule AshHooks.Test.KeyRegistryCases do
     {:ok, row} = issue(ctx)
     assert {:ok, _} = sweep(ctx, now: DateTime.add(@clock, 59))
     assert stored(ctx, row).state == :issued
+
+    assert {:ok, {:error, :key_issue_expired}} =
+             transaction(ctx, fn ->
+               endpoint!(ctx, secret_ref: row.ref, secret_kind: row.kind)
+               Transitions.attach(endpoint, row.ref, tenant: 17, now: DateTime.add(@clock, 61))
+             end)
+
     assert {:ok, _} = sweep(ctx, now: DateTime.add(@clock, 61))
     assert stored(ctx, row).state == :destroyed
+
+    {:ok, row} = issue(ctx)
+    assert :ok = ctx.custodian.store(row.ref, @material, "17", @kind)
+
+    assert {:ok, {:ok, %{state: :attached}}} =
+             transaction(ctx, fn ->
+               endpoint!(ctx, secret_ref: row.ref, secret_kind: row.kind)
+               Transitions.attach(endpoint, row.ref, tenant: 17, now: DateTime.add(@clock, 60))
+             end)
   end
 
   def primary_identity(ctx) do
@@ -1442,7 +1477,8 @@ defmodule AshHooks.Test.KeyRegistryCases do
 
         transaction(ctx, fn ->
           endpoint!(ctx, secret_ref: row.ref, secret_kind: @kind)
-          send(parent, {:attach_result, Transitions.attach(ctx.endpoint, row.ref, tenant: 17)})
+          result = Transitions.attach(ctx.endpoint, row.ref, tenant: 17, now: @clock)
+          send(parent, {:attach_result, result})
         end)
       end)
 
@@ -1565,7 +1601,10 @@ defmodule AshHooks.Test.KeyRegistryCases do
     assert {:ok, owner} =
              transaction(ctx, fn ->
                owner = endpoint!(ctx, params)
-               assert {:ok, attached} = Transitions.attach(ctx.endpoint, row.ref, tenant: 17)
+
+               assert {:ok, attached} =
+                        Transitions.attach(ctx.endpoint, row.ref, tenant: 17, now: row.issued_at)
+
                assert attached.owner_key == AshHooks.PrimaryKey.encode(owner)
                assert attached.owner_resource == ctx.endpoint
                owner

@@ -6,6 +6,7 @@ defmodule AshHooks.KeyRegistry.Transitions do
   @moduledoc false
   alias Ash.Resource.Info
   alias AshHooks.{Custody, Phase, PrimaryKey, Tenancy}
+  alias AshHooks.KeyRegistry.Info, as: RegistryInfo
   alias AshHooks.KeyRegistry.Storage
   require Ash.Query
   require Ash.Expr
@@ -52,7 +53,7 @@ defmodule AshHooks.KeyRegistry.Transitions do
     end
   end
 
-  defp attach_in_phase(registry, owner, ref, tenant, _opts) do
+  defp attach_in_phase(registry, owner, ref, tenant, opts) do
     query = registry |> Storage.system_query() |> Ash.Query.filter(ref == ^ref)
 
     with {:ok, row} <- owner_by_ref(owner, ref, tenant),
@@ -60,9 +61,10 @@ defmodule AshHooks.KeyRegistry.Transitions do
            Custody.canonical_tenant(Tenancy.from_row(row), owner, Custody.tenant_options(owner)),
          {:ok, issued} <- Ash.read_one(query, authorize?: false, tenant: tenant),
          :ok <- matching_tenant(issued, canonical),
+         cutoff = DateTime.add(now(opts), -RegistryInfo.key_registry_issue_timeout!(registry)),
          {:ok, rows} <-
            cas(
-             Ash.Query.filter(query, state == :issued),
+             Ash.Query.filter(query, state == :issued and issued_at >= ^cutoff),
              %{
                state: :attached,
                owner_resource: row.__struct__,

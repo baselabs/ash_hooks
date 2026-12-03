@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   now recorded with its real result instead of a timeout, and a delivery
   claimed in that window is finalized instead of being left in `sending`.
 - Reject inconsistent tenant partition mappings before accessing participating resources.
+- Refuse to attach expired custody references before the registry sweep runs.
 
 ## [4.0.0] - 2026-12-02
 
