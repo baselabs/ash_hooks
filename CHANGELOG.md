@@ -35,8 +35,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   payload size before allocating the binary.
 - Require the complete, bounded trailer section before accepting a chunked response as complete.
 - Correct the records for generated receipt-key deduplication and outbox publication statement counts.
-- Resending a terminal delivery renews its allowance from the lifetime attempt
-  count stored at the time of the write.
+- Resend refuses a stale terminal delivery when the stored lifetime attempt
+  count has advanced. Resending the current row renews its allowance.
 - Attempt history redacts response bytes before applying the snippet byte cap.
 - Outbound reconciliation processes bounded pages and advances by the delivery
   key so completed rows cannot shift later candidates out of the scan.

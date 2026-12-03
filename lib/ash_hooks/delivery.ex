@@ -1443,13 +1443,15 @@ defmodule AshHooks.Delivery do
         row.__struct__
         |> Ash.Query.do_filter(PrimaryKey.filter(row))
         |> Ash.Query.filter(
-          dispatch_source == ^row.dispatch_source and status in [:succeeded, :dead_letter]
+          dispatch_source == ^row.dispatch_source and status in [:succeeded, :dead_letter] and
+            attempts == ^row.attempts
         ),
         tenant,
         &Ash.bulk_update(
           &1,
           :resend,
           %{
+            resend_baseline: row.attempts,
             requested_by: requested_by,
             requested_at: requested_at
           },

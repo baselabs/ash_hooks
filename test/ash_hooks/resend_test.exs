@@ -281,7 +281,7 @@ defmodule AshHooks.ResendTest do
   end
 
   @tag :real_receiver
-  test "resending a stale terminal snapshot renews the stored row's allowance" do
+  test "resend fences stale attempts and a fresh snapshot renews the allowance" do
     failing = RealReceiver.open!(status: 500)
     succeeding = RealReceiver.open!()
 
@@ -309,13 +309,18 @@ defmodule AshHooks.ResendTest do
       end
     end
 
-    assert %{status: :dead_letter, attempts: 6} = Ash.get!(Delivery, stale.id, authorize?: false)
+    current = Ash.get!(Delivery, stale.id, authorize?: false)
+    assert %{status: :dead_letter, attempts: 6} = current
 
     assert length(RealReceiver.requests!(failing)) == 3
     Ash.update!(endpoint, %{url: RealReceiver.url(succeeding)}, authorize?: false)
 
-    assert {:ok, _} = DeliveryRuntime.resend(stale, resend_opts)
-    assert :ok = run_row(stale, run_opts)
+    assert {:error, :not_resendable} = DeliveryRuntime.resend(stale, resend_opts)
+    assert ^current = Ash.get!(Delivery, stale.id, authorize?: false)
+    assert [] = RealReceiver.requests!(succeeding)
+
+    assert {:ok, _} = DeliveryRuntime.resend(current, resend_opts)
+    assert :ok = run_row(current, run_opts)
 
     assert %{status: :succeeded, attempts: 7, resend_baseline: 6} =
              Ash.get!(Delivery, stale.id, authorize?: false)
