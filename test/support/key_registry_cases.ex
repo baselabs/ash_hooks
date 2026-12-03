@@ -20,6 +20,7 @@ defmodule AshHooks.Test.KeyRegistryCases do
     RegistryOtherRepo
   }
 
+  alias Ecto.Adapters.SQL
   alias Spark.Dsl.Extension
   require Ash.Query
 
@@ -157,7 +158,7 @@ defmodule AshHooks.Test.KeyRegistryCases do
 
   def start_contending_repo(repo) do
     instance = start_supervised!({repo, name: nil, busy_timeout: 0})
-    %{rows: [[1]]} = Ecto.Adapters.SQL.query!(instance, "SELECT 1")
+    %{rows: [[1]]} = SQL.query!(instance, "SELECT 1")
     handler = {__MODULE__, make_ref()}
 
     :ok =
