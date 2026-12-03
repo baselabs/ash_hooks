@@ -13,6 +13,7 @@ dependency requirements.
 
 ## Contents
 
+- [4.0.0 to 4.0.1](#upgrade-4-0-1)
 - [3.x to 4.0.0](#upgrade-4-0)
 - [3.x minor upgrades](#upgrade-3-18)
 - [2.x to 3.0.0](#upgrade-3-0)
@@ -21,6 +22,28 @@ dependency requirements.
 - [1.x minor upgrades](#upgrade-1-3)
 - [Required Ash string configuration](#ash-string-configuration)
 - [0.2.x to 1.0.0](#upgrade-1-0)
+
+<a id="upgrade-4-0-1"></a>
+
+## 4.0.0 → 4.0.1
+
+No migration is needed. The release corrects behavior that an application can
+observe:
+
+- `resend/3` returns `{:error, :not_resendable}` for a stale terminal delivery
+  snapshot instead of rearming it. Read the delivery again and resend the
+  current row.
+- A subscription pause applies at fanout selection. Deliveries from a fanout
+  that already selected the subscription can still complete.
+- An `AshHooks.Http.Httpc` call returns at most one second after its
+  `:timeout`. The request may still be sent afterwards, so treat a timeout as
+  an unknown outcome.
+- An inconsistent tenant partition mapping returns
+  `{:error, :tenancy_mismatch}` before any participating resource is read.
+- A catalog example envelope over the payload size limit fails compilation.
+  Shrink the example.
+- The generated inbound prune action keeps receipts within the signed-timestamp
+  retention window.
 
 <a id="upgrade-4-0"></a>
 
