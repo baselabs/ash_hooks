@@ -2048,6 +2048,11 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
 
           assert_receive {:member_worker, worker}
           worker_ref = Process.monitor(worker)
+
+          # The guard sends the kill from a different process. Confirm our monitor first.
+          assert {:monitored_by, monitors} = Process.info(worker, :monitored_by)
+          assert test_pid in monitors
+
           Process.exit(caller, :kill)
           assert_receive {:DOWN, ^worker_ref, :process, ^worker, :killed}
         end
