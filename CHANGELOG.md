@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [4.3.1] - 2026-12-21
+
 ### Fixed
 
 - A 3.x pod can keep recording events in a 4.x event log during a rolling
@@ -1964,7 +1966,8 @@ see migration notes in [Upgrading](documentation/topics/support/upgrading.md).
   either ledger at all, no response-body persistence by default,
   classified-only error strings.
 
-[Unreleased]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.3.0...HEAD
+[Unreleased]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.3.1...HEAD
+[4.3.1]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.3.0...baselabs_ash_hooks-v4.3.1
 [4.3.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.2.0...baselabs_ash_hooks-v4.3.0
 [4.2.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.1.0...baselabs_ash_hooks-v4.2.0
 [4.1.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.0.1...baselabs_ash_hooks-v4.1.0
