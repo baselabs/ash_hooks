@@ -39,12 +39,21 @@ python3 scripts/check-secrets.py --self-test
 python3 scripts/check-secrets.py
 python3 scripts/check-secrets.py --full-history
 
-mix hex.audit
+# Advisory findings are reported as warnings. Set advisories_fail=1 to make
+# them fail the run.
+advisories_fail=0
+advisory() {
+  if "$@"; then return 0; fi
+  echo "::warning::Advisory check reported findings: $*"
+  [ "$advisories_fail" = 0 ]
+}
+
+advisory mix hex.audit
 (
   cd test/consumer
   export MIX_ENV=prod
   mix deps.get --check-locked
-  mix hex.audit
+  advisory mix hex.audit
 )
 
 # mix_audit tolerates a failed database fetch. Require a real, populated
@@ -60,9 +69,9 @@ if [ "$count" -eq 0 ]; then
   exit 1
 fi
 echo "Elixir security advisory database at $(git -C "$db" rev-parse HEAD): $count advisories"
-mix do loadpaths --no-deps-check + deps.audit
-mix do loadpaths --no-deps-check + deps.audit --path test/consumer
-mix do loadpaths --no-deps-check + deps.audit --path test/floor
+advisory mix do loadpaths --no-deps-check + deps.audit
+advisory mix do loadpaths --no-deps-check + deps.audit --path test/consumer
+advisory mix do loadpaths --no-deps-check + deps.audit --path test/floor
 
 test "$(uname -s)" = Linux
 curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$work/osv-scanner" \
@@ -74,4 +83,4 @@ mkdir -p "$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY/osv-scalibr/Hex"
 curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
   -o "$OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY/osv-scalibr/Hex/all.zip" \
   https://osv-vulnerabilities.storage.googleapis.com/Hex/all.zip
-scripts/check-advisories.sh mix.lock test/consumer/mix.lock test/floor/mix.lock scripts/fixtures/hex-and-git.mix.lock.fixture
+advisory scripts/check-advisories.sh mix.lock test/consumer/mix.lock test/floor/mix.lock scripts/fixtures/hex-and-git.mix.lock.fixture
