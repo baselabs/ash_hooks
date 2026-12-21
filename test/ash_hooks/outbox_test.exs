@@ -1576,8 +1576,19 @@ for {module, namespace} <- [
       Cases.endpoint(f)
       raw = ~s({"id":"legacy","type":"changed"})
 
+      # A 3.x producer's own envelope, in its encoder's member order.
+      stored =
+        Jason.encode!(%{
+          type: "changed",
+          timestamp: "2026-11-14T12:00:00.000000Z",
+          data: %{body: "stored"},
+          version: 2
+        })
+
       for {changes, outcome, error} <- [
             {[], :done, nil},
+            {[payload: stored, fact_id: nil], :done, nil},
+            {[payload: stored], :failed, "invalid_publication_content"},
             {[payload: raw], :failed, "invalid_publication_content"},
             {[event_type: "different"], :failed, "invalid_publication_content"},
             {[version: 99], :failed, "retired_payload_version"}
@@ -1594,7 +1605,10 @@ for {module, namespace} <- [
                  Cases.publication(f, event.id)
       end
 
-      assert [%{payload_version: 2}] = Cases.rows(f, :delivery)
+      assert [%{payload_version: 2}, %{payload_version: 2}] =
+               rows = Enum.sort_by(Cases.rows(f, :delivery), &(&1.payload == stored))
+
+      assert [TestPayload.wire(:changed, "body", 2), stored] == Enum.map(rows, & &1.payload)
     end
 
     test "an invalid variant parks immediately and preserves the valid sibling", f do
@@ -1647,6 +1661,128 @@ for {module, namespace} <- [
       end
 
       assert Cases.rows(f, :delivery) == []
+    end
+
+    if @namespace == AshHooks.OutboxFixtures.Postgres do
+      test "3.x event-log rows insert during a rolling upgrade and replay their stored bytes",
+           f do
+        table = Cases.table(f.event_log)
+        source = OutboundBinding.source(f.emitter, :changed, f.endpoint)
+        %{default: default} = Ash.Resource.Info.attribute(f.event_log, :dispatch_source)
+
+        # The 4.x schema: dispatch_source is NOT NULL with the declared default.
+        column = "ALTER TABLE #{table} ALTER COLUMN dispatch_source"
+
+        on_exit(fn ->
+          f.owner.query!("#{column} DROP NOT NULL")
+          f.owner.query!("#{column} DROP DEFAULT")
+        end)
+
+        if is_binary(default),
+          do: f.owner.query!("#{column} SET DEFAULT '#{default}'"),
+          else: f.owner.query!("#{column} DROP DEFAULT")
+
+        f.owner.query!("#{column} SET NOT NULL")
+
+        # A 3.x producer serialized its own envelope from an atom-keyed map.
+        envelope = %{
+          type: "changed",
+          timestamp: "2026-11-14T12:00:00.000000Z",
+          data: %{body: "stored"},
+          version: 1
+        }
+
+        stored = Jason.encode!(envelope)
+        assert String.starts_with?(stored, ~s({"data":))
+        "{" <> members = stored
+
+        # Inserts with exactly the columns a 3.x :record action writes.
+        insert_v3 = fn bytes ->
+          id = Ash.UUID.generate()
+
+          f.owner.query!(
+            """
+            INSERT INTO #{table}
+              (id, org_id, event_uuid, event_type, version, payload, inserted_at, updated_at)
+            VALUES ($1, 'tenant-a', $2, 'changed', 1, $3, now(), now())
+            """,
+            [Ecto.UUID.dump!(Ash.UUID.generate()), id, bytes]
+          )
+
+          id
+        end
+
+        replay = fn endpoint, id ->
+          OutboundEvent.replay(f.event_log, endpoint,
+            declaration: {f.emitter, :changed},
+            deliveries: f.delivery,
+            endpoints: f.endpoint,
+            event_uuid: id,
+            requested_by: "operator",
+            tenant: "tenant-a"
+          )
+        end
+
+        valid = insert_v3.(stored)
+
+        refused =
+          Enum.map(
+            [
+              Jason.encode!(Map.put(envelope, :id, "extra")),
+              Jason.encode!(Map.delete(envelope, :timestamp)),
+              Jason.encode!(envelope, pretty: true),
+              ~s({"data":{"body":"other"},) <> members,
+              Jason.encode!(%{envelope | data: %{body: 1}}),
+              Jason.encode!(%{envelope | data: %{body: "stored", extra: true}}),
+              Jason.encode!(%{envelope | timestamp: "2026-11-14T12:00:00Z"}),
+              Jason.encode!(%{envelope | type: "changed_v2"}),
+              Jason.encode!(%{envelope | version: 2})
+            ],
+            insert_v3
+          )
+
+        # A row with a fact ID was written by 4.x and must be canonical.
+        current = Ash.UUID.generate()
+
+        f.owner.query!(
+          """
+          INSERT INTO #{table} (id, org_id, event_uuid, fact_id, event_type, dispatch_source,
+            version, payload, inserted_at, updated_at)
+          VALUES ($1, 'tenant-a', $2, $2, 'changed', $3, 1, $4, now(), now())
+          """,
+          [Ecto.UUID.dump!(Ash.UUID.generate()), current, source, stored]
+        )
+
+        same_version = Cases.endpoint(f, pinned_payload_version: 1)
+        transformed = Cases.endpoint(f, pinned_payload_version: 2)
+
+        assert {:ok, %{created: 0, errors: [:declaration_mismatch]}} =
+                 replay.(same_version, valid)
+
+        f.owner.query!(
+          "UPDATE #{table} SET dispatch_source = $1 WHERE dispatch_source = $2",
+          [source, default]
+        )
+
+        for id <- [current | refused], endpoint <- [same_version, transformed] do
+          assert {{:ok, %{created: 0, errors: [:invalid_payload_data]}}, ^id} =
+                   {replay.(endpoint, id), id}
+        end
+
+        assert Cases.rows(f, :delivery) == []
+        assert {:ok, %{created: 1, errors: []}} = replay.(same_version, valid)
+        assert {:ok, %{created: 1, errors: []}} = replay.(transformed, valid)
+
+        rows = Cases.rows(f, :delivery)
+
+        assert %{payload: ^stored, payload_version: 1} =
+                 Enum.find(rows, &(&1.endpoint_id == same_version.id))
+
+        assert %{payload: bytes, payload_version: 2} =
+                 Enum.find(rows, &(&1.endpoint_id == transformed.id))
+
+        assert bytes == TestPayload.wire(:changed, "v2:stored", 2)
+      end
     end
 
     test "an ambiguous event type is refused when the outbox catalog is built", f do
