@@ -16,8 +16,8 @@ defmodule AshHooks.TypedPayloadTest do
     use Ash.TypedStruct
 
     typed_struct do
-      field :kind, :atom, constraints: [one_of: [:card]], allow_nil?: false
-      field :verified, :boolean, allow_nil?: false
+      field(:kind, :atom, constraints: [one_of: [:card]], allow_nil?: false)
+      field(:verified, :boolean, allow_nil?: false)
     end
   end
 
@@ -25,7 +25,7 @@ defmodule AshHooks.TypedPayloadTest do
     use Ash.TypedStruct
 
     typed_struct do
-      field :account, :uuid, allow_nil?: false
+      field(:account, :uuid, allow_nil?: false)
     end
   end
 
@@ -33,7 +33,7 @@ defmodule AshHooks.TypedPayloadTest do
     use Ash.TypedStruct
 
     typed_struct do
-      field :"label\u000B", :boolean
+      field(:"label\u000B", :boolean)
     end
   end
 
@@ -41,7 +41,7 @@ defmodule AshHooks.TypedPayloadTest do
     use Ash.TypedStruct
 
     typed_struct do
-      field :body, :string,
+      field(:body, :string,
         constraints: [
           max_length: 1_048_576,
           length_count: :codepoints,
@@ -49,6 +49,7 @@ defmodule AshHooks.TypedPayloadTest do
           allow_empty?: true
         ],
         allow_nil?: false
+      )
     end
   end
 
@@ -56,7 +57,7 @@ defmodule AshHooks.TypedPayloadTest do
     use Ash.TypedStruct
 
     typed_struct do
-      field :label, :string,
+      field(:label, :string,
         constraints: [
           min_length: 1,
           max_length: 1,
@@ -65,24 +66,26 @@ defmodule AshHooks.TypedPayloadTest do
           allow_empty?: true
         ],
         allow_nil?: false
+      )
 
-      field :count, :integer, constraints: [min: -10, max: 10], allow_nil?: false
-      field :amount, :decimal, constraints: [precision: 2, scale: 2], allow_nil?: false
-      field :units, :decimal, constraints: [precision: 1, scale: 0, min: 0], allow_nil?: false
-      field :confirmed, :boolean, allow_nil?: false
-      field :state, :atom, constraints: [one_of: [:open, :closed]], allow_nil?: false
-      field :day, :date, allow_nil?: false
-      field :at, :utc_datetime_usec, allow_nil?: false
-      field :settled_at, :utc_datetime, allow_nil?: false
-      field :id, :uuid, allow_nil?: false
+      field(:count, :integer, constraints: [min: -10, max: 10], allow_nil?: false)
+      field(:amount, :decimal, constraints: [precision: 2, scale: 2], allow_nil?: false)
+      field(:units, :decimal, constraints: [precision: 1, scale: 0, min: 0], allow_nil?: false)
+      field(:confirmed, :boolean, allow_nil?: false)
+      field(:state, :atom, constraints: [one_of: [:open, :closed]], allow_nil?: false)
+      field(:day, :date, allow_nil?: false)
+      field(:at, :utc_datetime_usec, allow_nil?: false)
+      field(:settled_at, :utc_datetime, allow_nil?: false)
+      field(:id, :uuid, allow_nil?: false)
 
-      field :attempts, {:array, :integer},
+      field(:attempts, {:array, :integer},
         constraints: [min_length: 1, max_length: 4, nil_items?: false, items: [min: 1, max: 4]],
         allow_nil?: false
+      )
 
-      field :note, TestPayload
+      field(:note, TestPayload)
 
-      field :method, :union,
+      field(:method, :union,
         allow_nil?: false,
         constraints: [
           types: [
@@ -90,6 +93,7 @@ defmodule AshHooks.TypedPayloadTest do
             transfer: [type: Transfer, tag: :kind, tag_value: :transfer, cast_tag?: false]
           ]
         ]
+      )
     end
   end
 
@@ -97,7 +101,7 @@ defmodule AshHooks.TypedPayloadTest do
     use Ash.Resource, domain: nil, data_layer: Ash.DataLayer.Simple, extensions: [AshHooks]
 
     attributes do
-      uuid_primary_key :id
+      uuid_primary_key(:id)
     end
 
     webhooks do
@@ -131,7 +135,7 @@ defmodule AshHooks.TypedPayloadTest do
     use Ash.Resource, domain: nil, data_layer: Ash.DataLayer.Simple, extensions: [AshHooks]
 
     attributes do
-      uuid_primary_key :id
+      uuid_primary_key(:id)
     end
 
     webhooks do
@@ -147,7 +151,7 @@ defmodule AshHooks.TypedPayloadTest do
     alias AshHooks.Test.SignedBodyProvider
 
     attributes do
-      uuid_primary_key :id
+      uuid_primary_key(:id)
     end
 
     webhooks do
@@ -402,6 +406,43 @@ defmodule AshHooks.TypedPayloadTest do
     end
   end
 
+  test "stored pre-4.0 bytes decode in any member order and nothing wider" do
+    contract = contract()
+    {:ok, example} = Payload.example(contract)
+    {:ok, bytes} = Payload.encode(contract, example, @occurred_at)
+    {:ok, data, @occurred_at} = Payload.decode(contract, bytes)
+    reordered = Jason.encode!(reverse_members(Jason.decode!(bytes, objects: :ordered_objects)))
+    timestamp = ~s("timestamp":"2026-11-14T12:00:00.123456Z")
+
+    assert String.starts_with?(reordered, ~s({"version":1,"data":{))
+    assert {:ok, ^data, @occurred_at} = Payload.decode_stored(contract, reordered, nil)
+    assert {:ok, ^data, @occurred_at} = Payload.decode_stored(contract, bytes, nil)
+    assert {:ok, ^data, @occurred_at} = Payload.decode_stored(contract, bytes, "msg_fact")
+
+    assert {:error, :invalid_payload_data} =
+             Payload.decode_stored(contract, reordered, "msg_fact")
+
+    for unadmitted <- [
+          " " <> reordered,
+          "[]",
+          String.replace(reordered, "é", "\\u00e9"),
+          String.replace(reordered, ~s("version":1), ~s("version":1,"version":1)),
+          String.replace(reordered, ~s("count":-1), ~s("count":-1,"count":-1)),
+          String.replace(reordered, ~s("version":1), ~s("version":2)),
+          String.replace(reordered, ~s("version":1,), ""),
+          String.replace(reordered, ~s("version":1), ~s("version":1,"id":"extra")),
+          String.replace(reordered, ~s("type":"order.paid"), ~s("type":"order.flagged")),
+          String.replace(reordered, timestamp, ~s("timestamp":"2026-11-14T12:00:00Z")),
+          String.replace(reordered, ~s("count":-1), ~s("unexpected":-1)),
+          String.replace(reordered, ~s("kind":"card"), ~s("kind":"unknown")),
+          String.replace(reordered, ~s("attempts":[1]), ~s("attempts":[5])),
+          String.duplicate("[", 33) <> reordered <> String.duplicate("]", 33),
+          reordered <> String.duplicate(" ", 1_048_576)
+        ] do
+      assert {:error, :invalid_payload_data} = Payload.decode_stored(contract, unadmitted, nil)
+    end
+  end
+
   test "examples require the exact fields, one discriminator and compatible typed data" do
     contract = contract()
     example = contract.example
@@ -563,7 +604,7 @@ defmodule AshHooks.TypedPayloadTest do
           use Ash.TypedStruct
 
           typed_struct do
-            field :child, unquote(cyclic)
+            field(:child, unquote(cyclic))
           end
         end,
         Macro.Env.location(__ENV__)
@@ -804,7 +845,7 @@ defmodule AshHooks.TypedPayloadTest do
           extensions: [AshHooks]
 
         attributes do
-          uuid_primary_key :id
+          uuid_primary_key(:id)
         end
 
         webhooks do
@@ -819,6 +860,16 @@ defmodule AshHooks.TypedPayloadTest do
     {:ok, contract} = Payload.fetch(Payload.contracts(Emitter, :"order.paid"), 1)
     contract
   end
+
+  defp reverse_members(%Jason.OrderedObject{values: values}) do
+    values
+    |> Enum.reverse()
+    |> Enum.map(fn {key, value} -> {key, reverse_members(value)} end)
+    |> Jason.OrderedObject.new()
+  end
+
+  defp reverse_members(values) when is_list(values), do: Enum.map(values, &reverse_members/1)
+  defp reverse_members(value), do: value
 
   defp compile_union(types) do
     version = field_version(:union, [types: types], nil)
@@ -838,8 +889,9 @@ defmodule AshHooks.TypedPayloadTest do
         use Ash.TypedStruct
 
         typed_struct do
-          field :value, unquote(Macro.escape(type)),
+          field(:value, unquote(Macro.escape(type)),
             constraints: unquote(Macro.escape(constraints))
+          )
         end
       end,
       Macro.Env.location(__ENV__)
@@ -867,8 +919,9 @@ defmodule AshHooks.TypedPayloadTest do
         use Ash.TypedStruct
 
         typed_struct do
-          field :child, unquote(Macro.escape(type)),
+          field(:child, unquote(Macro.escape(type)),
             constraints: unquote(Macro.escape(constraints))
+          )
         end
       end,
       Macro.Env.location(__ENV__)

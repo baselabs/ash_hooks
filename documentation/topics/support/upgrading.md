@@ -13,6 +13,7 @@ dependency requirements.
 
 ## Contents
 
+- [4.3.0 to 4.3.1](#upgrade-4-3-1)
 - [4.0 to 4.1](#upgrade-4-1)
 - [4.0.0 to 4.0.1](#upgrade-4-0-1)
 - [3.x to 4.0.0](#upgrade-4-0)
@@ -24,7 +25,34 @@ dependency requirements.
 - [Required Ash string configuration](#ash-string-configuration)
 - [0.2.x to 1.0.0](#upgrade-1-0)
 
-<a id="upgrade-4-1"></a>
+<a id="upgrade-4-3-1"></a>
+
+## 4.3.0 → 4.3.1
+
+Generate and apply a migration for your `AshHooks.OutboundEvent` resource
+before deploying 4.3.1 resource code. The event log's `dispatch_source` column
+takes the default `"v1:direct:unbound"`:
+
+<!-- not-run: This changes an adopter's database schema. -->
+```elixir
+alter table(:outbound_events) do
+  modify :dispatch_source, :text, null: false, default: "v1:direct:unbound"
+end
+```
+
+The release supports a rolling upgrade from 3.x, and a rollback to it:
+
+- A 3.x `:record` action can insert into the 4.x event log. Its rows take the
+  unbound marker. Replay refuses a marked row with `:declaration_mismatch`
+  until you backfill its source as described in [3.x to 4.0.0](#upgrade-4-0).
+- An event-log, outbox or delivery row without a `fact_id` was written before
+  4.0. Replay and outbox recovery accept its stored bytes when the producer
+  wrote the envelope members in a different order, and send them unchanged.
+  The bytes must be compact JSON without duplicate or undeclared members, with
+  the row's declared type, version and `data` field types and a UTC timestamp
+  with microseconds. Other bytes still fail with `:invalid_payload_data` or
+  `:invalid_publication_content`. Rows with a `fact_id` must be canonical.
+
 
 ## 4.0 → 4.1
 
@@ -125,12 +153,16 @@ Ash's `{:atomic, value}` form in a query bulk update bypasses its type checks.
    that needs to move. Move its pin explicitly after the receiver accepts
    `{type, timestamp, data, version}`. An undeclared pin fails closed with
    `:unknown_pinned_version`.
-2. Stop producers and drain the outbox under 3.x. Verify the drain per tenant.
-   Under 4.0, a pending format-1 row must match the canonical contract at its
-   recorded version. An incompatible body parks with
-   `:invalid_publication_content` and a removed version parks with
-   `:retired_payload_version`. Admitted delivery rows keep their saved bytes,
-   IDs and queued arguments.
+2. Upgrade directly to 4.3.1 or later to keep producers running across the
+   deploy. A pending format-1 row must match the contract at its recorded
+   version, in any envelope member order (see [4.3.0 to 4.3.1](#upgrade-4-3-1)).
+   An incompatible body parks with `:invalid_publication_content` and a
+   removed version parks with `:retired_payload_version`. Admitted delivery
+   rows keep their saved bytes, IDs and queued arguments. A 3.x pod that
+   claims a format-2 row while old and new pods overlap, or after a rollback,
+   parks it with `unsupported_publication_format`. Once no 3.x pod runs, list
+   failed publications with `AshHooks.OutboundOutbox.list/2` and rearm those
+   rows with `AshHooks.rearm/3`.
 3. Replace `payload_schema`, `payload_versions` and string examples with
    `payload_version` and `transform` declarations. Specify each transform's
    callback with `via: {Module, :function}`. Pass typed `data` and the fact's
@@ -162,15 +194,18 @@ deploying 4.0.0 resource code.
 | --- | --- |
 | `AshHooks.OutboundOutbox` | Add nullable text `fact_id` (up to 255 bytes). |
 | `AshHooks.OutboundDelivery` | Add nullable text `fact_id` and nullable integer `payload_version`. |
-| `AshHooks.OutboundEvent` | Add nullable text `fact_id` and non-null text `dispatch_source`. |
+| `AshHooks.OutboundEvent` | Add nullable text `fact_id` and non-null text `dispatch_source` with the default `"v1:direct:unbound"`. |
 | `AshHooks.Subscription` with `version_pinning :on` | Add nullable integer `pinned_payload_version` and the data layer's array-of-maps column for `payload_pins`. Generate the column from the Ash resource. |
 
 Keep `fact_id` and delivery `payload_version` null on existing rows. Their
 saved payload bytes remain authoritative. Keep all current event IDs, unique
 indexes and queued arguments.
 
-For the event log, first add `dispatch_source` as nullable. Backfill each row
-using the declaration and endpoint resource that originally emitted it.
+Existing event-log rows, and rows a 3.x pod writes during a rolling upgrade or
+after a rollback, take the `"v1:direct:unbound"` marker. Replay refuses a
+marked row with `:declaration_mismatch`. Once no 3.x pod runs, backfill each
+marked row using the declaration and endpoint resource that originally emitted
+it.
 
 <!-- not-run: The backfill needs the host's audited event-to-declaration mapping. -->
 ```elixir
@@ -180,9 +215,7 @@ AshHooks.OutboundBinding.source(MyApp.Order, :order_paid, MyApp.WebhookEndpoint)
 If a log was shared by emitters with the same event type, use historical
 producer evidence or the source of a retained delivery with the same tenant
 and event ID. A type name alone cannot establish provenance in a shared log.
-Resolve unmapped rows under the host's retention policy before requiring
-`NOT NULL`. Stop outbound writers during the backfill and resume them after
-the constraint is in place.
+Leave unmapped rows marked and remove them under the host's retention policy.
 
 For a declaration migration, keep the original declaration on `wire_id :fact`.
 Publish the successor with `wire_id :derived` and explicit `wildcard :exclude`

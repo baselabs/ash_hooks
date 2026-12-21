@@ -52,7 +52,10 @@ defmodule AshHooks.OutboundEvent.Transformers.AddEventFields do
       {:event_uuid, :string, [allow_nil?: false, constraints: [max_length: 255]]},
       {:fact_id, :string, [constraints: [max_length: 255, length_count: :bytes, trim?: false]]},
       {:event_type, AshHooks.Type.EventType, [allow_nil?: false]},
-      {:dispatch_source, :string, [allow_nil?: false]},
+      # A 3.x record action does not write the source. During a rolling
+      # upgrade or rollback its rows take the unbound marker, which replay
+      # refuses until the host backfills the emitting declaration's source.
+      {:dispatch_source, :string, [allow_nil?: false, default: "v1:direct:unbound"]},
       {:version, :integer, [constraints: [min: 1]]}
     ] ++ storage ++ replay_fields(state)
   end

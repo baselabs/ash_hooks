@@ -177,6 +177,42 @@ defmodule AshHooks.Payload do
 
   def decode(_contract, _bytes), do: {:error, :invalid_payload_data}
 
+  @doc false
+  # A row without a fact ID was written before 4.0. Its producer serialized
+  # the same four envelope members itself, in its encoder's member order.
+  # Such bytes are admitted as stored when they are exactly the compact JSON
+  # of what they parse to and the members match the declared contract.
+  def decode_stored(contract, bytes, nil) do
+    with {:error, _reason} <- decode(contract, bytes), do: decode_unordered(contract, bytes)
+  end
+
+  def decode_stored(contract, bytes, _fact_id), do: decode(contract, bytes)
+
+  defp decode_unordered(%__MODULE__{} = contract, bytes)
+       when is_binary(bytes) and byte_size(bytes) <= @max_bytes do
+    type = contract.type
+    version = contract.version
+
+    with true <- bounded_depth?(bytes),
+         {:ok, %OrderedObject{values: pairs} = object} <-
+           Jason.decode(bytes, objects: :ordered_objects),
+         {:ok, ^bytes} <- Jason.encode(object),
+         members = Map.new(pairs),
+         true <- map_size(members) == length(pairs),
+         %{"type" => ^type, "timestamp" => timestamp, "data" => wire, "version" => ^version} <-
+           members,
+         4 <- map_size(members),
+         {:ok, occurred_at} <- Type.decode(:utc_datetime_usec, timestamp),
+         {:ok, wire} <- Type.order(contract.data, wire),
+         {:ok, data} <- Type.decode(contract.data, wire) do
+      {:ok, data, occurred_at}
+    else
+      _invalid -> {:error, :invalid_payload_data}
+    end
+  end
+
+  defp decode_unordered(_contract, _bytes), do: {:error, :invalid_payload_data}
+
   def schema(contract) do
     Type.object_schema([
       {"type", %{"type" => "string", "const" => contract.type}},

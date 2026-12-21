@@ -325,6 +325,41 @@ defmodule AshHooks.Payload.Type do
       else: integer <> "." <> String.pad_trailing(List.first(fraction) || "", scale, "0")
   end
 
+  # Puts each object's members into declared order so that `decode/2` reads
+  # them. Every member name must be unique and declared.
+  def order({:object, _module, fields}, %OrderedObject{values: pairs}) do
+    members = Map.new(pairs)
+
+    if map_size(members) == length(pairs) and length(pairs) == length(fields) do
+      fields
+      |> collect(fn {_name, key, node, _nullable?} ->
+        case Map.fetch(members, key) do
+          {:ok, nil} -> {:ok, {key, nil}}
+          {:ok, value} -> with {:ok, ordered} <- order(node, value), do: {:ok, {key, ordered}}
+          :error -> :error
+        end
+      end)
+      |> case do
+        {:ok, ordered} -> {:ok, OrderedObject.new(ordered)}
+        :error -> :error
+      end
+    else
+      :error
+    end
+  end
+
+  def order({:array, node, _min, _max}, values) when is_list(values),
+    do: collect(values, &order(node, &1))
+
+  def order({:union, variants}, %OrderedObject{values: pairs} = object) do
+    case Enum.filter(variants, fn {_name, key, tag, _node} -> {key, tag} in pairs end) do
+      [{_name, _key, _tag, node}] -> order(node, object)
+      _none_or_ambiguous -> :error
+    end
+  end
+
+  def order(_node, value), do: {:ok, value}
+
   def decode({:object, module, fields}, %OrderedObject{values: pairs}) do
     with true <- length(pairs) == length(fields),
          {:ok, values} <- decode_fields(fields, pairs) do

@@ -69,7 +69,8 @@ defmodule AshHooks.Outbound.Message do
   def decode(%__MODULE__{} = message, contracts) do
     with {:ok, contract} <- Payload.fetch(contracts, message.version),
          true <- message.type == contract.type,
-         {:ok, data, occurred_at} <- Payload.decode(contract, message.payload) do
+         {:ok, data, occurred_at} <-
+           Payload.decode_stored(contract, message.payload, message.fact_id) do
       {:ok, data, occurred_at}
     else
       false -> {:error, :invalid_payload_data}

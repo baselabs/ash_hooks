@@ -60,7 +60,8 @@ defmodule AshHooks.Changes.ValidatePayload do
            Extension.get_opt(subscriptions, [:subscription], :endpoint_resource, nil),
          ^source <- OutboundBinding.source(emitter, name, endpoint),
          {:ok, contract} <- Payload.fetch(Payload.contracts(emitter, name), version),
-         {:ok, _data, _occurred_at} <- Payload.decode(contract, bytes) do
+         fact_id = Ash.Changeset.get_attribute(changeset, :fact_id),
+         {:ok, _data, _occurred_at} <- Payload.decode_stored(contract, bytes, fact_id) do
       :ok
     else
       {:error, :retired_payload_version} = error -> error

@@ -12,6 +12,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A 3.x pod can keep recording events in a 4.x event log during a rolling
+  upgrade or after a rollback. The event log's `dispatch_source` defaults to
+  the unbound marker, which replay refuses until the host backfills it.
+- Replay and outbox recovery send stored pre-4.0 payloads whose producer wrote
+  the envelope members in a different order. Rows written by 4.x must still be
+  canonical. See [Upgrading](documentation/topics/support/upgrading.md#upgrade-4-3-1).
+
 ## [4.3.0] - 2026-12-03
 
 ### Added

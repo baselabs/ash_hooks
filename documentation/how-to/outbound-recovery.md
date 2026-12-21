@@ -60,7 +60,7 @@ create table(:outbound_events, primary_key: false) do
   add :id, :uuid, primary_key: true
   add :event_uuid, :text, null: false
   add :fact_id, :text
-  add :dispatch_source, :text, null: false
+  add :dispatch_source, :text, null: false, default: "v1:direct:unbound"
   add :event_type, :text, null: false
   add :version, :integer
   add :payload, :binary, null: false
