@@ -330,21 +330,11 @@ defmodule AshHooks.Payload.Type do
   def order({:object, _module, fields}, %OrderedObject{values: pairs}) do
     members = Map.new(pairs)
 
-    if map_size(members) == length(pairs) and length(pairs) == length(fields) do
-      fields
-      |> collect(fn {_name, key, node, _nullable?} ->
-        case Map.fetch(members, key) do
-          {:ok, nil} -> {:ok, {key, nil}}
-          {:ok, value} -> with {:ok, ordered} <- order(node, value), do: {:ok, {key, ordered}}
-          :error -> :error
-        end
-      end)
-      |> case do
-        {:ok, ordered} -> {:ok, OrderedObject.new(ordered)}
-        :error -> :error
-      end
+    with true <- map_size(members) == length(pairs) and length(pairs) == length(fields),
+         {:ok, ordered} <- collect(fields, &order_member(members, &1)) do
+      {:ok, OrderedObject.new(ordered)}
     else
-      :error
+      _invalid -> :error
     end
   end
 
@@ -359,6 +349,14 @@ defmodule AshHooks.Payload.Type do
   end
 
   def order(_node, value), do: {:ok, value}
+
+  defp order_member(members, {_name, key, node, _nullable?}) do
+    case Map.fetch(members, key) do
+      {:ok, nil} -> {:ok, {key, nil}}
+      {:ok, value} -> with {:ok, ordered} <- order(node, value), do: {:ok, {key, ordered}}
+      :error -> :error
+    end
+  end
 
   def decode({:object, module, fields}, %OrderedObject{values: pairs}) do
     with true <- length(pairs) == length(fields),
