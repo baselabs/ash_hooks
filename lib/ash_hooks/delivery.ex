@@ -2201,31 +2201,28 @@ defmodule AshHooks.Delivery do
   # emit result telemetry only after this returns, so after the commit.
   defp settle(row, config, action, input, statuses, tenant, record) do
     resources = Enum.reject([config[:deliveries], config[:attempts]], &is_nil/1)
+    recording = :counters.new(1, [])
 
-    resources
-    |> AshHooks.Phase.run(tenant, fn ->
-      with {:ok, [final]} <- fenced_update(row, config, action, input, statuses, tenant),
-           :ok <- record.(final) do
-        {:ok, [final]}
-      else
-        {:error, {:attempt_record_failed, _reason} = failure} ->
-          rollback_settle(config[:deliveries], failure)
+    result =
+      Phase.run(resources, tenant, fn ->
+        with {:ok, [final]} <- fenced_update(row, config, action, input, statuses, tenant),
+             :ok <- track_record(recording, record, final) do
+          {:ok, [final]}
+        end
+      end)
 
-        other ->
-          other
-      end
-    end)
-    |> attempt_record_outcome(row)
+    attempt_record_outcome(result, row, :counters.get(recording, 1) == 1)
   end
 
-  # The tagged rollback keeps the failure's reason through the transaction;
-  # a deliveries resource without transactions returns it unchanged.
-  defp rollback_settle(deliveries, failure) do
-    transact? = Ash.DataLayer.can?(:transact, deliveries)
-    if transact?, do: Phase.rollback(deliveries, failure), else: {:error, failure}
+  # Ash throws a rollback when a write fails inside a transaction, so the
+  # history write cannot tag its own error. The counter stays set when that
+  # write is the one that failed.
+  defp track_record(recording, record, final) do
+    :counters.put(recording, 1, 1)
+    with :ok <- record.(final), do: :counters.put(recording, 1, 0)
   end
 
-  defp attempt_record_outcome({:error, {:attempt_record_failed, reason}}, row) do
+  defp attempt_record_outcome({:error, reason} = error, row, true) do
     :telemetry.execute(
       [:ash_hooks, :attempt, :record_failed],
       %{},
@@ -2236,10 +2233,10 @@ defmodule AshHooks.Delivery do
       }
     )
 
-    {:error, reason}
+    error
   end
 
-  defp attempt_record_outcome(result, _row), do: result
+  defp attempt_record_outcome(result, _row, _recording?), do: result
 
   # One history row per attempt, written in the fenced result's
   # transaction. The unique (delivery_pk, attempt) identity makes re-drives
@@ -2287,13 +2284,11 @@ defmodule AshHooks.Delivery do
              context: AshHooks.Phase.context(attempts_mod),
              action: :record,
              authorize?: false,
-             # settle/7 rolls back with the reason it reports
-             rollback_on_error?: false,
              tenant: tenant
            )
          ) do
       {:ok, _attempt} -> :ok
-      {:error, write_reason} -> {:error, {:attempt_record_failed, write_reason}}
+      {:error, reason} -> {:error, reason}
     end
   end
 
