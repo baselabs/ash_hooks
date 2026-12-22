@@ -2274,6 +2274,8 @@ defmodule AshHooks.Delivery do
              context: AshHooks.Phase.context(attempts_mod),
              action: :record,
              authorize?: false,
+             # the settle transaction rolls back and reports the failure
+             rollback_on_error?: false,
              tenant: tenant
            )
          ) do
