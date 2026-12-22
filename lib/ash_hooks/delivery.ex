@@ -2277,19 +2277,15 @@ defmodule AshHooks.Delivery do
          do: Map.put(input, :signing_key_refs, history[:signing_key_refs]),
          else: input
 
-    case AshHooks.Phase.run(
-           attempts_mod,
-           tenant,
-           &Ash.create(&1.resource, input,
-             context: AshHooks.Phase.context(attempts_mod),
-             action: :record,
-             authorize?: false,
-             tenant: tenant
-           )
-         ) do
-      {:ok, _attempt} -> :ok
-      {:error, reason} -> {:error, reason}
-    end
+    opts = [
+      context: Phase.context(attempts_mod),
+      action: :record,
+      authorize?: false,
+      tenant: tenant
+    ]
+
+    operation = &Ash.create(&1.resource, input, opts)
+    with {:ok, _attempt} <- Phase.run(attempts_mod, tenant, operation), do: :ok
   end
 
   # the attempt row prefers the history's captured snippet (per-endpoint
