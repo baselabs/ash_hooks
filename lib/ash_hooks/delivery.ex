@@ -2207,9 +2207,22 @@ defmodule AshHooks.Delivery do
       with {:ok, [final]} <- fenced_update(row, config, action, input, statuses, tenant),
            :ok <- record.(final) do
         {:ok, [final]}
+      else
+        {:error, {:attempt_record_failed, _reason} = failure} ->
+          rollback_settle(config[:deliveries], failure)
+
+        other ->
+          other
       end
     end)
     |> attempt_record_outcome(row)
+  end
+
+  # The tagged rollback keeps the failure's reason through the transaction;
+  # a deliveries resource without transactions returns it unchanged.
+  defp rollback_settle(deliveries, failure) do
+    transact? = Ash.DataLayer.can?(:transact, deliveries)
+    if transact?, do: Phase.rollback(deliveries, failure), else: {:error, failure}
   end
 
   defp attempt_record_outcome({:error, {:attempt_record_failed, reason}}, row) do
@@ -2274,7 +2287,7 @@ defmodule AshHooks.Delivery do
              context: AshHooks.Phase.context(attempts_mod),
              action: :record,
              authorize?: false,
-             # the settle transaction rolls back and reports the failure
+             # settle/7 rolls back with the reason it reports
              rollback_on_error?: false,
              tenant: tenant
            )
