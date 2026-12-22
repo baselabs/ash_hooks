@@ -314,7 +314,7 @@ defmodule AshHooks.AttemptHistoryTest do
           :gen_tcp.send(
             socket,
             "HTTP/1.1 #{status} #{reason_phrase(status)}\r\ncontent-type: application/json\r\n" <>
-              "x-request-id: " <> request_id <> "\r\nx-secret-header: hush\r\n" <>
+              "x-request-id: #{request_id}\r\nx-secret-header: hush\r\n" <>
               "content-length: #{byte_size(body)}\r\nconnection: close\r\n\r\n" <> body
           )
 
