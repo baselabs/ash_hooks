@@ -276,7 +276,7 @@ defmodule AshHooks.AttemptHistoryTest do
     body = Keyword.get(opts, :body, "{\"ok\": true}")
 
     spawn(fn ->
-      serve_exchanges(listen, count, status, body)
+      serve_exchanges(listen, count, status, body, Keyword.get(opts, :request_id, "req-1"))
       :gen_tcp.close(listen)
     end)
 
@@ -303,9 +303,9 @@ defmodule AshHooks.AttemptHistoryTest do
     Ash.get!(Endpoint, id, authorize?: false)
   end
 
-  defp serve_exchanges(_listen, 0, _status, _body), do: :ok
+  defp serve_exchanges(_listen, 0, _status, _body, _request_id), do: :ok
 
-  defp serve_exchanges(listen, n, status, body) do
+  defp serve_exchanges(listen, n, status, body, request_id) do
     case :gen_tcp.accept(listen, 10_000) do
       {:ok, socket} ->
         _ = :gen_tcp.recv(socket, 0, 5_000)
@@ -314,12 +314,12 @@ defmodule AshHooks.AttemptHistoryTest do
           :gen_tcp.send(
             socket,
             "HTTP/1.1 #{status} #{reason_phrase(status)}\r\ncontent-type: application/json\r\n" <>
-              "x-request-id: req-1\r\nx-secret-header: hush\r\n" <>
+              "x-request-id: " <> request_id <> "\r\nx-secret-header: hush\r\n" <>
               "content-length: #{byte_size(body)}\r\nconnection: close\r\n\r\n" <> body
           )
 
         :gen_tcp.close(socket)
-        serve_exchanges(listen, n - 1, status, body)
+        serve_exchanges(listen, n - 1, status, body, request_id)
 
       _listener_closed_or_timeout ->
         :ok
@@ -529,6 +529,28 @@ defmodule AshHooks.AttemptHistoryTest do
                "content-type" => "application/json",
                "x-request-id" => "req-1"
              }
+    end
+
+    for {label, raw, stored} <- [
+          {"invalid UTF-8", <<"req-", 0xFF, "-1">>, "[binary]"},
+          {"control bytes", <<"req-", 0, 1, "-1">>, "req--1"}
+        ] do
+      @raw raw
+      @stored stored
+      test "a captured header value with #{label} is stored cleaned and the send settles" do
+        endpoint =
+          receiver_endpoint!(4,
+            response_capture: true,
+            response_header_allowlist: ["x-request-id"],
+            request_id: @raw
+          )
+
+        row = pending_row!(endpoint, "msg_hist_header_bytes")
+
+        assert :ok = run!(endpoint, row)
+        assert %{status: :succeeded} = Ash.get!(Delivery, row.id, authorize?: false)
+        assert [%{response_headers: %{"x-request-id" => @stored}}] = attempts_for(row)
+      end
     end
 
     test "capture stays off when the endpoint row did not opt in" do
