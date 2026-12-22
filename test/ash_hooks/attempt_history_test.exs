@@ -391,6 +391,18 @@ defmodule AshHooks.AttemptHistoryTest do
     )
   end
 
+  defp run_with!(endpoint, row, overrides) do
+    DeliveryRuntime.run(
+      %{"endpoint_id" => endpoint.id, "event_uuid" => row.event_uuid},
+      config(
+        [
+          destination_policy: fn _url, _ctx -> :allow end,
+          http_opts: [validate_destination: false]
+        ] ++ overrides
+      )
+    )
+  end
+
   defp attempts_for(row) do
     Ash.read!(Attempt, authorize?: false)
     |> Enum.filter(&(&1.delivery_pk == %{"id" => row.id}))
@@ -536,19 +548,114 @@ defmodule AshHooks.AttemptHistoryTest do
     assert ResourceInfo.attribute(Endpoint, :response_capture)
   end
 
-  test "a failed history write never fails the send (telemetry carries it)" do
+  test "a failed history write rolls the result back and recovery records it" do
     endpoint = receiver_endpoint!()
     row = pending_row!(endpoint, "msg_hist_write_fail")
 
     Repo.query!("DROP TABLE IF EXISTS #{@attempts}")
 
-    assert :ok = run!(endpoint, row)
+    try do
+      assert {:error, {:reconcile_failed, _reason}} = run!(endpoint, row)
+    after
+      # the attempts table returns for the recovery send and later tests
+      recreate_attempts!()
+    end
 
     assert_receive {[:ash_hooks, :attempt, :record_failed], %{event_uuid: "msg_hist_write_fail"}},
                    1_000
 
-    # the attempts table returns for the remaining tests
-    recreate_attempts!()
+    assert %{status: :sending} = Ash.get!(Delivery, row.id, authorize?: false)
+    assert attempts_for(row) == []
+
+    # recovery after the lease expires sends again and settles both rows
+    later = DateTime.add(DateTime.utc_now(), 3_600, :second)
+    assert :ok = run_with!(endpoint, row, now: fn -> later end)
+
+    assert %{status: :succeeded} = Ash.get!(Delivery, row.id, authorize?: false)
+    assert [%{outcome: :succeeded}] = attempts_for(row)
+  end
+
+  test "another connection that sees the committed success also sees its attempt" do
+    endpoint = receiver_endpoint!()
+    row = pending_row!(endpoint, "msg_hist_cross_process")
+    test_pid = self()
+    handler = "attempt-barrier-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach(
+      handler,
+      [:ash_hooks, :delivery, :result],
+      fn _event, _measurements, _metadata, _config ->
+        send(test_pid, {:result_emitted, self()})
+
+        receive do
+          :release -> :ok
+        after
+          5_000 -> :ok
+        end
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    worker = Task.async(fn -> run!(endpoint, row) end)
+    assert_receive {:result_emitted, worker_pid}, 5_000
+
+    try do
+      assert %{status: :succeeded} = Ash.get!(Delivery, row.id, authorize?: false)
+
+      assert {:ok, %{records: [%{outcome: :succeeded}]}} =
+               AshHooks.OutboundAttempt.list(Attempt, event_uuid: row.event_uuid)
+    after
+      send(worker_pid, :release)
+    end
+
+    assert :ok = Task.await(worker, 10_000)
+  end
+
+  describe "an attempt row is readable once its delivery result is" do
+    setup do
+      test_pid = self()
+      handler = "attempt-visible-#{System.unique_integer([:positive])}"
+
+      :telemetry.attach(
+        handler,
+        [:ash_hooks, :delivery, :result],
+        fn _event, _measurements, metadata, _config ->
+          {:ok, %{records: records}} =
+            AshHooks.OutboundAttempt.list(Attempt, event_uuid: metadata.event_uuid)
+
+          send(test_pid, {:attempts_at_result, metadata.status, Enum.map(records, & &1.outcome)})
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+    end
+
+    test "after a success" do
+      endpoint = receiver_endpoint!()
+      row = pending_row!(endpoint, "msg_hist_visible_ok")
+
+      assert :ok = run!(endpoint, row)
+      assert_receive {:attempts_at_result, :succeeded, [:succeeded]}, 1_000
+    end
+
+    test "after a retryable failure" do
+      endpoint = receiver_endpoint!(2, status: 500)
+      row = pending_row!(endpoint, "msg_hist_visible_retry")
+
+      assert {:snooze, _delay} = run!(endpoint, row)
+      assert_receive {:attempts_at_result, :failed_retryable, [:failed_retryable]}, 1_000
+    end
+
+    test "after a dead letter" do
+      endpoint = receiver_endpoint!(2, status: 500)
+      row = pending_row!(endpoint, "msg_hist_visible_dead")
+
+      assert :ok = run_with!(endpoint, row, max_attempts: 1)
+      assert_receive {:attempts_at_result, :dead_letter, [:dead_letter]}, 1_000
+    end
   end
 
   describe "list queries with keyset pagination" do
