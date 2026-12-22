@@ -34,8 +34,9 @@ dispatched event idempotently, independently of whether any endpoint receives
 it. The row holds event identity, type, declared version, time, and exact emitted
 payload bytes.
 
-Event-log write failures do not stop fanout; attempt-history
-write failures do not fail the send. Failures emit
+Event-log write failures do not stop fanout. An attempt-history row commits
+in the same transaction as the delivery result it records, and its write
+failure rolls that result back for recovery to send again. Failures emit
 `[:ash_hooks, :event, :record_failed]` or
 `[:ash_hooks, :attempt, :record_failed]` with classified reasons. Neither
 optional write can replace the delivery ledger's ownership or result fence.

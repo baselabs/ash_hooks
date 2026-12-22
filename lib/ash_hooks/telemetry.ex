@@ -95,8 +95,8 @@ defmodule AshHooks.Telemetry do
       any delivery work and the delivery row is untouched
     * `[:ash_hooks, :attempt, :record_failed]`: `%{endpoint_id,
       event_uuid, reason}` (classified): an attempt-history row could not
-      be written; the delivery's result transition completed, but storing its
-      attempt-history row failed
+      be written, so the delivery's result transition rolled back with it;
+      the delivery keeps its previous state for recovery
     * `[:ash_hooks, :delivery, :resend]`: `%{endpoint_id, event_uuid,
       requested_by}`: a terminal delivery was re-armed, or event-log replay created its first delivery
     * `[:ash_hooks, :delivery, :test]`: `%{endpoint_id, type}`: a signed

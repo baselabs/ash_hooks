@@ -47,8 +47,12 @@ defmodule AshHooks.OutboundAttempt do
   the fixed no-body summary grammar and `response_headers` is nil.
 
   The runtime writes through the injected `:record` machine action
-  (`authorize?: false`); a history write failure never fails the send;
-  it surfaces as `[:ash_hooks, :attempt, :record_failed]` telemetry. The
+  (`authorize?: false`) in the same transaction as the delivery's result,
+  so a delivery that reads as settled always has its attempt row. Declare
+  both resources on the same repository. A history write failure rolls
+  the result back and surfaces as `[:ash_hooks, :attempt, :record_failed]`
+  telemetry; the delivery keeps its previous state for recovery, and a
+  re-send carries the same `webhook-id`. The
   delivery row remains the delivery contract; this ledger is the audit
   trail behind the delivery log, health computation, and resend views.
 

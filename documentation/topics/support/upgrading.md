@@ -13,6 +13,7 @@ dependency requirements.
 
 ## Contents
 
+- [4.3.1 to 4.3.2](#upgrade-4-3-2)
 - [4.3.0 to 4.3.1](#upgrade-4-3-1)
 - [4.0 to 4.1](#upgrade-4-1)
 - [4.0.0 to 4.0.1](#upgrade-4-0-1)
@@ -24,6 +25,23 @@ dependency requirements.
 - [1.x minor upgrades](#upgrade-1-3)
 - [Required Ash string configuration](#ash-string-configuration)
 - [0.2.x to 1.0.0](#upgrade-1-0)
+
+<a id="upgrade-4-3-2"></a>
+
+## 4.3.1 → 4.3.2
+
+With `:attempts` configured, the worker writes each attempt-history row in the
+same transaction as the delivery result it records. A delivery that reads as
+succeeded, retrying or dead-lettered always has its attempt row. Declare the
+attempts resource on the same repository as the deliveries resource so both
+commit on one connection.
+
+A history write failure now rolls that result back. The worker emits
+`[:ash_hooks, :attempt, :record_failed]`, the job returns an error, and the
+delivery keeps its previous state. After its send lease expires, recovery sends
+it again with the same `webhook-id`, which receivers use to deduplicate. A
+history table that keeps refusing writes now holds deliveries back, so alert on
+`:record_failed`.
 
 <a id="upgrade-4-3-1"></a>
 
@@ -52,6 +70,10 @@ The release supports a rolling upgrade from 3.x, and a rollback to it:
   the row's declared type, version and `data` field types and a UTC timestamp
   with microseconds. Other bytes still fail with `:invalid_payload_data` or
   `:invalid_publication_content`. Rows with a `fact_id` must be canonical.
+
+A stored 3.x row replays only when its bytes fit a closed 4.x payload
+declaration. Free-form 3.x bodies, such as open maps or forwarded events, never
+replay.
 
 
 ## 4.0 → 4.1

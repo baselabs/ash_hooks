@@ -12,6 +12,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A delivery's attempt-history row commits in the same transaction as its
+  result, so listing attempts right after a delivery settles always shows the
+  attempt. A history write failure now rolls the result back, and recovery
+  sends the delivery again with the same `webhook-id`. See
+  [Upgrading](documentation/topics/support/upgrading.md#upgrade-4-3-2).
+- Captured response header values are stored as clean text. Control characters
+  are removed, and a value that is not valid UTF-8 is stored as `[binary]`.
+
 ## [4.3.1] - 2026-12-21
 
 ### Fixed

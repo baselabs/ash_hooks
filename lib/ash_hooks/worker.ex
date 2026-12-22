@@ -64,9 +64,10 @@ defmodule AshHooks.Worker do
       `AshHooks.OutboundAttempt`: when set, every delivery attempt records
       a durable history row (time, outcome, classified reason, HTTP
       status, latency, the signing key reference; per-endpoint-opt-in
-      response capture) beside the delivery row. A history write failure
-      never fails the send; it surfaces as
-      `[:ash_hooks, :attempt, :record_failed]` telemetry.
+      response capture) beside the delivery row, in the same transaction
+      as the delivery's result. A history write failure rolls the result
+      back, surfaces as `[:ash_hooks, :attempt, :record_failed]`
+      telemetry, and leaves the delivery for recovery to send again.
     * `:secret_resolver` (optional, `{m, f}`): resolves an endpoint's
       secret reference: `f(ref) :: {:ok, secret_binary} | {:error, term}`.
       The returned value signs the Standard Webhooks envelope

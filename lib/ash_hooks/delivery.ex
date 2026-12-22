@@ -2175,7 +2175,7 @@ defmodule AshHooks.Delivery do
       {name, value} when is_binary(name) and is_binary(value) ->
         normalized = String.downcase(name)
 
-        if normalized in allowlist, do: [{normalized, value}], else: []
+        if normalized in allowlist, do: [{normalized, header_value(value)}], else: []
 
       _malformed ->
         []
@@ -2183,11 +2183,54 @@ defmodule AshHooks.Delivery do
     |> Map.new()
   end
 
-  # One history row per attempt, written AFTER the fenced result succeeds.
-  # The unique (delivery_pk, attempt) identity makes re-drives idempotent;
-  # a history write failure NEVER fails the send; it surfaces as
-  # [:ash_hooks, :attempt, :record_failed] telemetry and the delivery row
-  # remains the contract.
+  # Receiver bytes reach the history row only as clean text, so they can
+  # never make its write, and with it the delivery result, fail.
+  defp header_value(value) do
+    if String.valid?(value) do
+      value
+      |> String.replace(~r/[\x00-\x1F\x7F]/, "")
+      |> AshHooks.BoundedText.cap(@snippet_max)
+    else
+      @binary_placeholder
+    end
+  end
+
+  # The fenced result and its history row commit in one transaction. A
+  # history write error rolls the result back: the row stays :sending under
+  # its lease and recovery re-sends it with the same webhook-id. Callers
+  # emit result telemetry only after this returns, so after the commit.
+  defp settle(row, config, action, input, statuses, tenant, record) do
+    resources = Enum.reject([config[:deliveries], config[:attempts]], &is_nil/1)
+
+    resources
+    |> AshHooks.Phase.run(tenant, fn ->
+      with {:ok, [final]} <- fenced_update(row, config, action, input, statuses, tenant),
+           :ok <- record.(final) do
+        {:ok, [final]}
+      end
+    end)
+    |> attempt_record_outcome(row)
+  end
+
+  defp attempt_record_outcome({:error, {:attempt_record_failed, reason}}, row) do
+    :telemetry.execute(
+      [:ash_hooks, :attempt, :record_failed],
+      %{},
+      %{
+        endpoint_id: row.endpoint_id,
+        event_uuid: row.event_uuid,
+        reason: AshHooks.Telemetry.classify_token(reason)
+      }
+    )
+
+    {:error, reason}
+  end
+
+  defp attempt_record_outcome(result, _row), do: result
+
+  # One history row per attempt, written in the fenced result's
+  # transaction. The unique (delivery_pk, attempt) identity makes re-drives
+  # idempotent.
   defp record_attempt(row, outcome, reason, summary, history, config, tenant) do
     case config[:attempts] do
       nil ->
@@ -2234,21 +2277,8 @@ defmodule AshHooks.Delivery do
              tenant: tenant
            )
          ) do
-      {:ok, _attempt} ->
-        :ok
-
-      {:error, write_reason} ->
-        :telemetry.execute(
-          [:ash_hooks, :attempt, :record_failed],
-          %{},
-          %{
-            endpoint_id: row.endpoint_id,
-            event_uuid: row.event_uuid,
-            reason: AshHooks.Telemetry.classify_token(write_reason)
-          }
-        )
-
-        :ok
+      {:ok, _attempt} -> :ok
+      {:error, write_reason} -> {:error, {:attempt_record_failed, write_reason}}
     end
   end
 
@@ -2862,20 +2892,17 @@ defmodule AshHooks.Delivery do
   end
 
   defp finalize_disable(row, error, config, tenant) do
-    case fenced_update(
-           row,
-           config,
-           :finalize_disable,
-           %{error: error},
-           [:disable_pending],
-           tenant
-         ) do
-      {:ok, [final]} ->
-        summary = {final.response_status, final.response_snippet}
-        emit_result(final, summary, :dead_letter, error)
+    record = fn final ->
+      summary = {final.response_status, final.response_snippet}
+      history = disable_attempt_history(final.endpoint_snapshot)
+      record_attempt(final, :dead_letter, error, summary, history, config, tenant)
+    end
 
-        history = disable_attempt_history(final.endpoint_snapshot)
-        record_attempt(final, :dead_letter, error, summary, history, config, tenant)
+    input = %{error: error}
+
+    case settle(row, config, :finalize_disable, input, [:disable_pending], tenant, record) do
+      {:ok, [final]} ->
+        emit_result(final, {final.response_status, final.response_snippet}, :dead_letter, error)
 
         :telemetry.execute(
           [:ash_hooks, :delivery, :dead_letter],
@@ -3134,17 +3161,16 @@ defmodule AshHooks.Delivery do
   # row recoverable as an expired :sending lease, and the worker must surface
   # the error so Oban can re-drive it.
   defp mark_succeeded(row, response, config, tenant, history) do
-    case fenced_update(
-           row,
-           config,
-           :mark_succeeded,
-           %{
-             response_status: response.status,
-             response_snippet: snippet_for(response, config)
-           },
-           [:sending],
-           tenant
-         ) do
+    input = %{
+      response_status: response.status,
+      response_snippet: snippet_for(response, config)
+    }
+
+    record = fn _final ->
+      record_attempt(row, :succeeded, nil, {response.status, nil}, history, config, tenant)
+    end
+
+    case settle(row, config, :mark_succeeded, input, [:sending], tenant, record) do
       {:ok, [_]} ->
         :telemetry.execute(
           [:ash_hooks, :delivery, :result],
@@ -3157,8 +3183,6 @@ defmodule AshHooks.Delivery do
             reason: nil
           }
         )
-
-        record_attempt(row, :succeeded, nil, {response.status, nil}, history, config, tenant)
 
         :ok
 
@@ -3177,22 +3201,16 @@ defmodule AshHooks.Delivery do
       delay = delay_seconds(row, config, retry_after)
       next_at = DateTime.add(now(config), delay, :second)
 
-      case fenced_update(
-             row,
-             config,
-             :mark_send_failed,
-             summary_input(summary, %{
-               error: error,
-               next_attempt_at: next_at,
-               dead_letter?: false
-             }),
-             [:sending],
-             tenant
-           ) do
+      input =
+        summary_input(summary, %{error: error, next_attempt_at: next_at, dead_letter?: false})
+
+      record = fn _final ->
+        record_attempt(row, :failed_retryable, error, summary, history, config, tenant)
+      end
+
+      case settle(row, config, :mark_send_failed, input, [:sending], tenant, record) do
         {:ok, [_]} ->
           emit_result(row, summary, :failed_retryable, error)
-
-          record_attempt(row, :failed_retryable, error, summary, history, config, tenant)
 
           :telemetry.execute(
             [:ash_hooks, :delivery, :backoff],
@@ -3217,18 +3235,15 @@ defmodule AshHooks.Delivery do
   end
 
   defp dead_letter(row, error, config, tenant, summary \\ nil, history \\ nil) do
-    case fenced_update(
-           row,
-           config,
-           :mark_send_failed,
-           summary_input(summary, %{error: error, next_attempt_at: nil, dead_letter?: true}),
-           [:sending],
-           tenant
-         ) do
+    input = summary_input(summary, %{error: error, next_attempt_at: nil, dead_letter?: true})
+
+    record = fn _final ->
+      record_attempt(row, :dead_letter, error, summary, history, config, tenant)
+    end
+
+    case settle(row, config, :mark_send_failed, input, [:sending], tenant, record) do
       {:ok, [_]} ->
         emit_result(row, summary, :dead_letter, error)
-
-        record_attempt(row, :dead_letter, error, summary, history, config, tenant)
 
         :telemetry.execute(
           [:ash_hooks, :delivery, :dead_letter],
