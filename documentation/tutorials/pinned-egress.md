@@ -42,6 +42,41 @@ Controlled loopback tests may use `allow_http: true` and
 `validate_destination: false` at enrollment. These flags are stored with the
 destination. A send cannot disable its enrolled address validation.
 
+## Reach a private service
+
+A destination requires public addresses unless its enrollment names the private
+ranges it may use. Set `:private_ranges` for a service on your own network, such
+as a self-hosted model server:
+
+<!-- not-run: This enrollment example uses a placeholder private service. -->
+```elixir
+{:ok, destination} =
+  AshHooks.Egress.destination("http://models.internal:8000/v1",
+    private_ranges: ["10.20.0.0/16", "fd12::/48"],
+    allow_http: true
+  )
+```
+
+Each send resolves IPv4 and IPv6 once and requires every answer to be inside the
+ranges. Any other answer, including a public one, returns `:unsafe_destination`
+with `sent: :none`. `localhost` often resolves to both `127.0.0.1` and `::1`, so
+list `127.0.0.1/32` and `::1/128` to reach it by name.
+
+Ranges must sit inside `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
+`100.64.0.0/10`, `127.0.0.0/8`, `::1/128`, or `fc00::/7`. Enrollment returns
+`:invalid_private_ranges` for other space, an empty list, a malformed range, or
+a range with host bits set, such as `10.20.0.1/16`. It also refuses a range that
+contains a known cloud metadata address, such as all of `100.64.0.0/10` or
+`fd00::/8`. Name the narrowest range that holds the service.
+
+Take the ranges from operator configuration, never from a tenant, user or
+stored record that they can edit. A send option cannot set or change them.
+
+Prefer HTTPS. Pass a private certificate authority through the `:cacerts` send
+option. A literal address needs a matching IP subject alternative name in the
+certificate. `allow_http: true` sends the request and its credentials without
+encryption, so use it only on a network you trust.
+
 ## Buffer or stream a response
 
 `request/6` and `stream/8` accept an effective absolute URL or an absolute

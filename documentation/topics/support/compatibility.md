@@ -40,5 +40,5 @@ a vulnerability and [Upgrading](upgrading.md) for migration steps.
 
 | Release line | Support |
 | --- | --- |
-| 4.0.x | Supported |
-| Earlier than 4.0.0 | Ended |
+| 4.4.x | Supported |
+| Earlier than 4.4.0 | Ended |

@@ -13,6 +13,7 @@ dependency requirements.
 
 ## Contents
 
+- [4.3 to 4.4](#upgrade-4-4)
 - [4.3.1 to 4.3.2](#upgrade-4-3-2)
 - [4.3.0 to 4.3.1](#upgrade-4-3-1)
 - [4.0 to 4.1](#upgrade-4-1)
@@ -25,6 +26,23 @@ dependency requirements.
 - [1.x minor upgrades](#upgrade-1-3)
 - [Required Ash string configuration](#ash-string-configuration)
 - [0.2.x to 1.0.0](#upgrade-1-0)
+
+<a id="upgrade-4-4"></a>
+
+## 4.3 → 4.4
+
+No migration is required, and existing egress destinations keep public address
+validation. To call a service on a private network, enroll it with
+`:private_ranges` as described in
+[Reach a private service](../../tutorials/pinned-egress.md#reach-a-private-service).
+Require `~> 4.4` before you set the option. Earlier releases ignore it and
+refuse private addresses.
+
+Replace `validate_destination: false` on any destination outside tests. That
+option drops every address check.
+
+If you match on every `AshHooks.Egress.Error` reason, add
+`:invalid_private_ranges`.
 
 <a id="upgrade-4-3-2"></a>
 

@@ -40,6 +40,7 @@ defmodule AshHooks.Ssrf do
   would permit DNS rebinding between validation and connection.
   """
 
+  alias AshHooks.Egress.PrivateRanges
   alias AshHooks.Http.Isolated
 
   @resolve_timeout_ms 2_000
@@ -184,6 +185,35 @@ defmodule AshHooks.Ssrf do
   end
 
   def resolve_public(_other, _opts), do: {:error, :unsafe}
+
+  @doc false
+  # Egress to an operator-named private destination: the same single
+  # resolution as resolve_public/2, with every answer inside `ranges`.
+  @spec resolve_within(String.t(), [PrivateRanges.range()], keyword()) ::
+          {:ok, %{uri: URI.t(), addresses: [:inet.ip_address()]}} | {:error, atom()}
+  def resolve_within(url, ranges, opts) do
+    uri = URI.parse(url)
+
+    with {:ok, parsed} <- parse_host(uri.host),
+         {:ok, addresses} <- resolve_host(parsed, opts) do
+      if PrivateRanges.all_within?(addresses, ranges),
+        do: {:ok, %{uri: uri, addresses: addresses}},
+        else: {:error, :unsafe}
+    else
+      {:error, :invalid_host} -> {:error, :unsafe}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc false
+  # The enrollment check for the same policy, without DNS.
+  @spec registration_within?(String.t(), [PrivateRanges.range()]) :: boolean()
+  def registration_within?(host, ranges) do
+    case :inet.parse_address(String.to_charlist(host)) do
+      {:ok, address} -> PrivateRanges.all_within?([address], ranges)
+      {:error, _} -> String.downcase(host) not in @metadata_hostnames
+    end
+  end
 
   @doc """
   Checks the scheme, metadata hostnames, and literal IP addresses at

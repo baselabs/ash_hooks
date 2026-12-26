@@ -5,7 +5,8 @@
 defmodule AshHooks.Http.Target do
   @moduledoc false
   # The shared pinning substrate both HTTP adapters consume: resolve the
-  # hostname ONCE through Ssrf (every answer public), and connect to the
+  # hostname ONCE through Ssrf (every answer public, or inside an egress
+  # destination's enrolled private ranges), and connect to the
   # VALIDATED address; TLS names the ORIGINAL host (SNI + RFC 6125
   # check), the host header carries the original host:port. This is what
   # closes the DNS-rebinding TOCTOU: validation and connection share one
@@ -44,9 +45,14 @@ defmodule AshHooks.Http.Target do
         {:ok, resolution}
 
       _other ->
-        if opts[:validate_destination] == false,
-          do: bypass(url, opts),
-          else: AshHooks.Ssrf.resolve_public(url, opts)
+        # Only Egress enrollment supplies ranges; webhook delivery stays public.
+        ranges = opts[:egress] && opts[:private_ranges]
+
+        cond do
+          ranges -> AshHooks.Ssrf.resolve_within(url, ranges, opts)
+          opts[:validate_destination] == false -> bypass(url, opts)
+          true -> AshHooks.Ssrf.resolve_public(url, opts)
+        end
     end
   end
 

@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 
 # 0031: Pinned egress for host requests
 
-Status: amended November 28, 2026
+Status: amended December 26, 2026
 
 Use one pinned HTTP engine for webhook delivery and host egress. Check each
 host request against its enrolled destination and report whether bytes may
@@ -70,6 +70,18 @@ forbids, and encodes and writes in one call.
    credentials or record intent. A send whose process dies returns no result.
    Req-based clients reach the engine through the adapter; clients that stream
    through their own transport can call `AshHooks.Egress.stream/8` directly.
+10. A destination may name `:private_ranges` at enrollment to reach a service on
+    the host's own network. The ranges replace the public address policy for that
+    destination. Each send resolves both address families once and requires every
+    answer inside the ranges. Ranges may cover only RFC 1918, RFC 6598,
+    loopback and unique-local space, and never a known cloud metadata address.
+    They are parsed again on each send. Per-request options cannot change them, and webhook
+    delivery has no equivalent.
+
+Turning validation off for private services was rejected. A changed DNS answer
+could then send the request and its credentials to a public or metadata address.
+Plain HTTP still needs `allow_http: true`, so sending without encryption is a
+separate choice.
 
 Ingress key retrieval and verified confirmation both use pinned egress.
 The X.509 locator grammar runs on the raw selector before URI parsing or DNS.

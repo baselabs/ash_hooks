@@ -76,6 +76,11 @@ limits how long fetched keys can be reused. See
   checks to host requests. Each send must match its enrolled destination before any I/O,
   resolves once, never follows a redirect, never resends, and reports whether request
   bytes may have left. Its telemetry carries no host, path, headers or bodies.
+- An egress destination requires public addresses unless its enrollment names
+  `:private_ranges`. Every resolved IPv4 and IPv6 address must then be inside those
+  ranges. The ranges can cover only private, shared, loopback and unique-local space
+  without known cloud metadata addresses, and no per-request option can change them. Webhook
+  endpoints have no such option.
 - TLS uses the OTP trust store unless the host supplies a CA bundle. Hostnames use the
   normal certificate hostname check. Literal HTTPS addresses must match an `iPAddress`
   subject alternative name.

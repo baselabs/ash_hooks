@@ -12,6 +12,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [4.4.0] - 2026-12-26
+
+### Added
+
+- `AshHooks.Egress.destination/2` accepts `:private_ranges`, a list of CIDR
+  ranges for a service on a private network. Each send resolves IPv4 and IPv6
+  once and is refused unless every answer is inside the ranges. Plain HTTP with
+  `allow_http: true` is supported for these destinations. Destinations without
+  the option and webhook endpoints still require public addresses. See
+  [Reach a private service](documentation/tutorials/pinned-egress.md#reach-a-private-service).
+
+### Fixed
+
+- The [Compatibility](documentation/topics/support/compatibility.md) page names
+  the supported release line.
+
 ## [4.3.2] - 2026-12-22
 
 ### Fixed
@@ -1978,7 +1994,8 @@ see migration notes in [Upgrading](documentation/topics/support/upgrading.md).
   either ledger at all, no response-body persistence by default,
   classified-only error strings.
 
-[Unreleased]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.3.2...HEAD
+[Unreleased]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.4.0...HEAD
+[4.4.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.3.2...baselabs_ash_hooks-v4.4.0
 [4.3.2]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.3.1...baselabs_ash_hooks-v4.3.2
 [4.3.1]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.3.0...baselabs_ash_hooks-v4.3.1
 [4.3.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.2.0...baselabs_ash_hooks-v4.3.0

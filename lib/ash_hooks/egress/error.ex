@@ -14,8 +14,9 @@ defmodule AshHooks.Egress.Error do
   The closed reason set is `:destination_mismatch`, `:unsafe_destination`,
   `:unresolved_host`, `:connect_failed`, `:tls_failed`,
   `:certificate_pin_mismatch`, `:cert_ip_mismatch`, `:invalid_certificate_pin`,
-  `:certificate_pin_requires_https`, `:unsupported_method`,
-  `:invalid_request`, `:invalid_options`, `:invalid_header_name`,
+  `:certificate_pin_requires_https`, `:invalid_private_ranges`,
+  `:unsupported_method`, `:invalid_request`, `:invalid_options`,
+  `:invalid_header_name`,
   `:invalid_header_value`, `:duplicate_header`, `:truncated_response`,
   `:truncated_body`, `:header_block_too_large`, `:malformed_status_line`,
   `:malformed_content_length`, `:malformed_chunked`,
@@ -41,6 +42,7 @@ defmodule AshHooks.Egress.Error do
           | :cert_ip_mismatch
           | :invalid_certificate_pin
           | :certificate_pin_requires_https
+          | :invalid_private_ranges
           | :unsupported_method
           | :invalid_request
           | :invalid_options

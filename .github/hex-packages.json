@@ -69,6 +69,7 @@
       "lib/ash_hooks/egress.ex",
       "lib/ash_hooks/egress/destination.ex",
       "lib/ash_hooks/egress/error.ex",
+      "lib/ash_hooks/egress/private_ranges.ex",
       "lib/ash_hooks/egress/req_adapter.ex",
       "lib/ash_hooks/egress/response.ex",
       "lib/ash_hooks/endpoint.ex",

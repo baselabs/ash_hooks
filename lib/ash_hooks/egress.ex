@@ -18,7 +18,7 @@ defmodule AshHooks.Egress do
   examples of client-library composition.
   """
 
-  alias AshHooks.Egress.{Destination, Error, Response}
+  alias AshHooks.Egress.{Destination, Error, PrivateRanges, Response}
   alias AshHooks.Http.{CertificatePin, Engine, Headers, Request}
 
   @request_options Spark.Options.new!(
@@ -34,7 +34,8 @@ defmodule AshHooks.Egress do
 
   @reasons ~w(destination_mismatch unsafe_destination unresolved_host connect_failed
     tls_failed certificate_pin_mismatch cert_ip_mismatch invalid_certificate_pin
-    certificate_pin_requires_https unsupported_method invalid_request invalid_options
+    certificate_pin_requires_https invalid_private_ranges unsupported_method
+    invalid_request invalid_options
     invalid_header_name invalid_header_value duplicate_header truncated_response
     truncated_body header_block_too_large malformed_status_line malformed_content_length
     malformed_chunked too_many_interim_responses body_too_large idle_timeout
@@ -46,21 +47,34 @@ defmodule AshHooks.Egress do
 
   Returns `{:ok, destination}` or `{:error, %AshHooks.Egress.Error{}}`.
   Options are `:destination_id` (opaque telemetry identifier), `:path_prefix`
-  (defaults to the URL's path, or `/`), and `:certificate_pin` (the formats
-  documented by `AshHooks.Http.Bounded`). Userinfo and fragments are refused.
-  The explicit port is stored even when omitted from the URL.
+  (defaults to the URL's path, or `/`), `:certificate_pin` (the formats
+  documented by `AshHooks.Http.Bounded`), and `:private_ranges`. Userinfo and
+  fragments are refused. The explicit port is stored even when omitted from
+  the URL.
 
-  `allow_http: true` permits HTTP for controlled tests. Loopback fixtures also
-  require `validate_destination: false`; that enrollment flag is preserved
-  across sends and cannot be overridden by per-request options. Production
-  enrollment uses `AshHooks.Ssrf.registration_safe?/1` and send-time public
-  address validation.
+  By default enrollment uses `AshHooks.Ssrf.registration_safe?/1` and every
+  send requires public addresses. `:private_ranges` replaces that policy for a
+  service on a private network. It is a nonempty list of CIDR strings, such as
+  `["10.20.0.0/16", "fd12::/48"]`, each inside `10.0.0.0/8`, `172.16.0.0/12`,
+  `192.168.0.0/16`, `100.64.0.0/10`, `127.0.0.0/8`, `::1/128`, or `fc00::/7`.
+  Each send resolves IPv4 and IPv6 once and requires every answer to be inside
+  the ranges, so a public answer is refused too. A malformed range, a range with
+  host bits set, and a range that covers other space or a known cloud metadata
+  address return `:invalid_private_ranges`.
+
+  `allow_http: true` permits plain HTTP. In production use it only with
+  `:private_ranges`, because the request and its credentials are not encrypted.
+  Loopback test fixtures can instead set `validate_destination: false`, which
+  drops every address check and cannot be combined with `:private_ranges`.
+  Enrollment options are stored with the destination and cannot be overridden
+  by per-request options.
   """
   @spec destination(String.t(), keyword()) :: {:ok, Destination.t()} | {:error, Error.t()}
   def destination(url, opts \\ []) do
     with {:ok, uri} <- uri(url),
          true <- uri.scheme == "https" or (uri.scheme == "http" and opts[:allow_http] == true),
-         true <- opts[:validate_destination] == false or AshHooks.Ssrf.registration_safe?(url),
+         {:ok, ranges} <- private_ranges(opts),
+         true <- registrable?(url, uri.host, ranges, opts),
          prefix = Keyword.get(opts, :path_prefix, uri.path || "/"),
          true <- valid_path?(prefix),
          :ok <- CertificatePin.validate(opts[:certificate_pin], uri.scheme),
@@ -75,7 +89,8 @@ defmodule AshHooks.Egress do
          id: opts[:destination_id],
          fixture_port: opts[:fixture_port],
          allow_http: opts[:allow_http] == true,
-         validate_destination: opts[:validate_destination] != false
+         validate_destination: opts[:validate_destination] != false,
+         private_ranges: opts[:private_ranges]
        }}
     else
       {:error, reason} -> {:error, error(reason, Engine.init([]))}
@@ -162,12 +177,15 @@ defmodule AshHooks.Egress do
       with true <- valid_options,
            :ok <- refusal(opts[:refusal]),
            {:ok, url} <- effective_url(destination, url),
+           # A destination stored before 4.4 has no :private_ranges key.
+           {:ok, ranges} <- PrivateRanges.parse(Map.get(destination, :private_ranges)),
            :ok <- valid_request(headers, body, fun) do
         engine_opts =
           opts
           |> Keyword.delete(:delivery_resolution)
           |> Keyword.put(:egress, true)
           |> Keyword.put(:validate_destination, destination.validate_destination)
+          |> Keyword.put(:private_ranges, ranges)
           |> Keyword.put(:certificate_pin, destination.certificate_pin)
           |> Keyword.put(:fixture_port, destination.fixture_port)
 
@@ -179,6 +197,21 @@ defmodule AshHooks.Egress do
 
     finish(result, destination)
   end
+
+  defp private_ranges(opts) do
+    case {Keyword.fetch(opts, :private_ranges), opts[:validate_destination]} do
+      {:error, _validate} -> {:ok, nil}
+      {{:ok, nil}, _validate} -> {:error, :invalid_private_ranges}
+      {{:ok, _ranges}, false} -> {:error, :invalid_options}
+      {{:ok, ranges}, _validate} -> PrivateRanges.parse(ranges)
+    end
+  end
+
+  defp registrable?(url, _host, nil, opts),
+    do: opts[:validate_destination] == false or AshHooks.Ssrf.registration_safe?(url)
+
+  defp registrable?(_url, host, ranges, _opts),
+    do: AshHooks.Ssrf.registration_within?(host, ranges)
 
   defp fixture_port?(nil, _opts), do: true
 
