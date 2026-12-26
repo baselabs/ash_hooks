@@ -14,6 +14,7 @@ defmodule AshHooks.EgressPrivateRangesTest do
   @v4 {127, 0, 0, 1}
   @v6 {0, 0, 0, 0, 0, 0, 0, 1}
   @public {8, 8, 8, 8}
+  @link_local {169, 254, 169, 254}
 
   describe "enrollment" do
     test "private, loopback and unique-local ranges are stored as given" do
@@ -190,7 +191,7 @@ defmodule AshHooks.EgressPrivateRangesTest do
 
       assert_receive {:received, _}
 
-      hosts(name, [{169, 254, 169, 254}])
+      hosts(name, [@link_local])
       refused(enroll(url, @loopback))
     end
 
@@ -301,20 +302,16 @@ defmodule AshHooks.EgressPrivateRangesTest do
     refute_receive {:received, _}, 30
   end
 
-  # Records in the VM's own resolver host table, so names resolve through the
-  # same `:inet` lookup as production. Replaces any earlier answers.
+  # Records in the VM's own resolver host table, which test_helper.exs selects
+  # for the suite, so names resolve through the same `:inet` lookup as
+  # production. Replaces this module's earlier answers and no other records.
   defp hosts(name, addresses) do
-    lookup = :inet_db.res_option(:lookup)
-    on_exit(fn -> restore_hosts(lookup) end)
-    :ok = :inet_db.clear_hosts()
-    :ok = :inet_db.set_lookup([:file])
+    on_exit(&clear_hosts/0)
+    clear_hosts()
     Enum.each(addresses, &(:ok = :inet_db.add_host(&1, [String.to_charlist(name)])))
   end
 
-  defp restore_hosts(lookup) do
-    :inet_db.clear_hosts()
-    :inet_db.set_lookup(lookup)
-  end
+  defp clear_hosts, do: Enum.each([@v4, @v6, @public, @link_local], &:inet_db.del_host/1)
 
   defp ok, do: "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok"
 
