@@ -79,6 +79,43 @@ replay, and history reads with application policies.
 Prune attempt history only after the window needed for health and incident
 investigation.
 
+## Compare endpoints and draw a trend
+
+`AshHooks.EndpointHealth.stats_by_endpoint/2` returns the same statistics for
+up to 100 endpoints. `AshHooks.EndpointHealth.series/2` returns attempt,
+success, and failure counts per time bucket, oldest first, including empty
+buckets. Pass `test: false` to leave out test sends.
+
+<!-- not-run: These calls need stored attempts, a page of endpoints, and an authorized reader scope. -->
+```elixir
+{:ok, by_endpoint} =
+  AshHooks.EndpointHealth.stats_by_endpoint(MyApp.OutboundAttempt,
+    endpoint_ids: Enum.map(endpoints, & &1.id),
+    test: false,
+    scope: reader_scope
+  )
+
+{:ok, hourly} =
+  AshHooks.EndpointHealth.series(MyApp.OutboundAttempt,
+    endpoint_id: endpoint.id,
+    window_seconds: 86_400,
+    bucket_seconds: 3_600,
+    test: false,
+    scope: reader_scope
+  )
+```
+
+The database does the counting, with a few short queries per endpoint and one
+or two per bucket. Index the attempt table for them. On a multitenant table,
+put the tenant column first in each index. The second index serves a series
+over every endpoint.
+
+<!-- not-run: This changes an adopter's database schema. -->
+```elixir
+create index(:outbound_attempts, [:endpoint_id, :attempted_at])
+create index(:outbound_attempts, [:attempted_at])
+```
+
 ## Scope history and health to a reader
 
 Enable `Ash.Policy.Authorizer` and declare a read policy on each resource whose
@@ -96,7 +133,9 @@ end
 
 Pass `actor: current_user` to `AshHooks.Ingress.list/2`, `AshHooks.Ingress.counts/2`,
 `AshHooks.OutboundEvent.list/2`, `AshHooks.Delivery.list/2`,
-`AshHooks.OutboundAttempt.list/2`, `AshHooks.EndpointHealth.stats/2`,
+`AshHooks.Delivery.fetch_payload/3`, `AshHooks.OutboundAttempt.list/2`,
+`AshHooks.EndpointHealth.stats/2`, `AshHooks.EndpointHealth.stats_by_endpoint/2`,
+`AshHooks.EndpointHealth.series/2`,
 `AshHooks.OutboundOutbox.list/2`, or `AshHooks.KeyRegistry.pending/2`. On
 multitenant resources, also supply a tenant.
 
@@ -136,7 +175,17 @@ See `AshHooks.Ingress.counts/2` for the returned counters and tracking options.
 
 Pass `attempts:` to the worker or direct runner. History records the actual
 request duration and signing-key reference for HTTP 410 responses. If a history
-write fails, telemetry reports the error and the delivery result stays recorded.
+write fails, telemetry reports the error and the delivery result rolls back, so
+recovery sends the delivery again with the same `webhook-id`.
+
+Find the deliveries of one event by the `webhook-id` that a receiver reports,
+or by the latest response status:
+
+<!-- not-run: These calls need stored deliveries and an authorized reader scope. -->
+```elixir
+AshHooks.Delivery.list(MyApp.OutboundDelivery, event_uuid: webhook_id, scope: reader_scope)
+AshHooks.Delivery.list(MyApp.OutboundDelivery, response_status: 500..599, scope: reader_scope)
+```
 
 Pass a list function's opaque `:next_cursor` back as `:after` using the same
 filters and read action. Keep separate cursors for separate queries. Start at
@@ -149,6 +198,54 @@ in on the endpoint for bounded, redacted body capture in attempt history. For
 a direct diagnostic run, `snippet_capture: true` allows capture on the delivery
 row. Wait until a retryable delivery is due. Rearm a terminal delivery with
 `AshHooks.Delivery.resend/2` before rerunning it.
+
+## Read the body that was sent
+
+`AshHooks.Delivery.fetch_payload/3` returns the exact stored bytes that every
+attempt of a delivery sends. It works for a body on the delivery row and for a
+body in [payload custody](payload-custody.md). Pass a delivery's primary key or
+an attempt's `delivery_pk`.
+
+<!-- not-run: This call needs a stored attempt and an authorized reader scope. -->
+```elixir
+{:ok, body} =
+  AshHooks.Delivery.fetch_payload(MyApp.OutboundDelivery, attempt.delivery_pk,
+    scope: reader_scope
+  )
+```
+
+Your read policies apply. A missing delivery, a filtered row, and another
+tenant's delivery all return `{:error, :not_found}`.
+
+The `webhook-timestamp` and `webhook-signature` of an attempt are not stored,
+on purpose. With the body, they form a complete signed request that anyone who
+can read the history could replay while the receiver still accepts the
+timestamp. The `webhook-id` is the delivery's `event_uuid`, and
+`signing_key_ref` names the key that signed. An attempt's `attempted_at` is the
+time its result was recorded, which differs from the signed timestamp.
+
+## Expire captured response text
+
+An endpoint's `response_capture_retention_seconds` sets how long its captured
+response text may stay. The default is 30 days. Schedule
+`AshHooks.ResponseCapture.expire/2` for each tenant to enforce it. Text stays
+until the first call after its period ends.
+
+<!-- not-run: This scheduled call needs the host's endpoint, delivery, and attempt resources. -->
+```elixir
+{:ok, %{attempts: _, deliveries: _}} =
+  AshHooks.ResponseCapture.expire(MyApp.OutboundDelivery,
+    endpoints: MyApp.WebhookEndpoint,
+    attempts: MyApp.OutboundAttempt
+  )
+```
+
+The call removes the captured body and headers from expired attempts and any
+captured text from delivery rows. Status, reason, latency, and signing-key
+references stay, so statistics do not change. On error, repair storage and
+call it again.
+
+## Observe telemetry
 
 Attach exact names from `AshHooks.Telemetry` with `:telemetry.attach_many/4`.
 The [tutorial](../tutorials/get-started.md#observing-telemetry) includes a

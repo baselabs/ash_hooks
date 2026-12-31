@@ -207,6 +207,7 @@
       "lib/ash_hooks/remote_key_profile/enrollment.ex",
       "lib/ash_hooks/remote_key_profile/verified.ex",
       "lib/ash_hooks/repo_binding.ex",
+      "lib/ash_hooks/response_capture.ex",
       "lib/ash_hooks/signer.ex",
       "lib/ash_hooks/signing.ex",
       "lib/ash_hooks/ssrf.ex",

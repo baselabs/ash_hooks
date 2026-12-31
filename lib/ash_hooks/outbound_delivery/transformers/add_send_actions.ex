@@ -35,11 +35,13 @@ defmodule AshHooks.OutboundDelivery.Transformers.AddSendActions do
          {:ok, mark_send_failed} <- build_mark_send_failed(),
          {:ok, mark_disable_pending} <- build_mark_disable_pending(),
          {:ok, finalize_disable} <- build_finalize_disable(),
+         {:ok, expire_capture} <- build_expire_capture(),
          {:ok, dsl_state} <- add(dsl_state, mark_sending),
          {:ok, dsl_state} <- add(dsl_state, mark_succeeded),
          {:ok, dsl_state} <- add(dsl_state, mark_send_failed),
          {:ok, dsl_state} <- add(dsl_state, mark_disable_pending),
-         {:ok, dsl_state} <- add_all(dsl_state, resend) do
+         {:ok, dsl_state} <- add_all(dsl_state, resend),
+         {:ok, dsl_state} <- add(dsl_state, expire_capture) do
       add(dsl_state, finalize_disable)
     end
   end
@@ -280,12 +282,31 @@ defmodule AshHooks.OutboundDelivery.Transformers.AddSendActions do
   defp build_finalize_disable do
     Builder.build_action(:update, :finalize_disable,
       accept: [],
-      arguments: [argument(:error, :string, allow_nil?: false)],
+      arguments: [
+        argument(:error, :string, allow_nil?: false),
+        argument(:endpoint_snapshot, :map, allow_nil?: true)
+      ],
       changes: [
         change(Builtins.set_attribute(:status, :dead_letter)),
         change(Builtins.set_attribute(:last_error, arg(:error))),
+        change(Builtins.set_attribute(:endpoint_snapshot, arg(:endpoint_snapshot))),
         change(Builtins.set_attribute(:enqueue_token, nil)),
         change(Builtins.set_attribute(:enqueue_lease_expires_at, nil))
+      ]
+    )
+  end
+
+  # Retention writes both fields that can hold receiver text.
+  defp build_expire_capture do
+    Builder.build_action(:update, :expire_capture,
+      accept: [],
+      arguments: [
+        argument(:endpoint_snapshot, :map, allow_nil?: true),
+        argument(:response_snippet, :string, allow_nil?: true)
+      ],
+      changes: [
+        change(Builtins.set_attribute(:endpoint_snapshot, arg(:endpoint_snapshot))),
+        change(Builtins.set_attribute(:response_snippet, arg(:response_snippet)))
       ]
     )
   end

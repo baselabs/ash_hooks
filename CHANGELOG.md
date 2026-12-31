@@ -12,6 +12,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [4.5.0] - 2026-12-31
+
+### Added
+
+- `AshHooks.Delivery.fetch_payload/3` returns the exact request body stored for
+  a delivery, with or without payload custody. Another tenant's delivery gets
+  the same `:not_found` answer as a missing one.
+- `AshHooks.EndpointHealth.stats_by_endpoint/2` returns the statistics of up to
+  100 endpoints for one window.
+- `AshHooks.EndpointHealth.series/2` returns attempt, success, and failure
+  counts per time bucket.
+- `AshHooks.EndpointHealth.stats/2` accepts `:test` to count or exclude test
+  sends.
+- `AshHooks.Delivery.list/2` filters by `:event_uuid`, the `webhook-id` that
+  receivers get, and by `:response_status`, a status code or a range.
+- `AshHooks.ResponseCapture.expire/2` removes captured response text whose
+  retention period has ended.
+
+### Changed
+
+- Endpoint statistics and health sweeps count in the database and no longer
+  load attempt rows into memory. A window without explicit bounds now ends at
+  `:now`, so attempts dated after it no longer count.
+
+### Fixed
+
+- Captured response text can be removed when an endpoint's
+  `response_capture_retention_seconds` ends. Earlier releases stored the
+  setting without acting on it. Schedule `AshHooks.ResponseCapture.expire/2`.
+  Its first run also clears expired text in existing attempt and delivery rows.
+  See [Upgrading](documentation/topics/support/upgrading.md#upgrade-4-5).
+- After an HTTP 410 response, the delivery's `endpoint_snapshot` no longer
+  keeps a second copy of the captured body and headers.
+
 ## [4.4.0] - 2026-12-26
 
 ### Added

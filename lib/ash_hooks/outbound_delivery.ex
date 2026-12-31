@@ -65,7 +65,7 @@ defmodule AshHooks.OutboundDelivery do
   `:bind_dispatch_route`, `:claim_enqueue`, `:release_enqueue`, `:requeue`, `:prune`
   (the retention destroy, omittable via `prune_action :none`),
   `:mark_sending`, `:mark_succeeded`, `:mark_send_failed`,
-  `:mark_disable_pending`, `:finalize_disable`.
+  `:mark_disable_pending`, `:finalize_disable`, `:expire_capture`.
 
   Cover each
   with an action-specific policy (the runtime's internal calls run

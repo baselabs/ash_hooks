@@ -87,6 +87,12 @@ defmodule AshHooks.PayloadCustody.Storage do
   defp body_attribute(resource, :delivery), do: AshHooks.Info.payload_attribute(resource)
   defp body_attribute(_resource, _kind), do: :payload
 
+  def fields(resource, kind) do
+    if config(resource, kind),
+      do: [:payload_ref, :payload_sha256, :payload_size, :payload_scope],
+      else: [body_attribute(resource, kind)]
+  end
+
   def digest(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
 
   def equal?(row, bytes) do

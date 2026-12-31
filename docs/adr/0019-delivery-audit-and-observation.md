@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 
 # 0019: Delivery audit and observation
 
-Status: Accepted November 15, 2026; amended November 17, 2026.
+Status: Accepted November 15, 2026; amended November 17 and December 31, 2026.
 
 Keep the delivery row authoritative and record separate attempt and event
 history. Expose that history through tenant-aware, policy-controlled reads.
@@ -92,3 +92,9 @@ delivery remains at-least-once, and test sends reach real configured transports.
 ## Amendment: November 17, 2026
 
 Optional signing provenance records all native and host key references used by an attempt, including HTTP failures and durable 410 recovery. The singular reference names the selected signing mode. Signer failures are pre-send failures with no request latency or key reference; signing telemetry reports duration and a fixed outcome. See [ADR 0028](0028-host-extension-seams.md).
+
+## Amendment: December 31, 2026
+
+[Delivery.fetch_payload/3](../../lib/ash_hooks/delivery.ex) reads the stored body through the host's read policies. The history does not keep the sent `webhook-timestamp` or `webhook-signature`: with the body they form a complete replayable request.
+
+[ResponseCapture.expire/2](../../lib/ash_hooks/response_capture.ex) enforces each endpoint's retention period for captured response text. The host schedules it, as it schedules the retention helpers. A finalized 410 keeps its captured text on the attempt row only.

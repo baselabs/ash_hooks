@@ -626,8 +626,10 @@ defmodule AshHooks.Endpoint do
           its attempt history only when its `response_capture` value is
           `true`. The captured bytes are bounded by the row's cap, pass the
           package's redaction floor, and only allowlisted response header
-          names are kept. Declaring `:on` requires a migration for the four
-          new columns.
+          names are kept. Schedule `AshHooks.ResponseCapture.expire/2` to
+          remove captured text once `response_capture_retention_seconds` has
+          passed. Declaring `:on` requires a migration for the four new
+          columns.
           """
         ],
         enabled_values: [

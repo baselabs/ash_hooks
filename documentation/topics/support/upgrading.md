@@ -13,6 +13,7 @@ dependency requirements.
 
 ## Contents
 
+- [4.4 to 4.5](#upgrade-4-5)
 - [4.3 to 4.4](#upgrade-4-4)
 - [4.3.1 to 4.3.2](#upgrade-4-3-2)
 - [4.3.0 to 4.3.1](#upgrade-4-3-1)
@@ -26,6 +27,31 @@ dependency requirements.
 - [1.x minor upgrades](#upgrade-1-3)
 - [Required Ash string configuration](#ash-string-configuration)
 - [0.2.x to 1.0.0](#upgrade-1-0)
+
+<a id="upgrade-4-5"></a>
+
+## 4.4 → 4.5
+
+No migration is required.
+
+If any endpoint has `response_capture: true` or had it in the past, or if you
+run deliveries with `snippet_capture: true`, schedule
+`AshHooks.ResponseCapture.expire/2` for each tenant. Earlier releases never
+removed captured response text. The first run clears every existing row whose
+period has ended, including the copy that an HTTP 410 response left on the
+delivery. Without the schedule, captured text stays. See
+[Expire captured response text](../../how-to/observe-deliveries.md#expire-captured-response-text).
+
+- The attempt and delivery resources gain an injected `:expire_capture` update
+  action. Cover it with an action-specific policy like the other injected write
+  actions, and rename a host action with the same name.
+- The database role that runs the call needs `UPDATE` on the attempt table. If
+  you force row-level security there, its policy must admit updates.
+- The delivery resource needs `inserted_at` from `timestamps()`.
+
+Endpoint statistics now count in the database. Add the
+[recommended indexes](../../how-to/observe-deliveries.md#compare-endpoints-and-draw-a-trend)
+to a large attempt table. A window without explicit bounds ends at `:now`.
 
 <a id="upgrade-4-4"></a>
 

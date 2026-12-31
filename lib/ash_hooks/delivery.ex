@@ -98,7 +98,9 @@ defmodule AshHooks.Delivery do
   alias AshHooks.OutboundAttempt.Info, as: AttemptInfo
   alias AshHooks.OutboundDelivery.TestNotifier
   alias AshHooks.PayloadCustody.Storage
+  alias AshHooks.ResponseCapture
   alias Spark.Dsl.Extension
+  alias Spark.Options.ValidationError
 
   # Secret markers are
   # case-blind (NFKC folds homoglyphs, never case) and tolerate ≤3
@@ -127,7 +129,7 @@ defmodule AshHooks.Delivery do
   # bytes. Allow it and 16 credential bytes to be JSON Unicode escapes (six
   # bytes each), with each escape byte double-percent encoded (five bytes).
   @capture_lookahead (5 + 5 * 3 + 16) * 6 * 5
-  @captured_prefix "[captured] "
+  @captured_prefix ResponseCapture.prefix()
   @binary_placeholder "[binary]"
   @summary_max 120
   # the decode chain runs as a bounded fixpoint: a JSON \u0025 escape can
@@ -156,6 +158,8 @@ defmodule AshHooks.Delivery do
           endpoint_id: term(),
           status: [atom()],
           event_type: String.t(),
+          event_uuid: String.t(),
+          response_status: integer() | Range.t(),
           test: boolean(),
           from: DateTime.t(),
           to: DateTime.t(),
@@ -179,6 +183,10 @@ defmodule AshHooks.Delivery do
     * `:endpoint_id`: one endpoint's deliveries.
     * `:status`: a list of statuses (e.g. `[:failed_retryable, :dead_letter]`).
     * `:event_type`: one event type's deliveries.
+    * `:event_uuid`: one event's deliveries, by the `webhook-id` receivers get.
+    * `:response_status`: a status code (`410`) or an inclusive range
+      (`500..599`), compared with the delivery's latest recorded response.
+      Deliveries without a recorded response do not match.
     * `:test`: `true`/`false` on `test_tracking :on` resources: filter
       the delivery log to (or exclude) test sends.
     * `:from` / `:to`: `DateTime` bounds on `inserted_at` (inclusive).
@@ -208,15 +216,80 @@ defmodule AshHooks.Delivery do
   def list(deliv_mod, opts \\ []) do
     with {:ok, opts} <- AshHooks.Phase.validate_read_options(opts),
          {:ok, tenant} <- AshHooks.Phase.read_tenant(deliv_mod, opts),
+         {:ok, statuses} <- response_statuses(opts[:response_status]),
          :ok <- require_list_columns(deliv_mod) do
       deliv_mod
       |> Ash.Query.new()
       |> list_filters(opts)
+      |> response_status_range(statuses)
       |> Keyset.read_page(opts, :inserted_at, tenant)
     end
   end
 
-  defp require_list_columns(deliv_mod) do
+  @doc """
+  Reads the exact request body stored for one delivery.
+
+  Every attempt of a delivery sends these bytes. `key` is the delivery's
+  primary key value, its key map, or an attempt row's `delivery_pk`. The bytes
+  come from the delivery row or, with `payload_custody`, from the host's
+  store after a check against the saved digest and size.
+
+  The delivery is read through your read action and its policies. Accepts
+  `:tenant`, `:actor`, `:scope`, `:context`, `:tracer`, `:action`, and
+  `:authorize?` as `list/2` does. The body can hold customer data, so authorize
+  this read for the people who may see it.
+
+  Errors:
+
+    * `{:error, :not_found}`: no delivery with that key is readable. A
+      missing delivery, a row your policies filter out, and another tenant's
+      delivery give the same answer.
+    * `{:error, :primary_key_mismatch}` or `{:error, :invalid_primary_key}`:
+      the key does not fit the resource.
+    * `{:error, :tenant_required}`: a multitenant resource without a tenant.
+    * `{:error, :payload_custody_missing}`, `{:error, :payload_custody_mismatch}`,
+      or `{:error, :payload_custody_unavailable}`: the host's store did not
+      return the saved bytes.
+    * The Ash forbidden error when a policy refuses the read or a field policy
+      hides the body.
+
+  <!-- not-run: This call requires a host delivery resource with a stored delivery. -->
+
+      {:ok, body} =
+        AshHooks.Delivery.fetch_payload(MyApp.OutboundDelivery, delivery.id, actor: current_user)
+  """
+  @spec fetch_payload(module(), term(), keyword()) :: {:ok, binary()} | {:error, term()}
+  def fetch_payload(deliv_mod, key, opts \\ []) do
+    with {:ok, opts} <- Phase.validate_read_options(opts),
+         {:ok, tenant} <- Phase.read_tenant(deliv_mod, opts),
+         {:ok, key} <- PrimaryKey.decode(deliv_mod, encoded_key(deliv_mod, key)),
+         fields = Storage.fields(deliv_mod, :delivery),
+         query = deliv_mod |> Ash.Query.do_filter(key) |> Ash.Query.ensure_selected(fields),
+         {:ok, rows} <- Phase.read(query, tenant, opts) do
+      stored_payload(rows, fields, tenant)
+    end
+  end
+
+  defp encoded_key(_deliv_mod, key) when is_map(key) and not is_struct(key),
+    do: Map.new(key, fn {name, value} -> {to_string(name), value} end)
+
+  defp encoded_key(deliv_mod, key) do
+    case ResourceInfo.primary_key(deliv_mod) do
+      [name] -> %{to_string(name) => key}
+      _composite -> %{}
+    end
+  end
+
+  defp stored_payload([], _fields, _tenant), do: {:error, :not_found}
+
+  defp stored_payload([row], fields, tenant) do
+    if Enum.any?(fields, &is_struct(Map.fetch!(row, &1), Ash.ForbiddenField)),
+      do: {:error, Ash.Error.Forbidden.exception([])},
+      else: Storage.fetch(row, :delivery, tenant)
+  end
+
+  @doc false
+  def require_list_columns(deliv_mod) do
     if ResourceInfo.attribute(deliv_mod, :inserted_at) do
       :ok
     else
@@ -234,10 +307,29 @@ defmodule AshHooks.Delivery do
     query
     |> optional_list_eq(:endpoint_id, opts[:endpoint_id])
     |> optional_list_eq(:event_type, opts[:event_type])
+    |> optional_list_eq(:event_uuid, opts[:event_uuid])
     |> optional_list_in(:status, opts[:status])
     |> optional_list_eq(:test, opts[:test])
     |> list_time_range(opts[:from], opts[:to])
   end
+
+  defp response_statuses(nil), do: {:ok, nil}
+  defp response_statuses(status) when is_integer(status), do: {:ok, {status, status}}
+  defp response_statuses(first..last//_step), do: {:ok, {min(first, last), max(first, last)}}
+
+  defp response_statuses(value) do
+    {:error,
+     ValidationError.exception(
+       key: :response_status,
+       value: value,
+       message: "expected a status code or a range of status codes"
+     )}
+  end
+
+  defp response_status_range(query, nil), do: query
+
+  defp response_status_range(query, {first, last}),
+    do: Ash.Query.filter(query, response_status >= ^first and response_status <= ^last)
 
   defp optional_list_eq(query, _field, nil), do: query
 
@@ -2271,6 +2363,12 @@ defmodule AshHooks.Delivery do
         signing_key_ref: history[:signing_key_ref]
       })
 
+    # A recovered disable records when its response arrived.
+    input =
+      if history[:attempted_at],
+        do: Map.put(input, :attempted_at, history[:attempted_at]),
+        else: input
+
     input =
       if AttemptInfo.outbound_attempt_record_signing_provenance!(attempts_mod) ==
            :on,
@@ -2318,7 +2416,12 @@ defmodule AshHooks.Delivery do
            %{
              response_status: status,
              response_snippet: snippet,
-             endpoint_snapshot: Map.put(endpoint_snapshot(endpoint), "attempt_history", history)
+             endpoint_snapshot:
+               Map.put(
+                 endpoint_snapshot(endpoint),
+                 "attempt_history",
+                 Map.put(history, :attempted_at, DateTime.to_iso8601(DateTime.utc_now()))
+               )
            },
            [:sending],
            tenant
@@ -2900,11 +3003,15 @@ defmodule AshHooks.Delivery do
   defp finalize_disable(row, error, config, tenant) do
     record = fn final ->
       summary = {final.response_status, final.response_snippet}
-      history = disable_attempt_history(final.endpoint_snapshot)
+      history = disable_attempt_history(row.endpoint_snapshot)
       record_attempt(final, :dead_letter, error, summary, history, config, tenant)
     end
 
-    input = %{error: error}
+    # The attempt row takes over the captured text and its retention.
+    input = %{
+      error: error,
+      endpoint_snapshot: ResponseCapture.without_text(row.endpoint_snapshot)
+    }
 
     case settle(row, config, :finalize_disable, input, [:disable_pending], tenant, record) do
       {:ok, [final]} ->
@@ -2935,7 +3042,14 @@ defmodule AshHooks.Delivery do
     history = (snapshot || %{})["attempt_history"] || %{}
 
     Map.new(
-      [:latency_ms, :signing_key_ref, :signing_key_refs, :response_snippet, :response_headers],
+      [
+        :attempted_at,
+        :latency_ms,
+        :signing_key_ref,
+        :signing_key_refs,
+        :response_snippet,
+        :response_headers
+      ],
       fn key ->
         {key, Map.get(history, Atom.to_string(key), Map.get(history, key))}
       end

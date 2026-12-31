@@ -132,7 +132,9 @@ AshHooks.Ingress.ingest(MyApp.WebhookLedger, :orders, Jason.encode!(conn.body_pa
 - Write literal subscription filter maps and event types. Compute values in
   a non-atomic action when they depend on the current row. Avoid the
   `{:atomic, value}` form of a bulk query update, which bypasses Ash type checks.
-- Use the history list functions, `AshHooks.EndpointHealth.stats/2`,
+- Use the history list functions, `AshHooks.Delivery.fetch_payload/3`,
+  `AshHooks.EndpointHealth.stats/2`, `AshHooks.EndpointHealth.stats_by_endpoint/2`,
+  `AshHooks.EndpointHealth.series/2`,
   `AshHooks.Ingress.counts/2`, `AshHooks.OutboundOutbox.list/2`, and
   `AshHooks.KeyRegistry.pending/2` through the caller's Ash policy. Pass
   `:scope` or explicit `:actor`, `:tenant`, `:context`, and `:tracer` as needed.
@@ -142,6 +144,8 @@ AshHooks.Ingress.ingest(MyApp.WebhookLedger, :orders, Jason.encode!(conn.body_pa
 - Pass a positive `:limit` for history pages. Ash caps it at the action's
   `max_page_size`. Pass the opaque `:next_cursor` as `:after` with the same
   query.
+- Schedule `AshHooks.ResponseCapture.expire/2` for each tenant when any endpoint
+  captures responses. Captured text stays until that call removes it.
 - Handle `{:error, %Spark.Options.ValidationError{}}` for invalid read
   option types. Handle `{:error, :invalid_cursor}` for an undecodable binary
   and Ash errors for action resolution or authorization.

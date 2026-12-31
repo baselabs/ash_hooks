@@ -6,10 +6,12 @@ defmodule AshHooks.OutboundAttempt.Transformers.AddAttemptActions do
   @moduledoc false
   # Injects the attempt-history machine actions: :record (the runtime's
   # idempotent create: upsert on unique_attempt, no conflict update, the
-  # surviving row returned) and :prune (the retention destroy).
+  # surviving row returned), :expire_capture (removes captured receiver text)
+  # and :prune (the retention destroy).
   use Spark.Dsl.Transformer
 
   alias Ash.Resource.Builder
+  alias Ash.Resource.Change.Builtins
   alias Spark.Dsl.{Extension, Transformer}
 
   def before?(Ash.Resource.Transformers.DefaultAccept), do: true
@@ -20,10 +22,22 @@ defmodule AshHooks.OutboundAttempt.Transformers.AddAttemptActions do
 
   def transform(dsl_state) do
     with {:ok, record} <- build_record(dsl_state),
+         {:ok, expire_capture} <- build_expire_capture(),
          {:ok, prune} <- Builder.build_action(:destroy, :prune, accept: []),
-         {:ok, dsl_state} <- add(dsl_state, record) do
+         {:ok, dsl_state} <- add(dsl_state, record),
+         {:ok, dsl_state} <- add(dsl_state, expire_capture) do
       add(dsl_state, prune)
     end
+  end
+
+  defp build_expire_capture do
+    {:ok, snippet} =
+      Builder.build_action_change(Builtins.set_attribute(:response_snippet, nil))
+
+    {:ok, headers} =
+      Builder.build_action_change(Builtins.set_attribute(:response_headers, nil))
+
+    Builder.build_action(:update, :expire_capture, accept: [], changes: [snippet, headers])
   end
 
   # No-touch upsert: on conflict nothing is updated; the surviving row is

@@ -58,7 +58,5 @@ The development default and every CI lane are pinned only in `.tool-versions` fi
   handle a registry or CI key. The version author ends at qualified `main` and the release
   handoff to the release maintainer, including the exact CI run on `kci/<full SHA>`.
   See [Releases](CONTRIBUTING.md#releases) for the handoff and publication procedure.
-- A change to `.github/`, a release script or anything that touches a secret is reviewed by the
-  infrastructure repository's release maintainer before it lands.
 - A secret reaches a step only through its environment: never on a command line, in a log or in
   a message.

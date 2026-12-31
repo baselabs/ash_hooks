@@ -53,6 +53,20 @@ defmodule AshHooks.Phase do
     run(input, tenant, &Ash.read(&1, read_opts))
   end
 
+  # Data-layer aggregates over the rows a read action and its policies admit.
+  def aggregate(query, aggregates, tenant, opts) do
+    case Ash.Helpers.get_action(query.resource, opts, :read) do
+      {:ok, action} ->
+        read_opts = opts |> read_options(tenant) |> Keyword.put(:action, action.name)
+        run(query, tenant, &Ash.aggregate(&1, aggregates, read_opts))
+
+      {:error, error} ->
+        {:error, Ash.Error.to_error_class(error)}
+    end
+  rescue
+    error -> {:error, Ash.Error.to_error_class(error)}
+  end
+
   def read_options(opts, tenant) do
     opts
     |> Keyword.take(@read_options)

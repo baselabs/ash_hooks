@@ -5,7 +5,7 @@
 defmodule AshHooks.MixProject do
   use Mix.Project
 
-  @version "4.4.0"
+  @version "4.5.0"
   @source_url "https://github.com/baselabs/ash_hooks"
   # Every Spark extension the package ships. The formatter export and the DSL
   # references are generated from this one list.
@@ -275,6 +275,7 @@ defmodule AshHooks.MixProject do
           AshHooks.OpenApi,
           AshHooks.Outbound.Message,
           AshHooks.EndpointHealth,
+          AshHooks.ResponseCapture,
           AshHooks.Telemetry
         ],
         "Signing and key custody": [

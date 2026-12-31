@@ -41,7 +41,9 @@ defmodule AshHooks.OutboundAttempt do
   `response_capture: true` on the row): an opted-in capture bounds the
   bytes by the endpoint's `response_capture_max_bytes`, passes the
   package's redaction floor, and keeps only response header names in the
-  endpoint's `response_header_allowlist`.
+  endpoint's `response_header_allowlist`. Schedule
+  `AshHooks.ResponseCapture.expire/2` to remove captured text when the
+  endpoint's retention period ends.
 
   Without capture, the snippet is
   the fixed no-body summary grammar and `response_headers` is nil.
@@ -60,8 +62,8 @@ defmodule AshHooks.OutboundAttempt do
   Rows carry response summaries and (only under per-endpoint opt-in)
   redacted response material.
 
-  Policy obligation: protect the injected `:record` create and `:prune`
-  destroy actions wherever your domain exposes the resource; the
+  Policy obligation: protect the injected `:record` create,
+  `:expire_capture` update, and `:prune` destroy actions wherever your domain exposes the resource; the
   runtime's internal calls bypass authorization by design.
   """
 

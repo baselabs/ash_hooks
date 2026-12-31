@@ -84,6 +84,15 @@ transaction. Use the same repository instance so rollback also rolls back
 storage. A host whose store writes outside the transaction owns orphan
 cleanup after rollback.
 
+## Read a stored body
+
+`AshHooks.Delivery.fetch_payload/3` reads a delivery through your read policies,
+fetches its bytes from the store, and checks them against the saved digest and
+size. A store that does not return the saved bytes gives
+`:payload_custody_missing`, `:payload_custody_mismatch`, or
+`:payload_custody_unavailable`. See
+[Read the body that was sent](observe-deliveries.md#read-the-body-that-was-sent).
+
 ## Recover deliveries
 
 An attempt fetches and checks its bytes before signing. Native signing,
