@@ -662,10 +662,12 @@ defmodule AshHooks.OutboxAcceptance do
     endpoint
   end
 
-  def set(f, id, values) do
+  def set(f, id, values, resource \\ nil) do
+    resource = resource || f.outbox
+
     args =
       Enum.map(values, fn {name, value} ->
-        attribute = Ash.Resource.Info.attribute(f.outbox, name)
+        attribute = Ash.Resource.Info.attribute(resource, name)
         storage = Ash.Type.storage_type(attribute.type, attribute.constraints)
 
         if not f.sqlite? and storage == :uuid and is_binary(value),
@@ -679,7 +681,7 @@ defmodule AshHooks.OutboxAcceptance do
       |> Enum.map_join(", ", fn {{key, _}, n} -> "#{key} = #{parameter(f, n)}" end)
 
     f.owner.query!(
-      "UPDATE #{table(f.outbox)} SET #{fields} WHERE event_uuid = #{parameter(f, length(args))}",
+      "UPDATE #{table(resource)} SET #{fields} WHERE event_uuid = #{parameter(f, length(args))}",
       args
     )
   end

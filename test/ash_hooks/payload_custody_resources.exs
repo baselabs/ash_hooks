@@ -79,6 +79,7 @@ defmodule AshHooks.PayloadCustodyFixtures.Store do
   def fetch(ref, context) do
     {repo, observer} = runtime()
     send(observer, {:fetch, ref, context})
+    if repo.in_transaction?(), do: send(observer, :fetch_in_transaction)
 
     case repo.one(bound(ref, context)) do
       nil ->

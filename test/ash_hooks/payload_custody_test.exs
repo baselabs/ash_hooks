@@ -52,12 +52,14 @@ for {module, sqlite?, host?} <- [
 
     alias Ash.Error.Unknown.UnknownError
     alias Ash.Resource.Info, as: ResourceInfo
-    alias AshHooks.{Delivery, OutboundBinding, OutboundEvent, OutboundOutbox, PrimaryKey, Signing}
+    alias AshHooks.{Delivery, Dispatcher, OutboundBinding, OutboundEvent, OutboundOutbox}
     alias AshHooks.Errors.Invalid.Publication
     alias AshHooks.OutboxAcceptance, as: Cases
     alias AshHooks.PayloadCustody.{Storage, Verifier}
     alias AshHooks.PayloadCustodyFixtures, as: Fixtures
     alias AshHooks.PayloadCustodyFixtures.{Signer, Store}
+    alias AshHooks.PrimaryKey
+    alias AshHooks.Signing
     alias AshHooks.Test.HttpReceiver
     alias AshHooks.TestPayload
     alias Spark.Dsl.Transformer
@@ -314,6 +316,95 @@ for {module, sqlite?, host?} <- [
       end
     end
 
+    test "runtime fetches run outside a ledger transaction", f do
+      endpoint = Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref())
+      row = admit(f, endpoint)
+      assert_received {:fetch, _, %{kind: :outbox}}
+
+      assert {:ok, [%{status: :reconciled}]} = reconcile(f)
+      assert {:ok, _body} = Delivery.fetch_payload(f.delivery, row.id, tenant: @tenant)
+      assert :ok = run(f, row, AshHooks.Http.Bounded)
+
+      for _fetch <- 1..3, do: assert_context(:fetch, row, :delivery)
+      refute_received :fetch_in_transaction
+    end
+
+    test "recovery dead-letters a delivery whose stored bytes are lost", f do
+      endpoint = Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref())
+      event = [:ash_hooks, :delivery, :dead_letter]
+      handler = {__MODULE__, self()}
+      :telemetry.attach(handler, event, &__MODULE__.forward/4, self())
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      for {fault, reason} <- [
+            {"missing", :payload_custody_missing},
+            {"mismatch", :payload_custody_mismatch},
+            {"size", :payload_custody_mismatch}
+          ] do
+        row = admit(f, endpoint)
+        damage(f, row, fault)
+        error = Atom.to_string(reason)
+
+        assert {:ok, [%{status: :enqueue_failed, error: ^reason}]} = reconcile(f)
+        refute_received {:admitted_to_queue, _, _}
+
+        assert %{status: :dead_letter, last_error: ^error, enqueue_token: nil} = delivery(f, row)
+        event_uuid = row.event_uuid
+
+        assert_received {:dead_letter,
+                         %{event_uuid: ^event_uuid, reason: ^error, response_status: nil}}
+
+        assert {:ok, []} = reconcile(f)
+      end
+    end
+
+    test "recovery keeps a delivery whose store is unavailable", f do
+      row = admit(f, Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref()))
+      damage(f, row, "unavailable")
+
+      assert {:ok, [%{status: :enqueue_failed, error: :payload_custody_unavailable}]} =
+               reconcile(f)
+
+      assert %{status: :pending, last_error: "payload_custody_unavailable"} = delivery(f, row)
+      Store.fault(f, row.payload_ref, nil)
+      id = row.id
+      assert {:ok, [%{status: :reconciled}]} = reconcile(f)
+      assert_received {:admitted_to_queue, ^id, body}
+      assert TestPayload.body(body) == "body"
+    end
+
+    test "recovery admits a pending endpoint disable after its bytes are lost", f do
+      row = admit(f, Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref()))
+      damage(f, row, "missing")
+      Cases.set(f, row.event_uuid, [status: "disable_pending"], f.delivery)
+
+      id = row.id
+      assert {:ok, [%{status: :reconciled}]} = reconcile(f)
+      assert_received {:admitted_to_queue, ^id, ""}
+      assert %{status: :disable_pending} = delivery(f, row)
+    end
+
+    test "resend dead-letters again when the stored bytes are lost", f do
+      row = admit(f, Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref()))
+      damage(f, row, "missing")
+      assert :ok = run(f, row, AshHooks.Http.Bounded)
+
+      assert {:ok,
+              %{
+                status: :resent,
+                enqueue: {:error, :payload_custody_missing},
+                delivery: %{status: :dead_letter, last_error: "payload_custody_missing"}
+              }} =
+               Delivery.resend(delivery(f, row),
+                 endpoints: f.endpoint,
+                 requested_by: "operator",
+                 tenant: @tenant,
+                 enqueue: fn _row, _message -> flunk("lost bytes must not be admitted") end
+               )
+
+      assert %{status: :dead_letter} = delivery(f, row)
+    end
+
     test "resend and missing-row replay preserve scope and the signed body", f do
       endpoint = Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref())
       row = admit(f, endpoint)
@@ -354,6 +445,35 @@ for {module, sqlite?, host?} <- [
       assert replayed.event_uuid == row.event_uuid
       refute replayed.payload_ref == row.payload_ref
       assert_transmitted(f, replayed, "body", AshHooks.Http.Bounded)
+    end
+
+    test "the generated prune actions delete stored bytes and roll back a failed delete", f do
+      endpoint = Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref())
+      row = admit(f, endpoint)
+      Cases.set(f, row.event_uuid, completed_at: DateTime.add(DateTime.utc_now(), -7200))
+      [publication] = Cases.rows(f, :outbox)
+      [logged] = Cases.rows(f, :event_log)
+
+      for {saved, kind, prune} <- [
+            {row, :delivery, &destroy/1},
+            {logged, :event_log, &bulk_destroy/1},
+            {publication, :outbox, &bulk_destroy/1}
+          ] do
+        ref = saved.payload_ref
+        Store.fault(f, ref, "delete")
+        assert {:error, error} = prune.(saved)
+        assert Exception.message(error) =~ "payload_custody_unavailable"
+        assert_deleted(saved, kind)
+        assert [%{payload_ref: ^ref}] = Cases.rows(f, kind)
+        assert Enum.any?(Store.rows(f), &(&1.ref == ref))
+
+        Store.fault(f, ref, nil)
+        assert :ok = prune.(saved)
+        assert_deleted(saved, kind)
+        refute_received {:delete, _, _}
+        assert Cases.rows(f, kind) == []
+        refute Enum.any?(Store.rows(f), &(&1.ref == ref))
+      end
     end
 
     test "retention rolls back a failed delete and removes refs for all three ledger kinds", f do
@@ -449,6 +569,42 @@ for {module, sqlite?, host?} <- [
 
       assert_raise Spark.Error.DslError, ~r/host implementing store\/2/, fn ->
         Verifier.verify(invalid)
+      end
+    end
+
+    def forward(_event, _measurements, metadata, owner), do: send(owner, {:dead_letter, metadata})
+
+    defp reconcile(f) do
+      owner = self()
+
+      Dispatcher.reconcile_pending(f.emitter, :changed,
+        tenant: @tenant,
+        older_than: DateTime.add(DateTime.utc_now(), 30),
+        enqueue_key: "custody-test",
+        enqueue: fn row, message ->
+          send(owner, {:admitted_to_queue, row.id, message.payload})
+          :ok
+        end
+      )
+    end
+
+    defp delivery(f, row), do: Enum.find(Cases.rows(f, :delivery), &(&1.id == row.id))
+
+    defp destroy(row), do: Ash.destroy(row, action: :prune, tenant: @tenant, authorize?: false)
+
+    defp bulk_destroy(%resource{id: id}) do
+      result =
+        resource
+        |> Ash.Query.do_filter(id: id)
+        |> Ash.bulk_destroy(:prune, %{},
+          tenant: @tenant,
+          authorize?: false,
+          return_errors?: true
+        )
+
+      case result do
+        %Ash.BulkResult{status: :success} -> :ok
+        %Ash.BulkResult{errors: [error | _]} -> {:error, error}
       end
     end
 

@@ -2198,6 +2198,51 @@ defmodule AshHooks.VerifiedSourceIngressTest.Cases do
           :ok
         end
 
+        test "refuses single handling inside a transaction that can roll back the receipt", ctx do
+          Process.put(:receipt_signing_material, ctx.material)
+          raw = Jason.encode!(%{"id" => "same", "type" => "orders", "receipt_test" => "body"})
+
+          options = %{
+            headers: [{"x-signature", signature(ctx, raw)}],
+            tenant: 1,
+            scope: %{topic: "orders"}
+          }
+
+          assert {:error, %UnknownError{error: error}} =
+                   Phase.run(ctx.ledger, 1, fn ->
+                     ingest(ctx, :receipt_single, raw, options)
+                   end)
+
+          assert error =~ "transaction"
+          refute_received {:receipt_handled, _, _}
+          assert receipts(ctx, 1) == []
+
+          assert {:ok, :created, %{status: :processed}} =
+                   ingest(ctx, :receipt_single, raw, options)
+        end
+
+        test "redaction refuses a claim whose lease expired", ctx do
+          Process.put(:receipt_signing_material, ctx.material)
+          Process.put(:receipt_result, {:error, :retry, :transient})
+          raw = Jason.encode!(%{"id" => "same", "type" => "orders", "receipt_test" => "body"})
+
+          assert {:ok, :created, row} =
+                   ingest(ctx, :receipt_single, raw, %{
+                     headers: [{"x-signature", signature(ctx, raw)}],
+                     tenant: 1,
+                     scope: %{topic: "orders"}
+                   })
+
+          assert {:ok, token, claimed} = Ingress.claim_delivery(ctx.ledger, row.id, tenant: 1)
+          redactor = fn _ -> flunk("receipt-only redaction must skip the callback") end
+          redact = &Ingress.redact_payload(ctx.ledger, row.id, &1, redactor, tenant: 1)
+
+          assert {:ok, %{status: :claimed, payload: %{}}} = redact.(token)
+          assert {:error, :stale_token} = redact.(token - 1)
+          expire_receipt_only_lease(ctx, claimed)
+          assert {:error, :stale_token} = redact.(token)
+        end
+
         test "single retries use the signed request; different bytes and reaping cannot drive it",
              ctx do
           Process.put(:receipt_signing_material, ctx.material)
