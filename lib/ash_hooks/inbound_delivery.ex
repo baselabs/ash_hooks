@@ -71,8 +71,10 @@ defmodule AshHooks.InboundDelivery do
   maintenance actor's read policy to `:ash_hooks_fence_read` as well as its
   update policy to `:compact_replay_receipt`.
 
-  This ledger stores decoded provider payloads, the signed-body digest,
-  event IDs, and scope keys. Payloads can contain personal information.
+  This ledger stores the signed-body digest, event IDs, scope keys, and
+  decoded provider payloads. Payloads can contain personal information. A
+  [receipt-only route](../how-to/handle-inbound-events.md#keep-only-a-receipt)
+  stores no event payload.
   Define read policies in your domain; the extension does not inject them.
   See [Security guarantees](../topics/support/security-guarantees.md) for stored data and host responsibilities.
 

@@ -39,8 +39,10 @@ verified identity after the stored payload is cleared.
 
 ## Outbound obligations and retries
 
-Dispatch persists one delivery per event ID and enabled endpoint, with the
-exact bytes that will be signed. A queue job wakes the delivery runner. The
+Dispatch persists one delivery per event ID and enabled endpoint. The row holds
+the exact bytes that will be signed or, with
+[payload custody](../../how-to/payload-custody.md), a reference to them with
+their digest and size. A queue job wakes the delivery runner. The
 row owns the attempt budget, backoff, retry time, and send lease. Delivery
 can repeat after a network interruption, so the receiver deduplicates on
 `webhook-id`.

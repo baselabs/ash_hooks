@@ -1468,6 +1468,8 @@ defmodule AshHooks.Delivery do
   failed, raising or invalid enqueue leaves the row re-armed and adds
   `enqueue: {:error, reason}`, with `reason` classified as dispatch records
   it in `last_error`: raised messages and thrown terms never reach the caller.
+  With an enqueue seam, missing or corrupt payload custody bytes return the row
+  to `:dead_letter`.
   """
   @spec resend(struct(), keyword()) ::
           {:ok, %{optional(:enqueue) => {:error, term()}, status: :resent, delivery: struct()}}
@@ -1575,6 +1577,9 @@ defmodule AshHooks.Delivery do
         # a raise/exit/throw is an enqueue failure, never a resend failure;
         # the re-arm is durable and the reason is classified as dispatch's
         case Dispatcher.enqueue_result(opts[:enqueue], updated, tenant) do
+          {:dead_letter, settled, reason} ->
+            {:ok, %{status: :resent, delivery: settled, enqueue: {:error, reason}}}
+
           {:error, reason} ->
             {:ok, %{status: :resent, delivery: updated, enqueue: {:error, reason}}}
 

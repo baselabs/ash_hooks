@@ -7,6 +7,7 @@ defmodule AshHooks.PayloadCustody.Storage do
 
   alias Ash.Resource.{Builder, Info}
   alias AshHooks.{Custody, Payload, Phase, PrimaryKey}
+  alias AshHooks.PayloadCustody.DeletePayload
   alias Spark.Dsl.Extension
 
   @kinds [outbox: :outbox, event_log: :outbound_event, delivery: :outbound_delivery]
@@ -113,7 +114,7 @@ defmodule AshHooks.PayloadCustody.Storage do
   defp fetch({module, opts}, %resource{} = row, kind, tenant) do
     with {:ok, context} <-
            context(resource, kind, tenant, PrimaryKey.map(row), row.payload_scope, opts) do
-      Phase.run(resource, tenant, fn -> fetch_verified(module, row, context) end)
+      fetch_verified(module, row, context)
     end
   end
 
@@ -187,6 +188,28 @@ defmodule AshHooks.PayloadCustody.Storage do
       else: {:ok, key}
   end
 
+  # The changes a generated prune action needs so that a direct call also
+  # deletes the payload.
+  def prune_changes(resource_or_state, kind) do
+    if config(resource_or_state, kind) do
+      {:ok, change} = Builder.build_action_change({DeletePayload, kind: kind})
+      [change]
+    else
+      []
+    end
+  end
+
+  def delete_row(%resource{payload_ref: ref, payload_scope: scope} = row, kind, tenant)
+      when is_binary(ref) and (is_nil(scope) or is_binary(scope)) do
+    {module, opts} = config(resource, kind)
+
+    with {:ok, canonical} <- Custody.canonical_tenant(tenant, resource, opts),
+         do: delete_groups(module, kind, canonical, [row])
+  end
+
+  # A row read without these fields cannot name its payload.
+  def delete_row(_row, _kind, _tenant), do: {:error, :payload_custody_fields_not_selected}
+
   def prune(query, kind, tenant, after_destroy \\ fn _rows -> :ok end) do
     operation = fn ->
       with {:ok, rows} <- destroy(query, tenant),
@@ -208,6 +231,7 @@ defmodule AshHooks.PayloadCustody.Storage do
              return_records?: true,
              return_errors?: true,
              strategy: [:atomic],
+             context: %{ash_hooks_custody_batch?: true},
              tenant: tenant
            )
          end) do

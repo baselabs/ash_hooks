@@ -138,3 +138,10 @@ A generated Oban worker may insert the job there when its configured
 repository and selected binding share the physical repository instance.
 A post-commit hint and per-tenant reconciliation cover split repositories.
 See [ADR 0034](0034-event-representations-and-declaration-migration.md).
+
+## Amendment: Payload custody
+
+Custody store and delete run in the ledger's write transaction, so a rollback
+covers both. Fetch runs after the ledger read, outside any AshHooks transaction,
+because a slow host store must not hold a database connection or the SQLite write
+lock. The store sets any tenant state it needs from the callback context.

@@ -193,7 +193,8 @@ AshHooks.Delivery.list(MyApp.OutboundDelivery, after: 20)
 - Set the same [payload custody](documentation/how-to/payload-custody.md)
   configuration on every ledger used by an outbound declaration. Supply
   the configured scope in event metadata and use the ledger retention
-  helpers to delete references with their rows.
+  helpers to delete references with their rows. Set any tenant state the store
+  needs inside its own `fetch/2`, which runs outside a transaction.
 - Define narrow host actions and read policies for payload-bearing resources.
   The extension adds machine actions. Reserve them for trusted code.
 - Preserve DNS and address checks, TLS identity, body limits, and finite

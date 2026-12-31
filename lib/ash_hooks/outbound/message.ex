@@ -9,6 +9,9 @@ defmodule AshHooks.Outbound.Message do
   The delivery row owns the message ID, selected version and payload
   identity. The callback receives the exact bytes. Older rows may have an
   unknown version. A message reconstructed from a delivery has empty metadata.
+
+  Recovery of a `:disable_pending` delivery finishes an endpoint disable and
+  sends no request. Its payload is empty when payload custody lost the bytes.
   """
 
   alias AshHooks.{Event, Payload}
@@ -37,8 +40,7 @@ defmodule AshHooks.Outbound.Message do
   def delivery(row, tenant) do
     with {:ok, id} <- Event.validate_id(row.event_uuid),
          true <- EventType.valid?(row.event_type),
-         {:ok, payload} <- Storage.fetch(row, :delivery, tenant),
-         true <- is_binary(payload) and byte_size(payload) > 0 do
+         {:ok, payload} <- delivery_payload(row, tenant) do
       {:ok,
        %__MODULE__{
          id: id,
@@ -50,6 +52,24 @@ defmodule AshHooks.Outbound.Message do
     else
       {:error, _reason} = error -> error
       false -> {:error, :invalid_event}
+    end
+  end
+
+  defp delivery_payload(row, tenant) do
+    case Storage.fetch(row, :delivery, tenant) do
+      {:ok, payload} when is_binary(payload) and byte_size(payload) > 0 ->
+        {:ok, payload}
+
+      {:ok, _empty} ->
+        {:error, :invalid_event}
+
+      {:error, reason}
+      when reason in [:payload_custody_missing, :payload_custody_mismatch] and
+             row.status == :disable_pending ->
+        {:ok, ""}
+
+      {:error, _reason} = error ->
+        error
     end
   end
 

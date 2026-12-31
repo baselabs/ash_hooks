@@ -136,11 +136,15 @@ leaves a lease that a verified redelivery can take over once it expires.
 Use the logical event identity to make your business effect idempotent.
 `reap/2` and provider-alias adoption skip receipt-only events. Signed
 confirmation controls still keep protocol metadata for reconciliation.
-`redact_payload/5` returns the receipt unchanged without calling the redactor.
+With a live claim, `redact_payload/5` returns the receipt unchanged without
+calling the redactor. An expired claim gets `{:error, :stale_token}`.
 
-For an existing route, settle pending receipts before changing retention.
-The setting governs new admissions. To remove already stored event data, use
-the [retention operations](protect-against-replay.md) appropriate to the receipt.
+Call `AshHooks.Ingress.ingest/4` for these routes outside any database
+transaction. A rollback after the handler ran would lose the receipt that a
+redelivery needs, so ingress refuses the call and does not run the handler.
+
+To change an existing route, follow
+[the cutover steps](../topics/support/upgrading.md#upgrade-4-2).
 
 ## Decide in the response
 

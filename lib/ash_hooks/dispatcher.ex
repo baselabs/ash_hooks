@@ -530,21 +530,28 @@ defmodule AshHooks.Dispatcher do
       :deferred ->
         %{status: :deferred, error: nil}
 
+      {:dead_letter, _settled, reason} ->
+        enqueue_failed(row, reason)
+
       {:error, reason} ->
         case mark_enqueue_failed(deliv_mod, row, reason, tenant) do
           :ok ->
-            :telemetry.execute(
-              [:ash_hooks, :dispatch, :enqueue_failed],
-              %{},
-              %{endpoint_id: row.endpoint_id, event_uuid: row.event_uuid, reason: reason}
-            )
-
-            %{status: :enqueue_failed, error: reason}
+            enqueue_failed(row, reason)
 
           {:error, mark_error} ->
             %{status: :mark_failed, error: {:enqueue, reason, :mark, mark_error}}
         end
     end
+  end
+
+  defp enqueue_failed(row, reason) do
+    :telemetry.execute(
+      [:ash_hooks, :dispatch, :enqueue_failed],
+      %{},
+      %{endpoint_id: row.endpoint_id, event_uuid: row.event_uuid, reason: reason}
+    )
+
+    %{status: :enqueue_failed, error: reason}
   end
 
   defp readmit(deliv_mod, row, opts, tenant) do
@@ -600,17 +607,82 @@ defmodule AshHooks.Dispatcher do
   def enqueue_result(nil, _row, _tenant), do: :deferred
 
   def enqueue_result(enqueuer, row, tenant) when is_function(enqueuer, 2) do
-    with {:ok, message} <- Message.delivery(row, tenant) do
-      case safe_enqueuer(enqueuer, row, message) do
-        :ok -> :ok
-        {:error, reason} -> {:error, error_string(reason)}
-        _other -> {:error, :invalid_enqueue_result}
-      end
+    case Message.delivery(row, tenant) do
+      {:ok, message} ->
+        case safe_enqueuer(enqueuer, row, message) do
+          :ok -> :ok
+          {:error, reason} -> {:error, error_string(reason)}
+          _other -> {:error, :invalid_enqueue_result}
+        end
+
+      {:error, reason} when reason in [:payload_custody_missing, :payload_custody_mismatch] ->
+        dead_letter_lost_payload(row, reason, tenant)
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
   def enqueue_result({m, f}, row, tenant) when is_atom(m) and is_atom(f) do
     enqueue_result(&apply(m, f, [&1, &2]), row, tenant)
+  end
+
+  # No later attempt can send bytes that custody lost. The fence covers the
+  # state this enqueue attempt observed, so a concurrent owner wins.
+  defp dead_letter_lost_payload(row, reason, tenant) do
+    error = error_string(reason)
+
+    fence =
+      for field <- [:status, :attempt_token, :enqueue_token] do
+        case Map.fetch!(row, field) do
+          nil -> {field, [is_nil: true]}
+          value -> {field, [eq: value]}
+        end
+      end
+
+    result =
+      AshHooks.Contention.run(fn ->
+        AshHooks.Phase.bulk(
+          row.__struct__
+          |> Ash.Query.do_filter(PrimaryKey.filter(row))
+          |> Ash.Query.do_filter(fence),
+          tenant,
+          &Ash.bulk_update(
+            &1,
+            :mark_send_failed,
+            %{
+              error: error,
+              dead_letter?: true,
+              response_status: row.response_status,
+              response_snippet: row.response_snippet
+            },
+            authorize?: false,
+            return_records?: true,
+            return_errors?: true,
+            strategy: [:atomic],
+            tenant: tenant
+          )
+        )
+      end)
+
+    case bulk_one(result, :stale_row) do
+      {:ok, settled} ->
+        :telemetry.execute(
+          [:ash_hooks, :delivery, :dead_letter],
+          %{},
+          %{
+            endpoint_id: settled.endpoint_id,
+            event_uuid: settled.event_uuid,
+            reason: error,
+            response_status: settled.response_status
+          }
+        )
+
+        {:dead_letter, settled, reason}
+
+      {:error, _stale} ->
+        {:error, reason}
+    end
   end
 
   defp safe_enqueuer(enqueuer, row, event) do
@@ -976,7 +1048,9 @@ defmodule AshHooks.Dispatcher do
   recovery window are in flight; a sweep inside that horizon sees the row as a
   contended `:duplicate`); the row's delivery state, attempts, retry time, send
   lease, and `last_error` diagnostic are preserved. A failed enqueue releases
-  the claim fully and records its bounded error. A crash leaves a reclaimable lease. The enqueue
+  the claim fully and records its bounded error. A delivery whose payload
+  custody bytes are missing or corrupt becomes `:dead_letter`. A crash leaves a
+  reclaimable lease. The enqueue
   seam must remain idempotent because an external effect can occur before a
   crashed claimant clears its lease.
 
@@ -1159,6 +1233,9 @@ defmodule AshHooks.Dispatcher do
         # outcome; only the {:error, _} branch (a fresh enqueue failure) writes a
         # new failure diagnostic.
         release_reconcile_claim(deliv_mod, claimed, claimed.last_error, :reconciled, nil, tenant)
+
+      {:dead_letter, settled, reason} ->
+        reconcile_result(settled, :enqueue_failed, reason)
 
       # enqueue_result already classified the reason; re-classifying would
       # collapse "throw: ..." and "exit: ..." to "unclassified", unlike dispatch

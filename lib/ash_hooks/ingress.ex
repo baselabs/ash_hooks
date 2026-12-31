@@ -401,6 +401,10 @@ defmodule AshHooks.Ingress do
   Drives one inbound delivery through the full sync pipeline. The tenant
   rides the ctx (`ctx[:tenant]`) and threads every ledger call; the
   dedup identity, the claim fence, and every mark are per-tenant.
+
+  A receipt-only route (`payload_retention :none`) refuses to run inside a
+  database transaction, because a rollback would lose the receipt after the
+  handler ran.
   """
   @spec ingest(module(), atom(), binary() | nil, ctx()) ::
           {:ok, :created | :duplicate, struct()} | {:error, term()}
@@ -766,10 +770,27 @@ defmodule AshHooks.Ingress do
   end
 
   defp ingest(resource, name, raw_body, ctx, resolution, started) do
-    with {:ok, ctx} <- preflight_tenant(resource, name, ctx),
+    with :ok <- preflight_transaction(resource, name),
+         {:ok, ctx} <- preflight_tenant(resource, name, ctx),
          {:ok, env} <- resolve_and_verify(resource, name, raw_body, ctx, resolution, started),
          {:ok, created?, delivery} <- admit_verified(resource, env) do
       drive(resource, env, delivery, created?)
+    end
+  end
+
+  # Recovery of a receipt-only event needs its committed receipt, so handling
+  # must not run where the caller can still roll that receipt back.
+  defp preflight_transaction(resource, name) do
+    with %{payload_retention: :none, source_record: source} <- Info.inbound(resource, name),
+         {:error, _reason} <- VerificationKeys.outside_transaction(resource, source) do
+      {:error,
+       UnknownError.exception(
+         error:
+           "receipt-only ingress must run outside a database transaction; " <>
+             "call it before opening one or after committing"
+       )}
+    else
+      _ -> :ok
     end
   end
 
@@ -1436,7 +1457,8 @@ defmodule AshHooks.Ingress do
   then mark promptly: a lease expiry between redact and mark re-drives
   the row with the redacted payload. Protected receipts use terminal
   `compact_replay_receipts/2`. A receipt-only route returns
-  `{:ok, delivery}` unchanged without invoking the redactor.
+  `{:ok, delivery}` unchanged without invoking the redactor. Every route
+  requires a live claim and returns `{:error, :stale_token}` otherwise.
   """
   @spec redact_payload(module(), term(), non_neg_integer(), term(), keyword()) ::
           :ok
@@ -1445,7 +1467,10 @@ defmodule AshHooks.Ingress do
   def redact_payload(resource, delivery_id, token, redactor, opts \\ []) do
     with {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]),
          {:ok, key} <- normalize_primary_key(resource, delivery_id),
-         {:ok, delivery} <- read_by_key(resource, key, tenant) do
+         {:ok, delivery} <- read_by_key(resource, key, tenant),
+         # the fence is checked BEFORE the redactor or the caller sees the
+         # payload: a stale token must not receive sensitive bytes
+         :ok <- check_fence(delivery, token) do
       inbound = Info.inbound(resource, delivery.provider)
       redact_retained(inbound, delivery, {resource, key, token, redactor, tenant})
     end
@@ -1454,11 +1479,7 @@ defmodule AshHooks.Ingress do
   defp redact_retained(%{payload_retention: :none}, delivery, _request), do: {:ok, delivery}
 
   defp redact_retained(_inbound, delivery, {resource, key, token, redactor, tenant}) do
-    # the fence is checked BEFORE the redactor sees the payload; a stale
-    # token must not receive sensitive bytes through the callback even
-    # though the eventual write would be rejected
-    with :ok <- check_fence(delivery, token),
-         :ok <- allow_claimed_redaction(resource, delivery) do
+    with :ok <- allow_claimed_redaction(resource, delivery) do
       apply_redactor(redactor, delivery.payload, resource, key, token, tenant)
     end
   end

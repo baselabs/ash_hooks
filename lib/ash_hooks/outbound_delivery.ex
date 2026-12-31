@@ -108,7 +108,8 @@ defmodule AshHooks.OutboundDelivery do
         doc: """
         The attribute name for the exact payload bytes the dispatcher
         persists and the delivery runtime signs and sends (default
-        `:payload`). Rename it when the consumer's domain reserves
+        `:payload`). With `payload_custody`, the resource has no such
+        attribute. Rename it when the consumer's domain reserves
         `payload` for its own sole payload store: the injected column,
         the `:dispatch` accept list, and every signing/sending read
         follow the configured name. Must not collide with another

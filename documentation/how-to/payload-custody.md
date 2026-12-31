@@ -42,7 +42,8 @@ configured payload column.
 For existing ledgers, prepare a migration for retained rows before enabling
 custody. Preserve each row's original encoded bytes, primary key, tenant,
 and scope when moving its body, and finish the backfill before removing the
-body column. New ledger primary keys must be available to Ash on the client
+body column. See [the cutover steps](../topics/support/upgrading.md#upgrade-4-3).
+New ledger primary keys must be available to Ash on the client
 before insert. The default ledger UUIDs satisfy this requirement.
 
 With `scope: "account_id"`, set `metadata: %{"account_id" => account_id}` on
@@ -73,16 +74,33 @@ as equal.
   Issue a reference per row write, including per-endpoint version variants.
 - In `fetch(ref, context)`, return `{:ok, bytes}`, `{:error, :not_found}`
   for an absent payload, or `{:error, :unavailable}` for an outage or
-  fenced scope. AshHooks checks the saved digest and byte count.
+  fenced scope. AshHooks checks the saved digest and byte count. It opens no
+  transaction for this call. If your store needs tenant state on its
+  connection, such as a PostgreSQL row-security setting, open a transaction in
+  `fetch/2` and set that state from `context.tenant`. Without it, the store
+  finds no row and the delivery becomes `:dead_letter`.
 - In `delete(refs, context)`, delete the identified payloads and return
   `:ok` or `{:error, :unavailable}`. Each call groups refs by tenant, kind,
   and scope. Use the ledger's current write transaction so a failed delete
-  rolls back both the prune and any payload deletions in that batch.
+  rolls back both the prune and any payload deletions in that batch. Treat a
+  reference that is already absent as deleted, so retention can remove a row
+  whose bytes were lost.
 
 The publish action and batch publication call `store/2` inside the host
 transaction. Use the same repository instance so rollback also rolls back
 storage. A host whose store writes outside the transaction owns orphan
 cleanup after rollback.
+
+The prune functions and the generated `:prune` actions call `delete/2`. An
+action of your own that destroys ledger rows must delete their payloads itself.
+
+## When stored bytes are lost
+
+Sending, resending, or recovering a delivery whose bytes are missing or do not
+match the saved digest and size moves it to `:dead_letter` with
+`payload_custody_missing` or `payload_custody_mismatch`. A resend reaches that
+state again until the store returns the saved bytes. While the store answers
+`{:error, :unavailable}`, the delivery stays recoverable.
 
 ## Read a stored body
 

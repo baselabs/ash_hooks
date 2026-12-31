@@ -137,15 +137,18 @@ verification struct.
 Select bounded metadata such as the credited key reference, covered fields or
 a provider principal identifier.
 
-Set `record_verified_facts :on` in the ledger's `inbound_delivery` section
-after migrating its nullable sensitive map. The first authenticated receipt
+With `payload_retention :ledger`, set `record_verified_facts :on` in the
+ledger's `inbound_delivery` section after migrating its nullable sensitive map.
+The first authenticated receipt
 owns its facts across duplicate requests, key rotation and recovery. Handlers
 read them from `context.verified_facts`; inspection of that context hides the
 field. Retention deletes the facts with the receipt, and payload redaction
 clears them.
 
 When recording is off, valid facts still admit a request and are discarded.
-`verified_facts` is reserved and cannot be a scope identity component.
+`verified_facts` is reserved and cannot be a scope identity component. On a [receipt-only route](handle-inbound-events.md#keep-only-a-receipt) with
+`event_context :verified_facts`, the handler reads the facts of the current
+request and the ledger stores none.
 
 An earlier verifier can pass an opaque result as `host_context` in the Plug
 resolver's returned map, or in the context passed to `Ingress.ingest/4`.

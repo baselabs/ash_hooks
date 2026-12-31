@@ -12,6 +12,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [4.6.0] - 2026-12-31
+
+### Changed
+
+- Payload custody `fetch/2` runs outside AshHooks transactions, so a slow store
+  no longer holds a database connection or the SQLite write lock. A store that
+  relied on tenant state set by that transaction must set it in `fetch/2`, or its
+  deliveries become `:dead_letter`. See
+  [Upgrading](documentation/topics/support/upgrading.md#upgrade-4-6).
+
+### Fixed
+
+- A delivery whose payload custody bytes are missing or corrupt becomes
+  `:dead_letter` during dispatch, resend, or recovery. Recovery used to retry it
+  on every sweep. A pending endpoint disable completes without the bytes.
+- The generated `:prune` actions delete payload custody bytes in the same
+  transaction. A direct call used to leave them in the host's store.
+- Receipt-only routes refuse `AshHooks.Ingress.ingest/4` inside a database
+  transaction. A rollback used to lose the receipt after the handler ran.
+- `AshHooks.Ingress.redact_payload/5` returns `{:error, :stale_token}` for an
+  expired claim on a receipt-only route.
+- The upgrade guide covers host code that creates outbound rows from stored
+  bodies, and the guides describe what receipt-only routes and payload custody
+  store.
+
 ## [4.5.0] - 2026-12-31
 
 ### Added
@@ -2028,7 +2053,8 @@ see migration notes in [Upgrading](documentation/topics/support/upgrading.md).
   either ledger at all, no response-body persistence by default,
   classified-only error strings.
 
-[Unreleased]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.5.0...HEAD
+[Unreleased]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.6.0...HEAD
+[4.6.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.5.0...baselabs_ash_hooks-v4.6.0
 [4.5.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.4.0...baselabs_ash_hooks-v4.5.0
 [4.4.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.3.2...baselabs_ash_hooks-v4.4.0
 [4.3.2]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.3.1...baselabs_ash_hooks-v4.3.2

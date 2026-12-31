@@ -13,10 +13,13 @@ dependency requirements.
 
 ## Contents
 
+- [4.5 to 4.6](#upgrade-4-6)
 - [4.4 to 4.5](#upgrade-4-5)
 - [4.3 to 4.4](#upgrade-4-4)
 - [4.3.1 to 4.3.2](#upgrade-4-3-2)
 - [4.3.0 to 4.3.1](#upgrade-4-3-1)
+- [4.2 to 4.3](#upgrade-4-3)
+- [4.1 to 4.2](#upgrade-4-2)
 - [4.0 to 4.1](#upgrade-4-1)
 - [4.0.0 to 4.0.1](#upgrade-4-0-1)
 - [3.x to 4.0.0](#upgrade-4-0)
@@ -27,6 +30,50 @@ dependency requirements.
 - [1.x minor upgrades](#upgrade-1-3)
 - [Required Ash string configuration](#ash-string-configuration)
 - [0.2.x to 1.0.0](#upgrade-1-0)
+
+<a id="upgrade-4-6"></a>
+
+## 4.5 → 4.6
+
+No migration is required. The changes affect hosts that use
+[payload custody](../../how-to/payload-custody.md) or
+[receipt-only routes](../../how-to/handle-inbound-events.md#keep-only-a-receipt).
+
+### Payload custody
+
+`fetch/2` no longer runs inside an AshHooks transaction, so a slow store no
+longer holds a database connection or the SQLite write lock. The cost falls on
+a store that relied on that transaction for tenant state, for example a table in
+the ledger's repository whose PostgreSQL row security reads a setting made when
+the transaction begins. Such a store finds no row after the upgrade, answers
+`:not_found`, and its deliveries become `:dead_letter`.
+
+If your store relies on that state, do this before you deploy 4.6:
+
+1. In `fetch/2`, open a transaction on the store's repository and set the tenant
+   state from `context.tenant`. This also works on 4.5.
+2. Call `fetch/2` outside any transaction for a stored reference of each tenant
+   and check that it returns the bytes.
+
+A delivery that did become `:dead_letter` with `payload_custody_missing` keeps
+its reference. Fix `fetch/2`, then use `AshHooks.Delivery.resend/2`.
+
+- Recovery, dispatch, and resend move a delivery to `:dead_letter` when its
+  stored bytes are missing or do not match. Earlier releases retried the enqueue
+  on every sweep. The first sweep after the upgrade settles existing rows.
+- The generated `:prune` actions call `delete/2`. Remove host code that deletes
+  the payload after calling such an action, or make `delete/2` accept an absent
+  reference. Payloads left by earlier direct calls remain in your store. Delete
+  the ones that no ledger row references.
+
+### Receipt-only routes
+
+- `AshHooks.Ingress.ingest/4` returns an error inside a database transaction and
+  does not run the handler. Call it before opening the transaction or after
+  committing. Routes behind `AshHooks.Plug` need no change unless a plug before
+  it opens one.
+- `AshHooks.Ingress.redact_payload/5` returns `{:error, :stale_token}` for an
+  expired claim, as on other routes.
 
 <a id="upgrade-4-5"></a>
 
@@ -119,6 +166,37 @@ A stored 3.x row replays only when its bytes fit a closed 4.x payload
 declaration. Free-form 3.x bodies, such as open maps or forwarded events, never
 replay.
 
+<a id="upgrade-4-3"></a>
+
+## 4.2 → 4.3
+
+No action is needed unless you enable
+[payload custody](../../how-to/payload-custody.md) on ledgers that hold rows.
+Move the delivery ledger, outbox, and event log of a declaration together:
+
+1. Add the custody columns beside each body column.
+2. Stop the operations that create, send, replay, or prune rows in these
+   ledgers, and let active ones finish.
+3. For each retained row, store its original encoded bytes under its canonical
+   tenant, ledger kind, complete primary key, and scope. Save the reference,
+   lowercase SHA-256 digest, byte count, and scope on that row.
+4. Read every reference back and compare the digest and size.
+5. Apply the final constraints, deploy the custody declarations, and resume.
+   Remove the body columns once deliveries succeed.
+
+<a id="upgrade-4-2"></a>
+
+## 4.1 → 4.2
+
+No action is needed unless you switch an existing route to
+[receipt-only retention](../../how-to/handle-inbound-events.md#keep-only-a-receipt):
+
+1. Stop new admissions on the route and keep the sender's redelivery enabled.
+2. Let active handlers finish. For every tenant, run `AshHooks.Ingress.reap/2`
+   until no received, claimed, or retryable receipt remains.
+3. Set `payload_retention :none` and resume admissions. The setting governs new
+   receipts. Remove stored event data with the
+   [retention operations](../../how-to/protect-against-replay.md) for each receipt.
 
 <a id="upgrade-4-1"></a>
 
@@ -239,6 +317,12 @@ Ash's `{:atomic, value}` form in a query bulk update bypasses its type checks.
 4. Change custom enqueue callbacks that match the event struct to match
    `%AshHooks.Outbound.Message{}`. Change test sends to select a declaration
    and supply typed `:data` only when overriding its example.
+5. Replace host code that creates delivery or event-log rows directly from
+   stored bodies, such as a recovery job. A `:dispatch` or `:record` create needs
+   a declared payload version and the canonical `{type, timestamp, data,
+   version}` body, and refuses anything else with `:invalid_payload_data`.
+   Finish that work on 3.x, then publish through the outbox or
+   `AshHooks.dispatch/4`.
 
 New outbox rows use `format_version: 2`. Preserve version 1 on existing
 rows and preserve preexisting delivery bodies. Resend reuses those bodies.

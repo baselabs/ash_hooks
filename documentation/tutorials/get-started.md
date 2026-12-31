@@ -19,7 +19,7 @@ list. Include Oban if you use the generated delivery worker.
 ```elixir
 def deps do
   [
-    {:ash_hooks, "~> 4.5"},
+    {:ash_hooks, "~> 4.6"},
     {:ash_postgres, "~> 2.0"},
     # Optional: required for the generated Oban worker.
     {:oban, "~> 2.24"}

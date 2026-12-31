@@ -159,6 +159,10 @@ defmodule AshHooks.OutboundOutbox.Transformers.AddOutbox do
     horizon = Extension.get_opt(state, [:outbox], :deduplication_horizon_seconds)
     prune_filter = Ash.Expr.expr(state == :done and completed_at < ago(^horizon, :second))
 
+    prune_changes = [
+      change(Builtins.filter(prune_filter)) | Storage.prune_changes(state, :outbox)
+    ]
+
     [
       {:create, :publish, publish_opts(state)},
       update(
@@ -205,7 +209,7 @@ defmodule AshHooks.OutboundOutbox.Transformers.AddOutbox do
         [set(:state, :pending), set(:attempts, 0), set(:failed_at, nil), set(:last_error, nil)],
         Ash.Expr.expr(state == :failed)
       ),
-      {:destroy, :prune, [accept: [], changes: [change(Builtins.filter(prune_filter))]]}
+      {:destroy, :prune, [accept: [], changes: prune_changes]}
     ]
   end
 
