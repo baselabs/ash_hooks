@@ -130,7 +130,6 @@ defmodule AshHooks.Delivery do
   # bytes. Allow it and 16 credential bytes to be JSON Unicode escapes (six
   # bytes each), with each escape byte double-percent encoded (five bytes).
   @capture_lookahead (5 + 5 * 3 + 16) * 6 * 5
-  @captured_prefix ResponseCapture.prefix()
   @binary_placeholder "[binary]"
   @summary_max 120
   # the decode chain runs as a bounded fixpoint: a JSON \u0025 escape can
@@ -2236,7 +2235,7 @@ defmodule AshHooks.Delivery do
       |> attempt_capture_window(cap + @capture_lookahead)
       |> redact()
       |> AshHooks.BoundedText.cap(cap)
-      |> then(&AshHooks.BoundedText.cap(@captured_prefix <> &1, @snippet_max))
+      |> then(&AshHooks.BoundedText.cap(ResponseCapture.prefix() <> &1, @snippet_max))
     else
       summarize(status, headers)
     end
@@ -3634,7 +3633,7 @@ defmodule AshHooks.Delivery do
         # the combined string re-capped so the 2048 attribute constraint
         # holds WITH the marker inside it; a byte cap bounds codepoints
         # and graphemes alike, in either counting mode
-        AshHooks.BoundedText.cap(@captured_prefix <> redact(material), @snippet_max)
+        AshHooks.BoundedText.cap(ResponseCapture.prefix() <> redact(material), @snippet_max)
 
       :sanitize ->
         # crash / invalid / nil callback return: the sanitized summary,
