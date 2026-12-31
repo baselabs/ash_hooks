@@ -358,6 +358,33 @@ for {module, sqlite?, host?} <- [
       end
     end
 
+    test "dispatch dead-letters a delivery whose bytes are lost before its enqueue", f do
+      Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref())
+      Store.on_next_fetch(&Store.fault(f, &1, "mismatch"))
+
+      assert {:ok, [%{status: :enqueue_failed, error: :payload_custody_mismatch}]} =
+               AshHooks.dispatch(f.emitter, :changed, event(),
+                 tenant: @tenant,
+                 enqueue: fn _row, _message -> flunk("lost bytes must not be admitted") end
+               )
+
+      assert [%{status: :dead_letter, last_error: "payload_custody_mismatch"}] =
+               Cases.rows(f, :delivery)
+    end
+
+    test "recovery keeps the result of a worker that finishes during its fetch", f do
+      row = admit(f, Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref()))
+      damage(f, row, "missing")
+
+      Store.on_next_fetch(fn _ref ->
+        finished = [status: "succeeded", enqueue_token: nil, enqueue_lease_expires_at: nil]
+        Cases.set(f, row.event_uuid, finished, f.delivery)
+      end)
+
+      assert {:ok, [%{status: :enqueue_failed, error: :payload_custody_missing}]} = reconcile(f)
+      assert %{status: :succeeded, last_error: nil} = delivery(f, row)
+    end
+
     test "recovery keeps a delivery whose store is unavailable", f do
       row = admit(f, Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref()))
       damage(f, row, "unavailable")
@@ -474,6 +501,21 @@ for {module, sqlite?, host?} <- [
         assert Cases.rows(f, kind) == []
         refute Enum.any?(Store.rows(f), &(&1.ref == ref))
       end
+    end
+
+    test "a prune refuses a row read without its custody fields", f do
+      row = admit(f, Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref()))
+
+      partial =
+        f.delivery
+        |> Ash.Query.do_filter(id: row.id)
+        |> Ash.Query.select([:id])
+        |> Ash.read_one!(tenant: @tenant, authorize?: false)
+
+      assert {:error, error} = destroy(partial)
+      assert Exception.message(error) =~ "payload_custody_fields_not_selected"
+      assert %{status: :pending} = delivery(f, row)
+      assert Enum.any?(Store.rows(f), &(&1.ref == row.payload_ref))
     end
 
     test "retention rolls back a failed delete and removes refs for all three ledger kinds", f do

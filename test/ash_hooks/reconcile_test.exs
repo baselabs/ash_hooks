@@ -1057,7 +1057,11 @@ defmodule AshHooks.ReconcileTest do
   end
 
   test "a stranded row whose event fields no longer build a valid event reports :enqueue_failed — the seam never sees a broken event" do
-    for {event_id, payload} <- [{"", @payload}, {"no-body", ""}] do
+    for {event_id, event_type, payload} <- [
+          {"", "order_paid", @payload},
+          {"no-body", "order_paid", ""},
+          {"no-type", "", @payload}
+        ] do
       Repo.query!(
         """
         INSERT INTO #{@deliveries}
@@ -1068,7 +1072,7 @@ defmodule AshHooks.ReconcileTest do
         [
           Ash.UUID.generate(),
           event_id,
-          "order_paid",
+          event_type,
           payload,
           endpoint_id("org_a"),
           "standard",
@@ -1091,7 +1095,7 @@ defmodule AshHooks.ReconcileTest do
 
     assert errors == %{
              {:enqueue_failed, "event id must not be empty"} => 1,
-             {:enqueue_failed, :invalid_event} => 1
+             {:enqueue_failed, :invalid_event} => 2
            }
 
     refute_received {:enqueued, _}
