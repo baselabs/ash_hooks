@@ -79,7 +79,7 @@ defmodule AshHooks.PayloadCustodyFixtures.Store do
   def fetch(ref, context) do
     {repo, observer} = runtime()
     send(observer, {:fetch, ref, context})
-    if repo.in_transaction?(), do: send(observer, :fetch_in_transaction)
+    report_transaction(repo, observer)
 
     case repo.one(bound(ref, context)) do
       nil ->
@@ -106,6 +106,10 @@ defmodule AshHooks.PayloadCustodyFixtures.Store do
       %{bytes: bytes} ->
         {:ok, bytes}
     end
+  end
+
+  defp report_transaction(repo, observer) do
+    if repo.in_transaction?(), do: send(observer, :fetch_in_transaction)
   end
 
   def delete(refs, context) do
