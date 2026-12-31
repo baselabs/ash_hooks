@@ -2028,7 +2028,8 @@ see migration notes in [Upgrading](documentation/topics/support/upgrading.md).
   either ledger at all, no response-body persistence by default,
   classified-only error strings.
 
-[Unreleased]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.4.0...HEAD
+[Unreleased]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.5.0...HEAD
+[4.5.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.4.0...baselabs_ash_hooks-v4.5.0
 [4.4.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.3.2...baselabs_ash_hooks-v4.4.0
 [4.3.2]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.3.1...baselabs_ash_hooks-v4.3.2
 [4.3.1]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.3.0...baselabs_ash_hooks-v4.3.1
