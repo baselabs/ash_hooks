@@ -139,11 +139,13 @@ defmodule AshHooks.EndpointHealth do
   def stats_by_endpoint(attempts_mod, opts) do
     with {:ok, opts, tenant} <- window_options(attempts_mod, opts, @endpoints_options),
          {:ok, ids} <- bounded_endpoints(Enum.uniq(opts[:endpoint_ids])) do
-      collect(ids, %{}, fn id, acc ->
-        with {:ok, stats} <- endpoint_stats(attempts_mod, id, opts, tenant),
-             do: {:ok, Map.put(acc, id, stats)}
-      end)
+      collect(ids, %{}, &put_stats(&2, attempts_mod, &1, opts, tenant))
     end
+  end
+
+  defp put_stats(by_endpoint, attempts_mod, id, opts, tenant) do
+    with {:ok, stats} <- endpoint_stats(attempts_mod, id, opts, tenant),
+         do: {:ok, Map.put(by_endpoint, id, stats)}
   end
 
   @doc """
@@ -168,15 +170,16 @@ defmodule AshHooks.EndpointHealth do
   def series(attempts_mod, opts \\ []) do
     with {:ok, opts, tenant} <- window_options(attempts_mod, opts, @series_options),
          {:ok, buckets} <- buckets(opts),
-         {:ok, series} <-
-           collect(buckets, [], fn {starts_at, from, to}, acc ->
-             query = window_query(attempts_mod, opts[:endpoint_id], from, to, opts[:test])
-
-             with {:ok, counts} <- outcome_counts(query, tenant, opts),
-                  do: {:ok, [Map.put(counts, :starts_at, starts_at) | acc]}
-           end) do
+         {:ok, series} <- collect(buckets, [], &add_bucket(&2, attempts_mod, &1, opts, tenant)) do
       {:ok, Enum.reverse(series)}
     end
+  end
+
+  defp add_bucket(series, attempts_mod, {starts_at, from, to}, opts, tenant) do
+    query = window_query(attempts_mod, opts[:endpoint_id], from, to, opts[:test])
+
+    with {:ok, counts} <- outcome_counts(query, tenant, opts),
+         do: {:ok, [Map.put(counts, :starts_at, starts_at) | series]}
   end
 
   defp collect(items, initial, fun) do
@@ -199,10 +202,21 @@ defmodule AshHooks.EndpointHealth do
     end
   end
 
-  defp bounded_endpoints(ids) when length(ids) <= @max_endpoints, do: {:ok, ids}
-
   defp bounded_endpoints(ids) do
-    option_error(:endpoint_ids, length(ids), "expected at most #{@max_endpoints} endpoint ids")
+    cond do
+      nil in ids ->
+        option_error(:endpoint_ids, nil, "expected endpoint ids without nil")
+
+      length(ids) > @max_endpoints ->
+        option_error(
+          :endpoint_ids,
+          length(ids),
+          "expected at most #{@max_endpoints} endpoint ids"
+        )
+
+      true ->
+        {:ok, ids}
+    end
   end
 
   defp buckets(opts) do

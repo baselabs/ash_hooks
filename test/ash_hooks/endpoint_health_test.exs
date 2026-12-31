@@ -338,7 +338,12 @@ defmodule AshHooks.EndpointHealthTest do
     assert {:ok, empty} = AshHooks.EndpointHealth.stats_by_endpoint(Attempt, endpoint_ids: [])
     assert empty == %{}
 
-    for invalid <- [[], [endpoint_ids: busy], [endpoint_ids: Enum.to_list(1..101)]] do
+    for invalid <- [
+          [],
+          [endpoint_ids: busy],
+          [endpoint_ids: [busy, nil]],
+          [endpoint_ids: Enum.to_list(1..101)]
+        ] do
       assert {:error, %Spark.Options.ValidationError{key: :endpoint_ids}} =
                AshHooks.EndpointHealth.stats_by_endpoint(Attempt, invalid)
     end

@@ -82,6 +82,7 @@ defmodule AshHooks.Delivery do
   require Ash.Query
 
   alias Ash.Actions.Helpers
+  alias Ash.Error.Forbidden
   alias Ash.Notifier.Notification
   alias Ash.Resource.Info, as: ResourceInfo
 
@@ -284,7 +285,7 @@ defmodule AshHooks.Delivery do
 
   defp stored_payload([row], fields, tenant) do
     if Enum.any?(fields, &is_struct(Map.fetch!(row, &1), Ash.ForbiddenField)),
-      do: {:error, Ash.Error.Forbidden.exception([])},
+      do: {:error, Forbidden.exception([])},
       else: Storage.fetch(row, :delivery, tenant)
   end
 
