@@ -187,6 +187,7 @@
       "lib/ash_hooks/payload/type.ex",
       "lib/ash_hooks/payload/version.ex",
       "lib/ash_hooks/payload_custody.ex",
+      "lib/ash_hooks/payload_custody/delete_payload.ex",
       "lib/ash_hooks/payload_custody/storage.ex",
       "lib/ash_hooks/payload_custody/verifier.ex",
       "lib/ash_hooks/phase.ex",
