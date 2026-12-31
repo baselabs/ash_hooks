@@ -25,6 +25,7 @@ using SQLite and a WebHook Tester receiver.
 * Scope a multi-tenant deployment: one tenant's dispatch never reaches another's rows
 * Fit the extensions to a domain that reserves `payload`, owns an `active` switch, and uses atom-valued subscription types
 * Observe verification and delivery through telemetry
+* Read a sent body, chart endpoint health, and expire captured response text
 * Prune old rows with the retention hooks
 * Implement and check a host custodian with real cryptography and permanent tombstones
 * Issue, roll, reissue, deliver with, and retire endpoint keys through a key registry
@@ -1622,6 +1623,39 @@ true = logged.id == row.id
 
 :succeeded = history.outcome
 IO.puts("delivery log and attempt history answer from the rows")
+
+# The exact body that was sent, read through your read policies.
+{:ok, sent_body} =
+  AshHooks.Delivery.fetch_payload(Tour.Delivery, history.delivery_pk, authorize?: false)
+
+true = sent_body == row.payload
+
+# Statistics for a page of endpoints, and a trend in hourly buckets.
+{:ok, by_endpoint} =
+  AshHooks.EndpointHealth.stats_by_endpoint(Tour.Attempt,
+    endpoint_ids: [endpoint.id],
+    authorize?: false
+  )
+
+%{attempts: 1, succeeded: 1, success_rate: 1.0} = by_endpoint[endpoint.id]
+
+{:ok, hourly} =
+  AshHooks.EndpointHealth.series(Tour.Attempt, endpoint_id: endpoint.id, authorize?: false)
+
+1 = hourly |> Enum.map(& &1.attempts) |> Enum.sum()
+IO.puts("statistics and trend count the attempt")
+
+# Captured response text stays until you remove it. Schedule this call; here
+# the clock moves past the endpoint's default period of 30 days.
+{:ok, %{attempts: 1, deliveries: 0}} =
+  AshHooks.ResponseCapture.expire(Tour.Delivery,
+    endpoints: Tour.Endpoint,
+    attempts: Tour.Attempt,
+    now: DateTime.add(DateTime.utc_now(), 31, :day)
+  )
+
+[%{response_snippet: nil, response_status: 200}] = Ash.read!(Tour.Attempt, authorize?: false)
+IO.puts("captured response text expired")
 
 IO.puts("""
 Response bodies stay off by default everywhere: without the endpoint's

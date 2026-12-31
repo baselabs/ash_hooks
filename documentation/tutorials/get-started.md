@@ -109,7 +109,8 @@ create table(:webhook_endpoints, primary_key: false) do
   add :previous_secret_ref, :text
   add :legacy_secret_ref, :text
   add :legacy_previous_secret_ref, :text
-  # only when the endpoint declares `response_capture_attributes :on`:
+  # only when the endpoint declares `response_capture_attributes :on`
+  # (then schedule `AshHooks.ResponseCapture.expire/2`):
   add :response_capture, :boolean, null: false, default: false
   add :response_capture_max_bytes, :integer, null: false, default: 2048
   add :response_capture_retention_seconds, :integer, null: false, default: 2_592_000

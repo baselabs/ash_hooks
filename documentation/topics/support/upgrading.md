@@ -120,6 +120,8 @@ declaration. Free-form 3.x bodies, such as open maps or forwarded events, never
 replay.
 
 
+<a id="upgrade-4-1"></a>
+
 ## 4.0 → 4.1
 
 Adjust your Ash requirement and lockfile to meet the minimum version listed in
