@@ -119,9 +119,10 @@ defmodule AshHooks.ResponseCapture do
     resource
     |> Ash.Query.filter(not is_nil(response_headers) or contains(response_snippet, ^@prefix))
     |> OutboundAttempt.filter_time_range(nil, latest)
-    |> Ash.Query.select([:endpoint_id, :attempted_at])
+    |> Ash.Query.select([:endpoint_id, :attempted_at, :response_snippet, :response_headers])
     |> each_page(:attempted_at, tenant, fn rows ->
-      case Enum.filter(rows, &expired?.(&1, &1.attempted_at)) do
+      # SQLite stores a nil map as JSON null, which the query still selects.
+      case Enum.filter(rows, &(holds_text?(&1) and expired?.(&1, &1.attempted_at))) do
         [] ->
           {:ok, 0}
 
@@ -171,6 +172,8 @@ defmodule AshHooks.ResponseCapture do
       |> update(input, tenant)
     end
   end
+
+  defp holds_text?(attempt), do: attempt.response_headers != nil or captured?(attempt)
 
   defp captured?(row), do: String.starts_with?(row.response_snippet || "", @prefix)
 

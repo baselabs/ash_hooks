@@ -1364,7 +1364,20 @@ defmodule AshHooks.AttemptHistoryTest do
     end
 
     test "a 410 leaves its captured text on the attempt only" do
-      endpoint = capturing_endpoint!(status: 410, body: "{\"state\": \"gone for good\"}")
+      url =
+        HttpReceiver.url(
+          status: 410,
+          headers: [{"content-type", "application/json"}, {"x-request-id", "req-1"}],
+          body: "{\"state\": \"gone for good\"}"
+        )
+
+      endpoint =
+        endpoint!(
+          url: url,
+          response_capture: true,
+          response_header_allowlist: ["x-request-id"]
+        )
+
       row = pending_row!(endpoint, "msg_410_text")
       assert :ok = run!(endpoint, row)
 
