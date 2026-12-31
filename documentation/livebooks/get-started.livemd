@@ -1430,7 +1430,23 @@ end
 ```elixir
 port = String.to_integer(System.get_env("LOCAL_WEBHOOK_TESTER_PORT", "52871"))
 receiver_base = "http://127.0.0.1:#{port}"
-receiver_session = Ash.UUID.generate()
+
+# Create a receiver session that answers with a small JSON body.
+{:ok, %{status: 200, body: session}} =
+  AshHooks.Http.Bounded.request(
+    :post,
+    receiver_base <> "/api/session",
+    %{"content-type" => "application/json"},
+    Jason.encode!(%{
+      status_code: 200,
+      headers: [%{name: "content-type", value: "application/json"}],
+      delay: 0,
+      response_body_base64: Base.encode64(~s({"received":true}))
+    }),
+    validate_destination: false
+  )
+
+receiver_session = Jason.decode!(session)["uuid"]
 
 # Remove the disposable receiver session even if a later cell fails.
 System.at_exit(fn _status ->
@@ -1606,10 +1622,10 @@ IO.puts("terminal redrive retained exactly one receiver request")
 200 = attempt.response_status
 true = is_integer(attempt.latency_ms) and attempt.latency_ms >= 0
 "tour-endpoint" = attempt.signing_key_ref
-true = String.starts_with?(attempt.response_snippet, "[captured]")
-# only allowlisted names survive when the receiver sends any (this one
-# answers empty-bodied: no headers to keep)
-true = attempt.response_headers == nil or is_map(attempt.response_headers)
+"[captured] " <> captured_body = attempt.response_snippet
+%{"received" => true} = Jason.decode!(captured_body)
+# only allowlisted names survive
+["content-type"] = Map.keys(attempt.response_headers)
 IO.puts("attempt history recorded the send")
 
 # The delivery log answers from the rows, keyset-paginated.
