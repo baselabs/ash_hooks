@@ -58,6 +58,7 @@ for {module, sqlite?, host?} <- [
     alias AshHooks.PayloadCustody.{Storage, Verifier}
     alias AshHooks.PayloadCustodyFixtures, as: Fixtures
     alias AshHooks.PayloadCustodyFixtures.{Signer, Store}
+    alias AshHooks.Phase
     alias AshHooks.PrimaryKey
     alias AshHooks.Signing
     alias AshHooks.Test.HttpReceiver
@@ -506,11 +507,10 @@ for {module, sqlite?, host?} <- [
     test "a prune refuses a row read without its custody fields", f do
       row = admit(f, Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref()))
 
-      partial =
-        f.delivery
-        |> Ash.Query.do_filter(id: row.id)
-        |> Ash.Query.select([:id])
-        |> Ash.read_one!(tenant: @tenant, authorize?: false)
+      query = f.delivery |> Ash.Query.do_filter(id: row.id) |> Ash.Query.select([:id])
+
+      assert {:ok, %{} = partial} =
+               Phase.run(query, @tenant, &Ash.read_one(&1, tenant: @tenant, authorize?: false))
 
       assert {:error, error} = destroy(partial)
       assert Exception.message(error) =~ "payload_custody_fields_not_selected"
