@@ -82,7 +82,8 @@ defmodule AshHooks.Test.RowSecurityCases do
     OutboundAttempt,
     OutboundEvent,
     Phase,
-    PrimaryKey
+    PrimaryKey,
+    ResponseCapture
   }
 
   alias AshHooks.Errors.Invalid.RolledUnderneath
@@ -1059,6 +1060,20 @@ defmodule AshHooks.Test.RowSecurityCases do
                opts ++ [from: history_time(4), to: history_time(4)]
              )
 
+    endpoint_id = opts[:endpoint_id]
+    list_opts = Keyword.put(list_opts, :now, opts[:now])
+
+    assert {:ok, %{^endpoint_id => %{attempts: 2, latency_p99_ms: 40}}} =
+             EndpointHealth.stats_by_endpoint(
+               ctx.attempt,
+               [endpoint_ids: [endpoint_id]] ++ list_opts
+             )
+
+    assert {:ok, series} = EndpointHealth.series(ctx.attempt, list_opts)
+
+    assert [%{starts_at: ~U[2026-10-01 12:00:00Z], attempts: 2, succeeded: 2, failed: 0}] =
+             Enum.reject(series, &(&1.attempts == 0))
+
     assert {:ok, %{received: 2}} = Ingress.counts(ctx.inbound, opts)
 
     assert {:ok, %{received: 1}} =
@@ -1096,6 +1111,75 @@ defmodule AshHooks.Test.RowSecurityCases do
 
     assert {:ok, %{records: [%{id: ^last_id}], next_cursor: nil}} =
              list.(opts ++ [action: :filtered_history])
+  end
+
+  def payload_reads(ctx) do
+    {opts, newest, _oldest} = seed_policy_history(ctx)
+    opts = Keyword.take(opts, [:tenant, :actor])
+    system = [authorize?: false]
+
+    rows =
+      for tenant <- ["tenant_a", "tenant_b"], into: %{} do
+        {:ok, %{records: rows}} = Delivery.list(ctx.delivery, [tenant: tenant] ++ system)
+        {tenant, rows}
+      end
+
+    own = Enum.find(rows["tenant_a"], &(&1.event_uuid == newest))
+    hidden = Enum.find(rows["tenant_a"], &(&1.event_uuid == "hidden-newest"))
+    [foreign] = rows["tenant_b"]
+    body = own.payload
+
+    assert Delivery.fetch_payload(ctx.delivery, own.id, opts) == {:ok, body}
+    assert Delivery.fetch_payload(ctx.delivery, PrimaryKey.encode(own), opts) == {:ok, body}
+
+    # Another tenant's delivery, a filtered row, and no row give one answer.
+    for id <- [foreign.id, hidden.id, Ash.UUID.generate()] do
+      assert Delivery.fetch_payload(ctx.delivery, id, opts) == {:error, :not_found}
+    end
+
+    assert Delivery.fetch_payload(ctx.delivery, foreign.id, [tenant: "tenant_a"] ++ system) ==
+             {:error, :not_found}
+
+    assert Delivery.fetch_payload(ctx.delivery, own.id, actor: opts[:actor]) ==
+             {:error, :tenant_required}
+
+    assert {:error, %Forbidden{}} =
+             Delivery.fetch_payload(ctx.delivery, own.id, opts ++ [action: :blocked_history])
+  end
+
+  def capture_expiry(ctx) do
+    {opts, _newest, _oldest} = seed_policy_history(ctx)
+    tenant = opts[:tenant]
+    captured_at = history_time(0)
+    text = "[captured] receiver text"
+
+    for resource <- [ctx.attempt, ctx.delivery] do
+      ctx.owner.query!("UPDATE #{table(resource)} SET response_snippet = '#{text}'")
+    end
+
+    expire = fn seconds ->
+      ResponseCapture.expire(ctx.delivery,
+        endpoints: ctx.endpoint,
+        attempts: ctx.attempt,
+        tenant: tenant,
+        now: DateTime.add(captured_at, seconds, :second)
+      )
+    end
+
+    assert expire.(2_591_999) == {:ok, %{attempts: 0, deliveries: 0}}
+    assert expire.(2_592_060) == {:ok, %{attempts: 5, deliveries: 5}}
+    assert expire.(2_592_060) == {:ok, %{attempts: 0, deliveries: 0}}
+
+    for {owner, snippet} <- [{"tenant_a", nil}, {"tenant_b", text}],
+        {api, resource} <- [{Delivery, ctx.delivery}, {OutboundAttempt, ctx.attempt}] do
+      assert {:ok, %{records: [_ | _] = rows}} =
+               api.list(resource, tenant: owner, authorize?: false)
+
+      assert Enum.all?(rows, &(&1.response_snippet == snippet))
+    end
+
+    assert {:error, :tenant_required} =
+             ResponseCapture.expire(ctx.delivery, endpoints: ctx.endpoint, attempts: ctx.attempt)
   end
 
   def policy_history_options(ctx) do

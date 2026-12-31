@@ -269,6 +269,133 @@ defmodule AshHooks.EndpointHealthTest do
     assert stats.latency_p50_ms == nil
   end
 
+  test "stats counts retried deliveries once and can exclude test sends" do
+    endpoint = endpoint!()
+    now = ~U[2026-01-02 12:00:00Z]
+    seed_attempt!(endpoint.id, 1, :failed_retryable, 50, "2026-01-02T11:00:00Z")
+    seed_attempt!(endpoint.id, 2, :succeeded, 10, "2026-01-02T11:01:00Z")
+    seed_attempt!(endpoint.id, 3, :dead_letter, nil, "2026-01-02T11:02:00Z")
+    seed_attempt!(endpoint.id, 4, :succeeded, 90, "2026-01-02T12:00:01Z")
+
+    Repo.query!(
+      "UPDATE #{@attempts} SET delivery_pk = ?, attempt = CASE event_uuid WHEN 'msg_health_2' THEN 2 ELSE 1 END WHERE event_uuid IN ('msg_health_1', 'msg_health_2')",
+      [Jason.encode!(%{"id" => Ash.UUID.generate()})]
+    )
+
+    Repo.query!("UPDATE #{@attempts} SET test = 1 WHERE event_uuid = 'msg_health_3'")
+    opts = [endpoint_id: endpoint.id, now: now]
+
+    # The attempt after :now is outside the window.
+    assert {:ok, all} = AshHooks.EndpointHealth.stats(Attempt, opts)
+    assert %{attempts: 3, succeeded: 1, failed: 2, deliveries: 2} = all
+    assert %{first_attempt_successes: 0, eventual_successes: 1} = all
+    assert %{latency_p50_ms: 10, latency_p90_ms: 50} = all
+
+    assert {:ok, %{attempts: 2, failed: 1, deliveries: 1}} =
+             AshHooks.EndpointHealth.stats(Attempt, opts ++ [test: false])
+
+    assert {:ok, %{attempts: 1, failed: 1, latency_p50_ms: nil}} =
+             AshHooks.EndpointHealth.stats(Attempt, opts ++ [test: true])
+
+    assert {:error, %Spark.Options.ValidationError{key: :test}} =
+             AshHooks.EndpointHealth.stats(Attempt, opts ++ [test: "no"])
+  end
+
+  test "stats_by_endpoint reports each requested endpoint over one window" do
+    [busy, failing, idle, other] = for _ <- 1..4, do: endpoint!().id
+    at = "2026-01-02T11:30:00Z"
+    for n <- 1..3, do: seed_attempt!(busy, "b#{n}", :succeeded, n * 10, at)
+    seed_attempt!(failing, "f1", :dead_letter, 5, at)
+    seed_attempt!(failing, "f2", :succeeded, 7, at)
+    seed_attempt!(other, "o1", :succeeded, 7, at)
+    Repo.query!("UPDATE #{@attempts} SET test = 1 WHERE event_uuid = 'msg_health_f2'")
+
+    opts = [now: ~U[2026-01-02 12:00:00Z], window_seconds: 3_600]
+
+    assert {:ok, by_endpoint} =
+             AshHooks.EndpointHealth.stats_by_endpoint(
+               Attempt,
+               [endpoint_ids: [busy, failing, idle, busy]] ++ opts
+             )
+
+    assert Enum.sort(Map.keys(by_endpoint)) == Enum.sort([busy, failing, idle])
+
+    for {id, stats} <- by_endpoint do
+      assert {:ok, ^stats} =
+               AshHooks.EndpointHealth.stats(Attempt, [endpoint_id: id] ++ opts)
+    end
+
+    assert %{attempts: 3, succeeded: 3, latency_p50_ms: 20} = by_endpoint[busy]
+    assert %{attempts: 2, failed: 1, success_rate: 0.5} = by_endpoint[failing]
+    assert %{attempts: 0, success_rate: nil, latency_p99_ms: nil} = by_endpoint[idle]
+
+    assert {:ok, %{^failing => %{attempts: 1, succeeded: 0}}} =
+             AshHooks.EndpointHealth.stats_by_endpoint(
+               Attempt,
+               [endpoint_ids: [failing], test: false] ++ opts
+             )
+
+    assert {:ok, empty} = AshHooks.EndpointHealth.stats_by_endpoint(Attempt, endpoint_ids: [])
+    assert empty == %{}
+
+    for invalid <- [[], [endpoint_ids: busy], [endpoint_ids: Enum.to_list(1..101)]] do
+      assert {:error, %Spark.Options.ValidationError{key: :endpoint_ids}} =
+               AshHooks.EndpointHealth.stats_by_endpoint(Attempt, invalid)
+    end
+  end
+
+  test "series counts attempts per bucket and adds up to stats" do
+    endpoint = endpoint!().id
+    other = endpoint!().id
+
+    for {n, id, outcome, at} <- [
+          {1, endpoint, :succeeded, "2026-01-02T10:29:59.999999Z"},
+          {2, endpoint, :succeeded, "2026-01-02T10:30:00Z"},
+          {3, endpoint, :dead_letter, "2026-01-02 10:59:59.999999"},
+          {4, endpoint, :succeeded, "2026-01-02T11:00:00Z"},
+          {5, other, :succeeded, "2026-01-02T11:10:00Z"},
+          {6, endpoint, :failed_retryable, "2026-01-02T13:15:00Z"},
+          {7, endpoint, :succeeded, "2026-01-02T13:15:00.000001Z"}
+        ],
+        do: seed_attempt!(id, n, outcome, 10, at)
+
+    Repo.query!("UPDATE #{@attempts} SET test = 1 WHERE event_uuid = 'msg_health_4'")
+    window = [from: ~U[2026-01-02 10:30:00Z], to: ~U[2026-01-02 13:15:00Z]]
+    opts = [endpoint_id: endpoint] ++ window
+
+    assert {:ok, series} = AshHooks.EndpointHealth.series(Attempt, opts)
+
+    assert series == [
+             %{starts_at: ~U[2026-01-02 10:00:00Z], attempts: 2, succeeded: 1, failed: 1},
+             %{starts_at: ~U[2026-01-02 11:00:00Z], attempts: 1, succeeded: 1, failed: 0},
+             %{starts_at: ~U[2026-01-02 12:00:00Z], attempts: 0, succeeded: 0, failed: 0},
+             %{starts_at: ~U[2026-01-02 13:00:00Z], attempts: 1, succeeded: 0, failed: 1}
+           ]
+
+    assert {:ok, %{attempts: 4, failed: 2}} = AshHooks.EndpointHealth.stats(Attempt, opts)
+
+    assert {:ok, [%{attempts: 2}, %{attempts: 0}, _, _]} =
+             AshHooks.EndpointHealth.series(Attempt, opts ++ [test: false])
+
+    # Without an endpoint, the series covers every admitted attempt.
+    assert {:ok, [%{starts_at: ~U[2026-01-02 00:00:00Z], attempts: 5}]} =
+             AshHooks.EndpointHealth.series(Attempt, window ++ [bucket_seconds: 86_400])
+
+    # The default window is the last day, in 24 or 25 hourly buckets.
+    assert {:ok, day} = AshHooks.EndpointHealth.series(Attempt)
+    assert length(day) in 24..25
+
+    for {size, message} <- [{0, "positive"}, {1, "744 buckets"}] do
+      assert {:error, %Spark.Options.ValidationError{key: :bucket_seconds} = error} =
+               AshHooks.EndpointHealth.series(Attempt, opts ++ [bucket_seconds: size])
+
+      assert Exception.message(error) =~ message
+    end
+
+    assert {:error, :from_required} =
+             AshHooks.EndpointHealth.series(Attempt, to: ~U[2026-01-02 13:15:00Z])
+  end
+
   test "a disable always follows an EARLIER warning sweep — never the first observation" do
     failing = endpoint!()
     thin = endpoint!()
@@ -469,6 +596,13 @@ defmodule AshHooks.EndpointHealthTest do
     # and stats surfaces the read error
     assert {:error, %Ash.Error.Unknown{}} =
              AshHooks.EndpointHealth.stats(Attempt, endpoint_id: endpoint.id)
+
+    assert {:error, %Ash.Error.Unknown{}} =
+             AshHooks.EndpointHealth.stats_by_endpoint(Attempt,
+               endpoint_ids: [endpoint.id, other_endpoint.id]
+             )
+
+    assert {:error, %Ash.Error.Unknown{}} = AshHooks.EndpointHealth.series(Attempt)
 
     # the endpoints read itself failing is an error
     recreate_attempts!()

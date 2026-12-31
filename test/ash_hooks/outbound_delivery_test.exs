@@ -429,6 +429,7 @@ defmodule AshHooks.OutboundDeliveryTest do
       assert Info.action(Delivery, :release_enqueue).type == :update
       assert Info.action(Delivery, :mark_disable_pending).type == :update
       assert Info.action(Delivery, :finalize_disable).type == :update
+      assert Info.action(Delivery, :expire_capture).type == :update
     end
 
     test ":prune is a no-input destroy" do

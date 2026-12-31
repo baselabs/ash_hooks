@@ -290,6 +290,30 @@ for {module, sqlite?, host?} <- [
       end
     end
 
+    test "fetch_payload reads verified bytes from the host's store", f do
+      row = admit(f, Cases.endpoint(f, secret_ref: native_ref()))
+      opts = [tenant: @tenant, authorize?: false]
+
+      assert {:ok, body} = Delivery.fetch_payload(f.delivery, row.id, opts)
+      assert TestPayload.body(body) == "body"
+      assert_context(:fetch, row, :delivery)
+      ref = row.payload_ref
+
+      assert Delivery.fetch_payload(f.delivery, row.id, Keyword.put(opts, :tenant, "tenant-b")) ==
+               {:error, :not_found}
+
+      refute_received {:fetch, ^ref, _}
+
+      for {fault, reason} <- [
+            {"unavailable", :payload_custody_unavailable},
+            {"mismatch", :payload_custody_mismatch},
+            {"missing", :payload_custody_missing}
+          ] do
+        damage(f, row, fault)
+        assert Delivery.fetch_payload(f.delivery, row.id, opts) == {:error, reason}
+      end
+    end
+
     test "resend and missing-row replay preserve scope and the signed body", f do
       endpoint = Cases.endpoint(f, url: HttpReceiver.url(), secret_ref: native_ref())
       row = admit(f, endpoint)

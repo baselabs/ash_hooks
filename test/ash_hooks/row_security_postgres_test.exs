@@ -195,6 +195,17 @@ defmodule AshHooks.RowSecurityPostgresTest do
     end
 
     @tag configuration: configuration
+    test "a stored body is read within its tenant and policies with #{configuration} reads",
+         context do
+      Cases.payload_reads(context)
+    end
+
+    @tag configuration: configuration
+    test "captured text expires within its tenant with #{configuration} reads", context do
+      Cases.capture_expiry(context)
+    end
+
+    @tag configuration: configuration
     test "health sweeps use the system read with #{configuration} reads", context do
       Cases.policy_history_sweep(context)
     end

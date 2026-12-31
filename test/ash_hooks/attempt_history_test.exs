@@ -133,6 +133,46 @@ defmodule AshHooks.AttemptHistoryTest do
     end
   end
 
+  defmodule HiddenBodyDelivery do
+    @moduledoc false
+    use Ash.Resource,
+      domain: AshHooks.AttemptHistoryTest.Domain,
+      data_layer: AshSqlite.DataLayer,
+      authorizers: [Ash.Policy.Authorizer],
+      extensions: [AshHooks.OutboundDelivery]
+
+    sqlite do
+      table("attempt_history_deliveries")
+      repo(AshHooks.AttemptHistoryTest.Repo)
+    end
+
+    attributes do
+      timestamps()
+    end
+
+    actions do
+      defaults([:read])
+    end
+
+    policies do
+      policy always() do
+        authorize_if(always())
+      end
+    end
+
+    field_policies do
+      private_fields :include
+
+      field_policy :payload do
+        authorize_if(actor_attribute_equals(:role, :support))
+      end
+
+      field_policy :* do
+        authorize_if(always())
+      end
+    end
+  end
+
   defmodule Attempt do
     @moduledoc false
     use Ash.Resource,
@@ -160,6 +200,7 @@ defmodule AshHooks.AttemptHistoryTest do
       resource(AshHooks.AttemptHistoryTest.Delivery)
       resource(AshHooks.AttemptHistoryTest.CompositeDelivery)
       resource(AshHooks.AttemptHistoryTest.NoTimestampsDelivery)
+      resource(AshHooks.AttemptHistoryTest.HiddenBodyDelivery)
       resource(AshHooks.AttemptHistoryTest.Attempt)
     end
   end
@@ -169,6 +210,8 @@ defmodule AshHooks.AttemptHistoryTest do
   alias Ash.Resource.Info, as: ResourceInfo
   alias AshHooks.Delivery, as: DeliveryRuntime
   alias AshHooks.Http.Bounded
+  alias AshHooks.PrimaryKey
+  alias AshHooks.ResponseCapture
   alias AshHooks.Test.{HttpReceiver, RealReceiver}
 
   @endpoints "attempt_history_endpoints"
@@ -723,6 +766,38 @@ defmodule AshHooks.AttemptHistoryTest do
       assert rows == []
     end
 
+    test "deliveries filter by webhook-id and response status" do
+      endpoint = endpoint!()
+
+      for {event_uuid, status} <- [
+            {"msg_code_200", 200},
+            {"msg_code_410", 410},
+            {"msg_code_500", 500},
+            {"msg_code_599", 599},
+            {"msg_code_none", nil}
+          ] do
+        row = pending_row!(endpoint, event_uuid)
+
+        Repo.query!("UPDATE #{@deliveries} SET response_status = ? WHERE id = ?", [status, row.id])
+      end
+
+      listed = fn opts ->
+        assert {:ok, %{records: rows}} = DeliveryRuntime.list(Delivery, opts)
+        rows |> Enum.map(& &1.event_uuid) |> Enum.sort()
+      end
+
+      assert listed.(event_uuid: "msg_code_410") == ["msg_code_410"]
+      assert listed.(event_uuid: "msg_code") == []
+      assert listed.(response_status: 410) == ["msg_code_410"]
+      assert listed.(response_status: 500..599) == ["msg_code_500", "msg_code_599"]
+      assert listed.(response_status: 599..500//-1) == ["msg_code_500", "msg_code_599"]
+      assert listed.(response_status: 410..500, event_uuid: "msg_code_500") == ["msg_code_500"]
+      assert length(listed.(response_status: nil)) == 5
+
+      assert {:error, %Spark.Options.ValidationError{key: :response_status}} =
+               DeliveryRuntime.list(Delivery, response_status: "5xx")
+    end
+
     test "keyset pagination walks deliveries newest-first" do
       endpoint = endpoint!()
 
@@ -1101,6 +1176,286 @@ defmodule AshHooks.AttemptHistoryTest do
         assert {:error, :invalid_cursor} = AshHooks.Delivery.list(Delivery, after: cursor)
         assert {:error, :invalid_cursor} = AshHooks.OutboundAttempt.list(Attempt, after: cursor)
       end
+    end
+  end
+
+  describe "fetch_payload/3" do
+    test "returns the exact stored bytes for an id, a key map, and an attempt's delivery_pk" do
+      body = <<"{ \"order\" : 1 }\n", 0, 255>>
+      endpoint = receiver_endpoint!()
+      row = pending_row!(endpoint, "msg_body", payload: body)
+      assert :ok = run!(endpoint, row)
+      [attempt] = attempts_for(row)
+
+      for key <- [row.id, %{id: row.id}, attempt.delivery_pk] do
+        assert DeliveryRuntime.fetch_payload(Delivery, key) == {:ok, body}
+      end
+
+      assert DeliveryRuntime.fetch_payload(Delivery, Ash.UUID.generate()) == {:error, :not_found}
+      assert DeliveryRuntime.fetch_payload(Delivery, "junk") == {:error, :invalid_primary_key}
+
+      assert DeliveryRuntime.fetch_payload(Delivery, %{event_uuid: "msg_body"}) ==
+               {:error, :primary_key_mismatch}
+
+      assert {:error, %Spark.Options.ValidationError{key: :action}} =
+               DeliveryRuntime.fetch_payload(Delivery, row.id, action: "read")
+    end
+
+    test "a composite key needs its key map" do
+      row = pending_row!(endpoint!(), "msg_composite_body")
+      [composite] = Ash.read!(CompositeDelivery, authorize?: false)
+
+      assert DeliveryRuntime.fetch_payload(CompositeDelivery, PrimaryKey.map(composite)) ==
+               {:ok, @payload}
+
+      assert DeliveryRuntime.fetch_payload(CompositeDelivery, row.id) ==
+               {:error, :primary_key_mismatch}
+    end
+
+    test "a field policy that hides the body refuses the read" do
+      row = pending_row!(endpoint!(), "msg_hidden_body")
+
+      assert DeliveryRuntime.fetch_payload(HiddenBodyDelivery, row.id, actor: %{role: :support}) ==
+               {:ok, @payload}
+
+      assert {:error, %Ash.Error.Forbidden{}} =
+               DeliveryRuntime.fetch_payload(HiddenBodyDelivery, row.id, actor: %{role: :viewer})
+    end
+  end
+
+  describe "captured text retention" do
+    @captured_at ~U[2026-01-02 03:04:05.000006Z]
+
+    defp expire(seconds) do
+      ResponseCapture.expire(Delivery,
+        endpoints: Endpoint,
+        attempts: Attempt,
+        now: DateTime.add(@captured_at, seconds, :second)
+      )
+    end
+
+    defp capturing_endpoint!(opts \\ []) do
+      receiver_endpoint!(
+        4,
+        Keyword.merge(
+          [
+            response_capture: true,
+            response_capture_retention_seconds: 3_600,
+            response_header_allowlist: ["x-request-id"]
+          ],
+          opts
+        )
+      )
+    end
+
+    defp sent!(endpoint, event_uuid) do
+      row = pending_row!(endpoint, event_uuid)
+      assert :ok = run!(endpoint, row)
+      at = DateTime.to_iso8601(@captured_at)
+      Repo.query!("UPDATE #{@attempts} SET attempted_at = ?", [at])
+      Repo.query!("UPDATE #{@deliveries} SET inserted_at = ?", [at])
+      row
+    end
+
+    defp store_disable!(row, status, history) do
+      Repo.query!(
+        "UPDATE #{@deliveries} SET status = ?, attempts = 1, response_status = 410, response_snippet = '410 json', endpoint_snapshot = ?, inserted_at = ? WHERE id = ?",
+        [
+          status,
+          Jason.encode!(%{
+            "endpoint_pk" => %{"id" => Ash.UUID.generate()},
+            "url" => "https://hooks.example.test/old",
+            "attempt_history" => history
+          }),
+          DateTime.to_iso8601(@captured_at),
+          row.id
+        ]
+      )
+    end
+
+    @history %{
+      "response_snippet" => "[captured] gone",
+      "response_headers" => %{"x-request-id" => "req-1"},
+      "latency_ms" => 12,
+      "signing_key_ref" => "hist-main"
+    }
+
+    test "the attempt loses its text at the end of the endpoint's period and keeps the rest" do
+      row = sent!(capturing_endpoint!(), "msg_expire")
+      [before] = attempts_for(row)
+      assert before.response_snippet == "[captured] {\"ok\": true}"
+
+      assert expire(3_599) == {:ok, %{attempts: 0, deliveries: 0}}
+      assert attempts_for(row) == [before]
+
+      assert expire(3_600) == {:ok, %{attempts: 1, deliveries: 0}}
+      [expired] = attempts_for(row)
+      assert {expired.response_snippet, expired.response_headers} == {nil, nil}
+
+      kept = [
+        :id,
+        :delivery_pk,
+        :outcome,
+        :reason,
+        :response_status,
+        :latency_ms,
+        :signing_key_ref,
+        :attempted_at
+      ]
+
+      assert Map.take(expired, kept) == Map.take(before, kept)
+      assert expire(3_600) == {:ok, %{attempts: 0, deliveries: 0}}
+    end
+
+    test "each endpoint's period applies, and a deleted endpoint uses 30 days" do
+      short = sent!(capturing_endpoint!(), "msg_short")
+      long = sent!(capturing_endpoint!(response_capture_retention_seconds: 5_184_000), "msg_long")
+      gone_endpoint = capturing_endpoint!()
+      gone = sent!(gone_endpoint, "msg_gone")
+      Repo.query!("DELETE FROM #{@endpoints} WHERE id = ?", [gone_endpoint.id])
+
+      text? = fn row -> hd(attempts_for(row)).response_snippet != nil end
+
+      assert expire(2_591_999) == {:ok, %{attempts: 1, deliveries: 0}}
+      assert Enum.map([short, long, gone], text?) == [false, true, true]
+      assert expire(2_592_000) == {:ok, %{attempts: 1, deliveries: 0}}
+      assert Enum.map([short, long, gone], text?) == [false, true, false]
+      assert expire(5_184_000) == {:ok, %{attempts: 1, deliveries: 0}}
+    end
+
+    test "a summary without receiver text stays" do
+      row = sent!(receiver_endpoint!(), "msg_summary")
+      Repo.query!("UPDATE #{@deliveries} SET response_snippet = '200 json'")
+
+      assert expire(315_360_000) == {:ok, %{attempts: 0, deliveries: 0}}
+      assert [%{response_snippet: "200 json token=application/json"}] = attempts_for(row)
+      assert Ash.get!(Delivery, row.id, authorize?: false).response_snippet == "200 json"
+    end
+
+    test "captured text on a delivery row expires with the period" do
+      row = sent!(capturing_endpoint!(), "msg_delivery_text")
+      Repo.query!("UPDATE #{@deliveries} SET response_snippet = '[captured] receiver text'")
+
+      assert expire(3_599) == {:ok, %{attempts: 0, deliveries: 0}}
+      assert expire(3_600) == {:ok, %{attempts: 1, deliveries: 1}}
+
+      assert %{response_snippet: nil, response_status: 200, status: :succeeded} =
+               Ash.get!(Delivery, row.id, authorize?: false)
+    end
+
+    test "every expired row is cleared when there are more than one page" do
+      endpoint = capturing_endpoint!()
+      at = DateTime.to_iso8601(@captured_at)
+
+      for n <- 1..251 do
+        Repo.query!(
+          "INSERT INTO #{@attempts} (id, delivery_pk, endpoint_id, event_uuid, event_type, attempt, outcome, response_snippet, attempted_at) VALUES (?, ?, ?, ?, 'order_paid', 1, 'succeeded', '[captured] x', ?)",
+          [
+            Ash.UUID.generate(),
+            Jason.encode!(%{"id" => Ash.UUID.generate()}),
+            endpoint.id,
+            "msg_page_#{n}",
+            at
+          ]
+        )
+      end
+
+      assert expire(3_600) == {:ok, %{attempts: 251, deliveries: 0}}
+    end
+
+    test "a 410 leaves its captured text on the attempt only" do
+      endpoint = capturing_endpoint!(status: 410, body: "{\"state\": \"gone for good\"}")
+      row = pending_row!(endpoint, "msg_410_text")
+      assert :ok = run!(endpoint, row)
+
+      assert [attempt] = attempts_for(row)
+      assert attempt.response_snippet == "[captured] {\"state\": \"gone for good\"}"
+      assert attempt.response_headers == %{"x-request-id" => "req-1"}
+
+      final = Ash.get!(Delivery, row.id, authorize?: false)
+      assert final.status == :dead_letter
+      assert final.endpoint_snapshot["url"] == endpoint.url
+      history = final.endpoint_snapshot["attempt_history"]
+      assert history["signing_key_ref"] == "hist-main"
+      refute Map.has_key?(history, "response_snippet")
+      refute Map.has_key?(history, "response_headers")
+      refute inspect(final) =~ "gone for good"
+    end
+
+    test "a finished 410 stored by an earlier version loses its copy on the first call" do
+      row = pending_row!(endpoint!(), "msg_410_stored")
+      store_disable!(row, "dead_letter", @history)
+
+      assert expire(1) == {:ok, %{attempts: 0, deliveries: 1}}
+
+      final = Ash.get!(Delivery, row.id, authorize?: false)
+      assert final.endpoint_snapshot["url"] == "https://hooks.example.test/old"
+
+      assert final.endpoint_snapshot["attempt_history"] ==
+               %{"latency_ms" => 12, "signing_key_ref" => "hist-main"}
+
+      assert {final.status, final.response_snippet} == {:dead_letter, "410 json"}
+      assert expire(1) == {:ok, %{attempts: 0, deliveries: 0}}
+    end
+
+    test "an unfinished 410 keeps its text until the period ends" do
+      endpoint = capturing_endpoint!()
+      row = pending_row!(endpoint, "msg_410_pending")
+      store_disable!(row, "disable_pending", @history)
+
+      assert expire(3_599) == {:ok, %{attempts: 0, deliveries: 0}}
+      assert expire(3_600) == {:ok, %{attempts: 0, deliveries: 1}}
+
+      pending = Ash.get!(Delivery, row.id, authorize?: false)
+      assert pending.status == :disable_pending
+      refute inspect(pending.endpoint_snapshot) =~ "gone"
+
+      assert :ok = run!(endpoint, row)
+      assert [%{response_snippet: "410 json", response_headers: nil}] = attempts_for(row)
+    end
+
+    test "a recovered 410 records when its response arrived" do
+      endpoint = capturing_endpoint!()
+      row = pending_row!(endpoint, "msg_410_recovered")
+      at = DateTime.to_iso8601(@captured_at)
+      store_disable!(row, "disable_pending", Map.put(@history, "attempted_at", at))
+
+      assert :ok = run!(endpoint, row)
+      assert [%{attempted_at: @captured_at} = attempt] = attempts_for(row)
+      assert attempt.response_snippet == "[captured] gone"
+      assert expire(3_600) == {:ok, %{attempts: 1, deliveries: 0}}
+    end
+
+    test "a failed write or read returns the error and the next call finishes" do
+      row = sent!(capturing_endpoint!(), "msg_expire_error")
+      Repo.query!("UPDATE #{@deliveries} SET response_snippet = '[captured] receiver text'")
+
+      for table <- [@attempts, @deliveries] do
+        Repo.query!(
+          "CREATE TRIGGER expiry_abort BEFORE UPDATE ON #{table} BEGIN SELECT RAISE(ABORT, 'kept'); END"
+        )
+
+        assert {:error, error} = expire(3_600)
+        assert is_exception(error)
+        Repo.query!("DROP TRIGGER expiry_abort")
+      end
+
+      # The attempt was cleared by the call that stopped at the delivery.
+      assert expire(3_600) == {:ok, %{attempts: 0, deliveries: 1}}
+      assert [%{response_snippet: nil}] = attempts_for(row)
+
+      Repo.query!("ALTER TABLE #{@endpoints} RENAME TO hidden_endpoints")
+      assert {:error, %Ash.Error.Unknown{}} = expire(3_600)
+      Repo.query!("ALTER TABLE hidden_endpoints RENAME TO #{@endpoints}")
+
+      assert {:error, %Spark.Options.ValidationError{key: :attempts}} =
+               ResponseCapture.expire(Delivery, endpoints: Endpoint)
+
+      assert {:error, %AshHooks.Errors.Unknown.UnknownError{}} =
+               ResponseCapture.expire(NoTimestampsDelivery,
+                 endpoints: Endpoint,
+                 attempts: Attempt
+               )
     end
   end
 
