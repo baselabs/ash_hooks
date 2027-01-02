@@ -158,7 +158,8 @@ defmodule AshHooks.Test.InboundSourceCases do
   import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1]
   alias Ash.DataLayer.Ets
-  alias AshHooks.Errors.Invalid.RolledUnderneath
+  alias AshHooks.Custody.PublicKey
+  alias AshHooks.Errors.Invalid.{KeyKindMismatch, RolledUnderneath}
   alias AshHooks.Errors.Invalid.UnknownSource
   alias AshHooks.Errors.Unknown.KeyUnavailable
   alias AshHooks.{InboundSource, Ingress, KeyRegistry, Signing}
@@ -167,6 +168,7 @@ defmodule AshHooks.Test.InboundSourceCases do
   alias AshHooks.Test.{
     AnswerCustodian,
     CustodySigningCases,
+    EndpointBoundProvider,
     KeyIssuingCases,
     KeyLifecycleHookCases,
     KeyRegistryCases,
@@ -361,7 +363,7 @@ defmodule AshHooks.Test.InboundSourceCases do
           {{:legacy_hmac, :sha256}, 20}
         ] do
       raw = :crypto.strong_rand_bytes(24) |> Base.encode64()
-      previous = :crypto.strong_rand_bytes(32)
+      previous = :crypto.strong_rand_bytes(24) |> Base.encode64()
       assert byte_size(raw) == 32
 
       assert {:ok, row} =
@@ -373,10 +375,7 @@ defmodule AshHooks.Test.InboundSourceCases do
                  previous_retires_at: DateTime.add(DateTime.utc_now(), 60)
                )
 
-      for {ref, bytes} <- [{row.secret_ref, raw}, {row.previous_secret_ref, previous}] do
-        signature = :crypto.mac(:hmac, :sha256, bytes, "{}")
-        assert :ok = ctx.custodian.verify(ref, Integer.to_string(tenant), kind, "{}", signature)
-      end
+      assert_source_bytes(ctx, row, kind, raw, previous)
     end
 
     assert {:ok, rolled, disclosure} =
@@ -386,7 +385,40 @@ defmodule AshHooks.Test.InboundSourceCases do
     assert :ok = ctx.custodian.destroy(rolled.secret_ref, "17")
     assert {:ok, _, replacement} = InboundSource.recover_secret(rolled, tenant: 17, kind: @kind)
     assert {:ok, :hmac_secret, _} = VendorKeyFormat.decode(replacement)
+    assert_raw_source_seeds(ctx)
+    assert_vendor_public_pins(ctx)
+  end
 
+  defp assert_source_bytes(ctx, row, kind, current, previous) do
+    for {ref, bytes} <- [{row.secret_ref, current}, {row.previous_secret_ref, previous}] do
+      signature = :crypto.mac(:hmac, :sha256, bytes, "{}")
+
+      assert :ok =
+               ctx.custodian.verify(ref, Integer.to_string(row.tenant_id), kind, "{}", signature)
+    end
+  end
+
+  defp assert_raw_source_seeds(ctx) do
+    kind = {:standard_webhooks, :v1a}
+    seed = :crypto.strong_rand_bytes(24) |> Base.encode64()
+    previous = :crypto.strong_rand_bytes(24) |> Base.encode64()
+
+    assert {:ok, row} =
+             create(ctx,
+               tenant: 23,
+               material: seed,
+               kind: kind,
+               previous: previous,
+               previous_retires_at: DateTime.add(DateTime.utc_now(), 60)
+             )
+
+    for {ref, bytes} <- [{row.secret_ref, seed}, {row.previous_secret_ref, previous}] do
+      {public, _} = :crypto.generate_key(:eddsa, :ed25519, bytes)
+      assert {:ok, ^public} = ctx.custodian.public_key(ref, "23", kind)
+    end
+  end
+
+  defp assert_vendor_public_pins(ctx) do
     attrs = %{attrs() | provider: :endpoint_bound}
     {public, secret} = endpoint_bound_pair()
     {other, _} = endpoint_bound_pair()
@@ -410,13 +442,10 @@ defmodule AshHooks.Test.InboundSourceCases do
     assert updated.public_key == [other, public]
     {body, headers} = endpoint_bound_request(secret, "endpoint-a")
 
-    assert {:ok, key} =
-             AshHooks.Custody.PublicKey.new(updated.public_key, updated.public_key_kind)
+    assert {:ok, key} = PublicKey.new(updated.public_key, updated.public_key_kind)
+    assert :ok = EndpointBoundProvider.verify_signature(body, %{headers: headers}, key)
 
-    assert :ok =
-             AshHooks.Test.EndpointBoundProvider.verify_signature(body, %{headers: headers}, key)
-
-    assert {:error, %AshHooks.Errors.Invalid.KeyKindMismatch{}} =
+    assert {:error, %KeyKindMismatch{}} =
              InboundSource.register_public_key(
                pin,
                VendorKeyFormat.invalid_checksum(vendor_public),
@@ -433,6 +462,34 @@ defmodule AshHooks.Test.InboundSourceCases do
              )
 
     assert v1a.public_key == public
+
+    assert {:ok, pin} =
+             InboundSource.register_public_key(v1a, vendor_public, tenant: 22, kind: kind)
+
+    assert pin.public_key == public
+
+    assert {:ok, direct} =
+             Ash.update(
+               pin,
+               %{public_key: vendor_other, public_key_kind: {:standard_webhooks, :v1a}},
+               action: :register_public_key,
+               tenant: 22,
+               authorize?: false
+             )
+
+    assert direct.public_key == other
+
+    args = %{public_key: VendorKeyFormat.invalid_checksum(vendor_other), public_key_kind: kind}
+
+    assert {:error, error} =
+             Ash.update(direct, args, action: :register_public_key, tenant: 22, authorize?: false)
+
+    refute inspect(error) =~ args.public_key
+    assert Ash.get!(ctx.source, direct.id, tenant: 22, authorize?: false).public_key == other
+
+    bytes = Base.decode64!(first)
+    assert {:ok, raw} = create(ctx, tenant: 24, public_key: bytes, kind: :ed25519)
+    assert raw.public_key == bytes
   end
 
   def creation(ctx) do

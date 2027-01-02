@@ -193,6 +193,14 @@ AshHooks.Delivery.list(MyApp.OutboundDelivery, after: 20)
   reading owner state before retrying. Follow the
   [key custody guide](documentation/how-to/key-custody.md).
 
+## Use the vendor key format at the encoding boundary
+
+- Declare the format on the resource. Store references in lifecycle fields
+  and pass decoded bytes to inbound `material:` and `previous:`.
+- Use `AshHooks.Signing.decode_key/2` to import a vendor key as bytes. Convert
+  vendor keys before handing them to stock Standard Webhooks libraries. See
+  [Declare a vendor key format](documentation/how-to/declare-a-vendor-key-format.md).
+
 ## Keep resource and network boundaries explicit
 
 - Use compatible attribute tenancy on every resource touched, including

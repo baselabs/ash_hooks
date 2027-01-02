@@ -20,6 +20,7 @@ defmodule AshHooks.Custody.PublicKey do
   RSA padding, and ECDSA curve as well as the key family.
   """
 
+  alias AshHooks.KeyFormat
   alias AshHooks.Provider.Signature.Key
   alias AshHooks.Signing
 
@@ -74,6 +75,28 @@ defmodule AshHooks.Custody.PublicKey do
   def new(key, kind) do
     pin = %__MODULE__{kind: kind, key: key}
     with {:ok, _} <- decode(pin, algorithm(kind)), do: {:ok, pin}
+  end
+
+  @doc false
+  @spec new(term(), term(), module() | nil) :: {:ok, t()} | {:error, struct()}
+  def new(key, kind, nil), do: new(key, kind)
+
+  def new(keys, {:standard_webhooks, :v2a, _} = kind, format) when length(keys) in 1..8,
+    do: new(Enum.map(keys, &normalize_standard(&1, format)), kind)
+
+  def new(key, {:standard_webhooks, :v2a, _} = kind, format),
+    do: new(normalize_standard(key, format), kind)
+
+  def new(key, {:standard_webhooks, :v1a} = kind, format),
+    do: new(normalize_standard(key, format), kind)
+
+  def new(key, kind, _format), do: new(key, kind)
+
+  defp normalize_standard(value, format) do
+    case KeyFormat.decode(value, format, :prefixed) do
+      {:ok, :ed25519_public, key} -> KeyFormat.standard_key(:ed25519_public, key)
+      _ -> nil
+    end
   end
 
   @doc false

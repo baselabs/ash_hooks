@@ -590,6 +590,40 @@ defmodule AshHooks.DocumentationContentTest do
     end
   end
 
+  test "the vendor key format guide configures an endpoint and converts issued keys" do
+    name = "vendor-key-format-module"
+    namespace = Docs.namespace(name)
+
+    quote do
+      defmodule unquote(namespace) do
+        unquote(Docs.ast(name))
+
+        defmodule MyApp.WebhookEndpoint do
+          use Ash.Resource,
+            domain: nil,
+            validate_domain_inclusion?: false,
+            data_layer: Ash.DataLayer.Ets,
+            extensions: [AshHooks.Endpoint]
+
+          unquote(Docs.ast("vendor-key-format-endpoint"))
+        end
+      end
+    end
+    |> Docs.lexical()
+    |> Code.compile_quoted()
+
+    format = Module.concat([namespace, MyApp, WebhookKeyFormat])
+    endpoint = Module.concat([namespace, MyApp, WebhookEndpoint])
+    assert Spark.Dsl.Extension.get_opt(endpoint, [:endpoint], :key_format) == format
+
+    issued_key = Signing.generate_secret(32, key_format: format)
+    {_, binding} = Docs.eval("vendor-key-format-convert", namespace, issued_key: issued_key)
+    assert "whsec_" <> _ = binding[:standard_key]
+    assert {:ok, :hmac_secret, bytes} = Signing.decode_key(binding[:standard_key])
+    assert {:ok, :hmac_secret, ^bytes} = Signing.decode_key(issued_key, key_format: format)
+    Docs.completed!([name, "vendor-key-format-endpoint"])
+  end
+
   test "the host v2a signer and direct verification examples agree on the endpoint ID" do
     name = "sign-endpoint-bound-digest"
     namespace = Docs.namespace(name)

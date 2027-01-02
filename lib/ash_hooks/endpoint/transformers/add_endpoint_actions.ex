@@ -15,7 +15,7 @@ defmodule AshHooks.Endpoint.Transformers.AddEndpointActions do
   alias Ash.Resource.Change.Builtins
   alias Ash.Resource.Info
   alias AshHooks.KeyLifecycle
-  alias AshHooks.KeyLifecycle.Actions
+  alias AshHooks.KeyLifecycle.{Actions, ReferenceGuard}
   alias Spark.Dsl.{Extension, Transformer}
 
   def before?(Ash.Resource.Transformers.DefaultAccept), do: true
@@ -107,7 +107,8 @@ defmodule AshHooks.Endpoint.Transformers.AddEndpointActions do
     with {:ok, change} <-
            Builder.build_action_change(Builtins.set_attribute(switch, disabled_value)),
          {:ok, dsl_state} <- add_all(dsl_state, lifecycle ++ warning ++ custody),
-         {:ok, dsl_state} <- custody_create_guard(dsl_state) do
+         {:ok, dsl_state} <- custody_create_guard(dsl_state),
+         {:ok, dsl_state} <- ReferenceGuard.inject(dsl_state) do
       changes =
         if warning == [],
           do: [change],

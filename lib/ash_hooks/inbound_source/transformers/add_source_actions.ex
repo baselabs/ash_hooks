@@ -9,7 +9,7 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceActions do
   alias Ash.Resource.Change.Builtins
   alias AshHooks.InboundSource.Changes.RegisterPublicKey
   alias AshHooks.InboundSource.VerifiedEnrollment
-  alias AshHooks.KeyLifecycle.Actions
+  alias AshHooks.KeyLifecycle.{Actions, ReferenceGuard}
   alias AshHooks.VerificationKeys.Source, as: RemoteSource
   alias Spark.Dsl.Transformer
   import Ash.Expr, only: [arg: 1, expr: 1]
@@ -93,9 +93,11 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceActions do
 
     state = Enum.reduce(actions, state, &Transformer.add_entity(&2, [:actions], &1))
 
-    Builder.add_change(state, {AshHooks.Endpoint.Changes.RequireIssuedKeys, source?: true},
-      on: [:create, :update]
-    )
+    with {:ok, state} <-
+           Builder.add_change(state, {AshHooks.Endpoint.Changes.RequireIssuedKeys, source?: true},
+             on: [:create, :update]
+           ),
+         do: ReferenceGuard.inject(state)
   end
 
   defp switch(name, value, verified?) do

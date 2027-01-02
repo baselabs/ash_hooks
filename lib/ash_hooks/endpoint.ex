@@ -37,7 +37,8 @@ defmodule AshHooks.Endpoint do
   secret references (`secret_ref` required,
   `previous_secret_ref` / `legacy_secret_ref` / `legacy_previous_secret_ref`
   for rotation and the legacy envelope). All four are
-  `AshHooks.Endpoint.SecretRef`.
+  `AshHooks.Endpoint.SecretRef`. To issue keys with a vendor prefix, configure
+  `key_format` as described in [Declare a vendor key format](declare-a-vendor-key-format.md).
 
   The type rejects secret-shaped literals
   (`whsec_` / `whsk_` / `whpk_` prefixed material) at cast, on every write
@@ -273,8 +274,9 @@ defmodule AshHooks.Endpoint do
   Standard slots generate `{:standard_webhooks, :v1}` or
   `{:standard_webhooks, :v1a}`. Material uses the signing API's wire encoding.
 
-  Generation returns `{:ok, endpoint, disclosure}`: a `whsec_` secret for v1,
-  or the `whpk_` public half for v1a. Import returns `{:ok, endpoint}`.
+  Generation returns `{:ok, endpoint, disclosure}` with a v1 secret or the
+  v1a public half. By default the encodings are `whsec_` and `whpk_`.
+  A declared `key_format` sets the disclosed encoding. Import returns `{:ok, endpoint}`.
   Disclosure is returned once and is never persisted or emitted as telemetry.
   Options: `:action` (the resource's primary create action by default), `:tenant`
   and `:now`. Pass caller authorization options for the selected create action.
@@ -520,6 +522,11 @@ defmodule AshHooks.Endpoint do
           doc:
             "Opaque-key custodian implementing AshHooks.Custody. Requires key_lifecycle :on and key_registry. Injects per-slot kind markers; migrate them before enabling. Create with create_with_key/3, roll with material: or generate:, recover disclosures with reissue_secret/2, and migrate byte slots with adopt_keys/2. Issuing operations refuse enclosing transactions."
         ],
+        key_format: [
+          type: :module,
+          doc:
+            "AshHooks.KeyFormat module for Standard Webhooks key disclosures, imports and byte resolvers. The legacy slot uses raw bytes."
+        ],
         custody_tenant_key: [
           type: :mfa,
           doc:
@@ -709,6 +716,7 @@ defmodule AshHooks.Endpoint do
     verifiers: [
       AshHooks.KeyLifecycle.Hooks,
       AshHooks.Verifiers.InjectedAttributes,
+      AshHooks.Verifiers.KeyFormat,
       AshHooks.Endpoint.Verifiers.Custody,
       AshHooks.Endpoint.Verifiers.Signer,
       AshHooks.Endpoint.Verifiers.Overlap,

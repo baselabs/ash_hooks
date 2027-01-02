@@ -9,12 +9,13 @@ defmodule AshHooks.KeyLifecycle.Transaction do
   alias Ash.Resource.Info
   alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.Errors.Unknown.{CommitUnknown, UnknownError}
-  alias AshHooks.KeyLifecycle.Hooks
+  alias AshHooks.KeyLifecycle.{Hooks, ReferenceGuard}
   alias AshHooks.KeyRegistry.Storage
   alias AshHooks.{Phase, PrimaryKey, Tenancy}
 
   def options(resource, opts) do
     with {:ok, opts} <- Phase.validate_read_options(opts),
+         :ok <- ReferenceGuard.check_options(resource, opts),
          {:ok, tenant} <- Phase.read_tenant(resource, opts),
          {:ok, tenant} <- Tenancy.resolve(resources(resource), tenant) do
       {:ok, Keyword.put(opts, :tenant, tenant)}

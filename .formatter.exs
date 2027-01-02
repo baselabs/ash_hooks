@@ -58,6 +58,7 @@ spark_locals_without_parens = [
   issue_timeout: 1,
   issuer: 1,
   json_decoder: 1,
+  key_format: 1,
   key_lifecycle: 1,
   key_registry: 1,
   lease_seconds: 1,

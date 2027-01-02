@@ -26,6 +26,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   [Sign endpoint-bound webhooks](documentation/how-to/sign-with-a-host.md#sign-endpoint-bound-standard-webhooks-with-v2a)
   and [Configure inbound sources](documentation/how-to/configure-inbound-sources.md#pin-an-endpoint-bound-public-key).
 
+- Endpoint and inbound source resources can declare a vendor key format for
+  Standard Webhooks. Existing Standard Webhooks encodings remain accepted.
+  See [Declare a vendor key format](documentation/how-to/declare-a-vendor-key-format.md).
+
 ## [4.6.0] - 2026-12-31
 
 ### Changed

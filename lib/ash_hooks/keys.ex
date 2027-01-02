@@ -7,8 +7,8 @@ defmodule AshHooks.Keys do
   alias Ash.Resource.Info
   alias AshHooks.Custody.PublicKey
   alias AshHooks.Errors.Invalid.RolledUnderneath
-  alias AshHooks.{KeyIssuing, KeyLifecycle, Phase, PrimaryKey}
-  alias AshHooks.KeyLifecycle.{Recovery, Transaction}
+  alias AshHooks.{KeyFormat, KeyIssuing, KeyLifecycle, Phase, PrimaryKey}
+  alias AshHooks.KeyLifecycle.{Recovery, ReferenceGuard, Transaction}
   alias AshHooks.KeyRegistry.{Storage, Transitions}
   alias Spark.Dsl.Extension
 
@@ -239,7 +239,7 @@ defmodule AshHooks.Keys do
       slot = if field in [:secret_ref, :previous_secret_ref], do: :standard, else: :legacy
 
       with {:ok, material} <- resolve_byte(owner, Map.fetch!(owner, field), opts),
-           {:ok, spec, nil} <- decode(material, slot) do
+           {:ok, spec, nil} <- decode(material, slot, owner.__struct__) do
         {:cont, {:ok, specs ++ [%{spec | field: field, kind_field: kind_field}]}}
       else
         error -> {:halt, error}
@@ -288,7 +288,8 @@ defmodule AshHooks.Keys do
     with :ok <- Phase.outside_transaction(resource),
          {:ok, opts} <- Transaction.options(resource, opts),
          :ok <- require_custody(resource),
-         {:ok, specs, disclosure} <- create_specs(resource, opts) do
+         :ok <- ReferenceGuard.check_create(resource, attrs),
+         {:ok, specs, disclosure, opts} <- create_specs(resource, opts) do
       resource
       |> create_with_specs(attrs, specs, opts)
       |> disclose(disclosure)
@@ -310,13 +311,13 @@ defmodule AshHooks.Keys do
   defp create_specs(resource, opts) do
     if Storage.section(resource) == :inbound_source do
       with :ok <- check_source_pin_options(opts),
-           {:ok, specs, disclosure} <- source_current(opts),
-           {:ok, previous} <- source_previous(opts, specs) do
-        {:ok, specs ++ previous, disclosure}
+           {:ok, specs, disclosure, opts} <- source_current(resource, opts),
+           {:ok, previous} <- source_previous(resource, opts, specs) do
+        {:ok, specs ++ previous, disclosure, opts}
       end
     else
       with {:ok, spec, disclosure} <- input(opts, :standard, resource),
-           do: {:ok, [spec], disclosure}
+           do: {:ok, [spec], disclosure, opts}
     end
   end
 
@@ -339,31 +340,33 @@ defmodule AshHooks.Keys do
     end
   end
 
-  defp source_current(opts) do
+  defp source_current(resource, opts) do
     if not is_nil(opts[:public_key]) and
          not Enum.any?([:generate, :material, :new_secret_ref], &Keyword.has_key?(opts, &1)) do
-      with {:ok, _pin} <- PublicKey.new(opts[:public_key], opts[:kind]),
-           do: {:ok, [], nil}
+      with {:ok, pin} <-
+             PublicKey.new(opts[:public_key], opts[:kind], Storage.option(resource, :key_format)),
+           do: {:ok, [], nil, Keyword.put(opts, :public_key, pin.key)}
     else
-      with {:ok, spec, disclosure} <- source_input(opts), do: {:ok, [spec], disclosure}
+      with {:ok, spec, disclosure} <- source_input(resource, opts),
+           do: {:ok, [spec], disclosure, opts}
     end
   end
 
-  defp source_previous(opts, current) do
+  defp source_previous(resource, opts, current) do
     if Keyword.has_key?(opts, :previous),
-      do: previous_spec(opts, current, opts[:previous_retires_at]),
+      do: previous_spec(resource, opts, current, opts[:previous_retires_at]),
       else: {:ok, []}
   end
 
-  defp previous_spec(opts, current, %DateTime{}) do
+  defp previous_spec(resource, opts, current, %DateTime{}) do
     kind = Keyword.get(opts, :previous_kind, previous_kind(current))
 
-    with {:ok, spec, nil} <- source_input(material: opts[:previous], kind: kind),
+    with {:ok, spec, nil} <- source_input(resource, material: opts[:previous], kind: kind),
          do: {:ok, [%{spec | field: :previous_secret_ref, kind_field: :previous_secret_kind}]}
   end
 
-  defp previous_spec(_opts, _current, nil), do: {:error, :previous_secret_undated}
-  defp previous_spec(_opts, _current, _invalid), do: {:error, :invalid_retirement_time}
+  defp previous_spec(_resource, _opts, _current, nil), do: {:error, :previous_secret_undated}
+  defp previous_spec(_resource, _opts, _current, _invalid), do: {:error, :invalid_retirement_time}
   defp previous_kind([spec]), do: spec.kind
   defp previous_kind([]), do: nil
 
@@ -425,23 +428,23 @@ defmodule AshHooks.Keys do
 
   defp input(opts, slot, resource) do
     if Storage.section(resource) == :inbound_source do
-      source_input(opts)
+      source_input(resource, opts)
     else
       case Enum.filter([:generate, :material, :new_secret_ref], &Keyword.has_key?(opts, &1)) do
-        [:generate] -> generate(opts[:generate], slot)
-        [:material] -> decode(opts[:material], slot)
+        [:generate] -> generate_for_slot(opts[:generate], slot, resource)
+        [:material] -> decode(opts[:material], slot, resource)
         _ -> {:error, :key_input_required}
       end
     end
   end
 
-  defp source_input(opts) do
+  defp source_input(resource, opts) do
     case Enum.filter(
            [:generate, :material, :new_secret_ref, :public_key],
            &Keyword.has_key?(opts, &1)
          ) do
       [:generate] ->
-        source_generate(opts[:generate])
+        source_generate(opts[:generate], resource)
 
       [:material] ->
         if source_kind?(opts[:kind]) and is_binary(opts[:material]) and opts[:material] != "",
@@ -458,19 +461,24 @@ defmodule AshHooks.Keys do
   defp source_kind?({:legacy_hmac, :sha256}), do: true
   defp source_kind?(_), do: false
 
-  defp source_generate({:standard_webhooks, :v1} = kind), do: generate(kind, :standard)
-  defp source_generate(_), do: {:error, :kind_not_allowed}
+  defp source_generate({:standard_webhooks, :v1} = kind, resource),
+    do: generate_for_slot(kind, :standard, resource)
+
+  defp source_generate(_kind, _resource), do: {:error, :kind_not_allowed}
 
   defp generate(kind, slot, resource) do
     if Storage.section(resource) == :inbound_source,
-      do: source_generate(kind),
-      else: generate(kind, slot)
+      do: source_generate(kind, resource),
+      else: generate_for_slot(kind, slot, resource)
   end
 
-  defp generate(kind, slot) do
+  defp generate_for_slot(kind, slot, resource) do
     if allowed?(kind, slot) do
       material = :crypto.strong_rand_bytes(32)
-      {:ok, spec(slot, kind, material), disclosure(kind, material)}
+      format = Storage.option(resource, :key_format)
+
+      with {:ok, key} <- disclosure(kind, material, format),
+           do: {:ok, spec(slot, kind, material), key}
     else
       {:error, :kind_not_allowed}
     end
@@ -480,47 +488,38 @@ defmodule AshHooks.Keys do
   defp allowed?({:legacy_hmac, :sha256}, :legacy), do: true
   defp allowed?(_kind, _slot), do: false
 
-  defp decode(material, :legacy) when is_binary(material) and material != "",
+  defp decode(material, :legacy, _resource) when is_binary(material) and material != "",
     do: {:ok, spec(:legacy, {:legacy_hmac, :sha256}, material), nil}
 
-  defp decode("whsk_" <> encoded, :standard),
-    do: decode_spec(encoded, {:standard_webhooks, :v1a})
+  defp decode(value, :standard, resource) do
+    case KeyFormat.decode(value, Storage.option(resource, :key_format)) do
+      {:ok, :hmac_secret, bytes} ->
+        {:ok, spec(:standard, {:standard_webhooks, :v1}, bytes), nil}
 
-  defp decode("whsec_" <> encoded, :standard),
-    do: decode_spec(encoded, {:standard_webhooks, :v1})
+      {:ok, :ed25519_private, bytes} ->
+        {:ok, spec(:standard, {:standard_webhooks, :v1a}, bytes), nil}
 
-  defp decode(encoded, :standard) when is_binary(encoded),
-    do: decode_spec(encoded, {:standard_webhooks, :v1})
-
-  defp decode(_material, _slot), do: {:error, :invalid_material}
-
-  defp decode_spec(encoded, kind) do
-    result =
-      case Base.decode64(encoded) do
-        :error -> Base.decode64(encoded, padding: false)
-        result -> result
-      end
-
-    case result do
-      {:ok, material} -> {:ok, spec(:standard, kind, material), nil}
-      :error -> {:error, :invalid_material}
+      _ ->
+        {:error, :invalid_material}
     end
   end
+
+  defp decode(_material, :legacy, _resource), do: {:error, :invalid_material}
 
   defp spec(slot, kind, material) do
     fields = KeyLifecycle.fields(slot)
     %{field: fields.ref, kind_field: fields.kind, kind: kind, material: material}
   end
 
-  defp disclosure({:standard_webhooks, :v1}, material),
-    do: "whsec_" <> Base.encode64(material)
+  defp disclosure({:standard_webhooks, :v1}, material, format),
+    do: KeyFormat.encode(:hmac_secret, material, format)
 
-  defp disclosure({:standard_webhooks, :v1a}, material) do
+  defp disclosure({:standard_webhooks, :v1a}, material, format) do
     {public, _} = :crypto.generate_key(:eddsa, :ed25519, material)
-    "whpk_" <> Base.encode64(public)
+    KeyFormat.encode(:ed25519_public, public, format)
   end
 
-  defp disclosure({:legacy_hmac, :sha256}, material), do: material
+  defp disclosure({:legacy_hmac, :sha256}, material, _format), do: {:ok, material}
 
   defp disclose({:ok, row}, nil), do: {:ok, row}
   defp disclose({:ok, row}, disclosure), do: {:ok, row, disclosure}

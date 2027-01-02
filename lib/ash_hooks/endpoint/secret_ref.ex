@@ -9,6 +9,8 @@ defmodule AshHooks.Endpoint.SecretRef do
   Input casting rejects empty references and values beginning with `whsec_`,
   `whsk_`, or `whpk_`, the Standard Webhooks key encodings. The same check
   applies to package actions and consumer actions that accept this type.
+  Endpoint and inbound source actions also reject the configured vendor
+  prefixes, including on host-declared string reference fields.
 
   Other nonempty binaries are references. The type cannot recognize arbitrary
   unprefixed secret material; applications must store only identifiers that
@@ -17,7 +19,12 @@ defmodule AshHooks.Endpoint.SecretRef do
 
   use Ash.Type
 
-  @secret_prefixes ~w(whsec_ whsk_ whpk_)
+  alias Ash.Error.Changes.InvalidAttribute
+  alias AshHooks.KeyFormat
+
+  @doc false
+  def material_error,
+    do: "secret material belongs in the consumer-side store. Provide a secret REFERENCE"
 
   @impl true
   def storage_type(_), do: :text
@@ -33,9 +40,8 @@ defmodule AshHooks.Endpoint.SecretRef do
         {:error,
          "must be a non-empty secret REFERENCE; an empty reference cannot resolve a secret"}
 
-      Enum.any?(@secret_prefixes, &String.starts_with?(value, &1)) ->
-        {:error,
-         "must be a secret REFERENCE, not secret material: store the consumer-side key that resolves the secret, never the secret itself"}
+      String.starts_with?(value, standard_prefixes()) ->
+        {:error, InvalidAttribute.exception(message: material_error())}
 
       true ->
         {:ok, value}
@@ -44,6 +50,11 @@ defmodule AshHooks.Endpoint.SecretRef do
 
   def cast_input(_value, _constraints),
     do: {:error, "must be a non-empty binary secret reference"}
+
+  defp standard_prefixes do
+    {:ok, prefixes} = KeyFormat.reference_prefixes(nil)
+    prefixes
+  end
 
   @impl true
   def cast_stored(nil, _constraints), do: {:ok, nil}

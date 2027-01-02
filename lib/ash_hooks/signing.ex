@@ -22,6 +22,9 @@ defmodule AshHooks.Signing do
       `whpk_` + base64 of the 32-byte public key (verification). Prefixes are
       required; they are what `verify/4` dispatches on.
 
+  Supply `:key_format` to use a vendor encoding. Existing Standard Webhooks
+  keys remain accepted. Use `decode_key/2` to import an encoded key as bytes.
+
   Invalid signing option sets raise `Spark.Options.ValidationError`.
   `headers_for_mode/5` emits `:standard`, `:dual` (Standard Webhooks and
   legacy), or `:legacy` headers for the delivery runtime. Rotation options
@@ -36,6 +39,7 @@ defmodule AshHooks.Signing do
 
   alias AshHooks.Custody
   alias AshHooks.Custody.{Fingerprint, Key}
+  alias AshHooks.KeyFormat
   alias AshHooks.Legacy
   alias AshHooks.Provider.Signature
   alias Spark.Options.ValidationError
@@ -118,6 +122,32 @@ defmodule AshHooks.Signing do
 
   def display_fingerprint(_), do: {:error, :not_a_spec_key}
 
+  @doc """
+  Displays the same fingerprint as `display_fingerprint/1`, also accepting
+  keys with the configured `:key_format`.
+  """
+  @spec display_fingerprint(term(), keyword()) :: {:ok, String.t()} | {:error, :not_a_spec_key}
+  def display_fingerprint(key, opts) do
+    case KeyFormat.decode(key, opts[:key_format], :prefixed) do
+      {:ok, type, bytes} -> display_fingerprint(KeyFormat.standard_key(type, bytes))
+      :error -> {:error, :not_a_spec_key}
+    end
+  end
+
+  @doc """
+  Decodes an encoded key into its type and bytes. Accepts Standard Webhooks
+  keys, unprefixed Base64 HMAC keys, and keys in the optional `:key_format`.
+  Malformed values return `{:error, :invalid_key}`.
+  """
+  @spec decode_key(term(), keyword()) ::
+          {:ok, KeyFormat.key_type(), binary()} | {:error, :invalid_key}
+  def decode_key(key, opts \\ []) do
+    case KeyFormat.decode(key, opts[:key_format]) do
+      {:ok, _, _} = decoded -> decoded
+      :error -> {:error, :invalid_key}
+    end
+  end
+
   # -- Signing -------------------------------------------------------
 
   @doc """
@@ -161,6 +191,12 @@ defmodule AshHooks.Signing do
     "v1," <> Base.encode64(mac)
   end
 
+  @doc "Signs as in `sign/4`, also accepting a vendor HMAC key via `:key_format`."
+  @spec sign(String.t(), integer(), binary(), String.t() | Key.t(), keyword()) ::
+          String.t() | {:error, struct() | :kind_not_allowed}
+  def sign(msg_id, unix_ts, payload, key, opts),
+    do: sign(msg_id, unix_ts, payload, signing_key!(key, :hmac_secret, opts[:key_format]))
+
   @doc """
   Signs the canonical string with ed25519 under the seed decoded from a
   `whsk_` byte secret, returning `"v1a," <> base64(signature)`. Invalid byte
@@ -184,6 +220,18 @@ defmodule AshHooks.Signing do
     signature = sign_ed25519_bytes(to_sign(msg_id, unix_ts, payload), whsk)
     "v1a," <> Base.encode64(signature)
   end
+
+  @doc "Signs as in `sign_ed25519/4`, also accepting a vendor seed via `:key_format`."
+  @spec sign_ed25519(String.t(), integer(), binary(), String.t() | Key.t(), keyword()) ::
+          String.t() | {:error, struct() | :kind_not_allowed}
+  def sign_ed25519(msg_id, unix_ts, payload, key, opts),
+    do:
+      sign_ed25519(
+        msg_id,
+        unix_ts,
+        payload,
+        signing_key!(key, :ed25519_private, opts[:key_format])
+      )
 
   @doc """
   Returns the raw 32-byte SHA-256 digest signed by Standard Webhooks v2a.
@@ -214,6 +262,11 @@ defmodule AshHooks.Signing do
   def sign_digest(<<_::256>> = digest, whsk) when is_binary(whsk),
     do: sign_ed25519_bytes(digest, whsk)
 
+  @doc "Signs as in `sign_digest/2`, also accepting a vendor seed via `:key_format`."
+  @spec sign_digest(<<_::256>>, String.t(), keyword()) :: <<_::512>>
+  def sign_digest(digest, key, opts),
+    do: sign_digest(digest, signing_key!(key, :ed25519_private, opts[:key_format]))
+
   @doc """
   Returns a Standard Webhooks `v2a,` signature entry using a `whsk_` key.
   Validates the endpoint ID and canonical input as in `v2a_digest/4`.
@@ -222,6 +275,28 @@ defmodule AshHooks.Signing do
   def sign_v2a(endpoint_id, msg_id, unix_ts, payload, whsk) do
     digest = v2a_digest(endpoint_id, msg_id, unix_ts, payload)
     "v2a," <> Base.encode64(sign_digest(digest, whsk))
+  end
+
+  @doc "Signs as in `sign_v2a/5`, also accepting a vendor seed via `:key_format`."
+  @spec sign_v2a(String.t(), String.t(), pos_integer(), binary(), String.t(), keyword()) ::
+          String.t()
+  def sign_v2a(endpoint_id, msg_id, unix_ts, payload, key, opts) do
+    digest = v2a_digest(endpoint_id, msg_id, unix_ts, payload)
+    "v2a," <> Base.encode64(sign_digest(digest, key, opts))
+  end
+
+  defp signing_key!(key, _type, nil), do: key
+
+  defp signing_key!(%Key{} = key, _type, format) do
+    validate_format!(format)
+    key
+  end
+
+  defp signing_key!(key, type, format) do
+    case KeyFormat.decode(key, format) do
+      {:ok, ^type, bytes} -> KeyFormat.standard_key(type, bytes)
+      _ -> raise ArgumentError, "invalid signing key"
+    end
   end
 
   @doc false
@@ -260,6 +335,7 @@ defmodule AshHooks.Signing do
 
     * `:endpoint_id`: enables v2a verification for Ed25519 keys. Supply the
       producer-assigned ID from trusted configuration.
+    * `:key_format`: optional vendor key format module.
     * `:now`: integer unix seconds (default `System.system_time(:second)`).
     * `:tolerance`: allowed `|now - timestamp|` in seconds (default 300).
     * `:ignore_timestamp`: skip the tolerance check (dead-letter re-drives,
@@ -283,8 +359,28 @@ defmodule AshHooks.Signing do
     |> Signature.verification_result()
   end
 
-  def verify(payload, headers, @pub_prefix <> _ = whpk, opts)
-      when is_binary(payload) and is_map(headers) and is_binary(whpk) do
+  def verify(payload, headers, key, opts)
+      when is_binary(payload) and is_map(headers) and is_binary(key) do
+    case Keyword.pop(opts, :key_format) do
+      {nil, opts} -> verify_standard(payload, headers, key, opts)
+      {format, opts} -> verify_formatted(payload, headers, key, opts, format)
+    end
+  end
+
+  def verify(_payload, _headers, _key, _opts), do: {:error, :invalid_secret}
+
+  defp verify_formatted(payload, headers, key, opts, format) do
+    case KeyFormat.decode(key, format) do
+      {:ok, type, bytes} when type in [:hmac_secret, :ed25519_public] ->
+        verify_standard(payload, headers, KeyFormat.standard_key(type, bytes), opts)
+
+      _ ->
+        {:error, :invalid_secret}
+    end
+  end
+
+  defp verify_standard(payload, headers, @pub_prefix <> _ = whpk, opts)
+       when is_binary(payload) and is_map(headers) and is_binary(whpk) do
     with {:ok, public_key} <- normalize_public_key(whpk),
          {:ok, id, ts, signature_header} <- required_headers(headers),
          {:ok, version, signed} <- public_input(id, ts, payload, opts),
@@ -298,8 +394,7 @@ defmodule AshHooks.Signing do
     end
   end
 
-  def verify(payload, headers, whsec, opts)
-      when is_binary(payload) and is_map(headers) and is_binary(whsec) do
+  defp verify_standard(payload, headers, whsec, opts) do
     with {:ok, id, ts, signature_header} <- required_headers(headers),
          {:ok, secret} <- decode_verify_secret(whsec),
          expected = :crypto.mac(:hmac, :sha256, secret, to_sign(id, ts, payload)),
@@ -310,8 +405,6 @@ defmodule AshHooks.Signing do
       {:ok, %{id: id, timestamp: ts}}
     end
   end
-
-  def verify(_payload, _headers, _key, _opts), do: {:error, :invalid_secret}
 
   defp public_input(id, ts, payload, opts) do
     case Keyword.fetch(opts, :endpoint_id) do
@@ -364,15 +457,17 @@ defmodule AshHooks.Signing do
     legacy_secret: [type: {:custom, __MODULE__, :validate_legacy_key, []}, required: true],
     legacy_previous_secret: [type: @standard_key_type]
   ]
-  @standard_options Spark.Options.new!(@standard_schema)
-  @legacy_options Spark.Options.new!(@legacy_schema)
-  @dual_options Spark.Options.new!(@standard_schema ++ @legacy_schema)
+  @format_schema [key_format: [type: :module]]
+  @standard_options Spark.Options.new!(@standard_schema ++ @format_schema)
+  @legacy_options Spark.Options.new!(@legacy_schema ++ @format_schema)
+  @dual_options Spark.Options.new!(@standard_schema ++ @legacy_schema ++ @format_schema)
 
   @doc """
   The three Standard Webhooks headers. `:whsec` and/or `:whsk` select the
   signature schemes; `:previous_whsec` / `:previous_whsk`
   append the rotated-out key's signature (space-delimited, per the spec's
-  zero-downtime rotation, symmetric and asymmetric alike).
+  zero-downtime rotation, symmetric and asymmetric alike). Pass `:key_format`
+  when using encoded vendor keys.
   """
   @spec headers(String.t(), integer(), binary(), keyword() | Key.t()) ::
           %{String.t() => String.t()} | {:error, struct() | :kind_not_allowed}
@@ -393,12 +488,15 @@ defmodule AshHooks.Signing do
           "headers/4 needs at least one of :whsec, :previous_whsec, :whsk or :previous_whsk"
     end
 
+    args = [msg_id, unix_ts, payload]
+    format = Keyword.take(opts, [:key_format])
+
     signatures =
       []
-      |> append_signature(&sign/4, [msg_id, unix_ts, payload], opts[:whsec])
-      |> append_signature(&sign/4, [msg_id, unix_ts, payload], opts[:previous_whsec])
-      |> append_signature(&sign_ed25519/4, [msg_id, unix_ts, payload], opts[:whsk])
-      |> append_signature(&sign_ed25519/4, [msg_id, unix_ts, payload], opts[:previous_whsk])
+      |> append_signature(&sign/5, args, opts[:whsec], format)
+      |> append_signature(&sign/5, args, opts[:previous_whsec], format)
+      |> append_signature(&sign_ed25519/5, args, opts[:whsk], format)
+      |> append_signature(&sign_ed25519/5, args, opts[:previous_whsk], format)
 
     case signatures do
       {:error, _} = error ->
@@ -423,7 +521,7 @@ defmodule AshHooks.Signing do
     * `:legacy`: the legacy envelope only.
 
   Legacy options: `:legacy_secret`, `:legacy_previous_secret`. SW options:
-  `:whsec`, `:whsk`, `:previous_whsec`, and `:previous_whsk`.
+  `:whsec`, `:whsk`, `:previous_whsec`, `:previous_whsk`, and `:key_format`.
   """
   @spec headers_for_mode(:legacy | :dual | :standard, String.t(), integer(), binary(), keyword()) ::
           %{String.t() => String.t()} | {:error, struct() | :kind_not_allowed}
@@ -448,7 +546,13 @@ defmodule AshHooks.Signing do
 
   defp validate_header_options(opts, schema) do
     unless Keyword.keyword?(opts), do: raise(ValidationError, message: "expected signing options")
-    Spark.Options.validate!(opts, schema)
+    opts = Spark.Options.validate!(opts, schema)
+    validate_format!(opts[:key_format])
+    opts
+  end
+
+  defp validate_format!(format) do
+    if KeyFormat.prefixes(format) == :error, do: raise(ArgumentError, "invalid key format")
   end
 
   @doc false
@@ -458,18 +562,42 @@ defmodule AshHooks.Signing do
 
   # -- Generation ----------------------------------------------------
 
-  @doc "A fresh `whsec_`-prefixed secret (24 to 64 decoded bytes, spec band)."
-  @spec generate_secret(pos_integer()) :: String.t()
-  def generate_secret(bytes \\ 32) when bytes in 24..64 do
-    @secret_prefix <> Base.encode64(:crypto.strong_rand_bytes(bytes))
+  @doc """
+  Generates a fresh HMAC secret. Pass a size from 24 to 64 bytes, or a
+  `:key_format` option for a 32-byte secret. The default encoding is `whsec_`.
+  """
+  @spec generate_secret(pos_integer() | keyword()) :: String.t()
+  def generate_secret(bytes_or_opts \\ 32)
+
+  def generate_secret(opts) when is_list(opts), do: generate_secret(32, opts)
+  def generate_secret(bytes) when bytes in 24..64, do: generate_secret(bytes, [])
+
+  @doc "Generates a fresh symmetric secret in the optional `:key_format`."
+  @spec generate_secret(pos_integer(), keyword()) :: String.t()
+  def generate_secret(bytes, opts) when bytes in 24..64 do
+    encode_key!(:hmac_secret, :crypto.strong_rand_bytes(bytes), opts[:key_format])
   end
 
   @doc "A fresh ed25519 keypair as `{whsk, whpk}`."
   @spec generate_signing_keypair() :: {String.t(), String.t()}
-  def generate_signing_keypair do
+  def generate_signing_keypair, do: generate_signing_keypair([])
+
+  @doc "Generates a fresh Ed25519 keypair in the optional `:key_format`."
+  @spec generate_signing_keypair(keyword()) :: {String.t(), String.t()}
+  def generate_signing_keypair(opts) do
     seed = :crypto.strong_rand_bytes(32)
     {public_key, _} = :crypto.generate_key(:eddsa, :ed25519, seed)
-    {@priv_prefix <> Base.encode64(seed), @pub_prefix <> Base.encode64(public_key)}
+    format = opts[:key_format]
+
+    {encode_key!(:ed25519_private, seed, format),
+     encode_key!(:ed25519_public, public_key, format)}
+  end
+
+  defp encode_key!(type, bytes, format) do
+    case KeyFormat.encode(type, bytes, format) do
+      {:ok, value} -> value
+      {:error, :invalid_key_format} -> raise ArgumentError, "invalid key format"
+    end
   end
 
   @doc "A fresh `msg_`-prefixed webhook id (URL-safe, never contains `.`)."
@@ -636,11 +764,11 @@ defmodule AshHooks.Signing do
 
   defp decode_b64(_other), do: :error
 
-  defp append_signature({:error, _} = error, _sign, _args, _key), do: error
-  defp append_signature(list, _sign, _args, nil), do: list
+  defp append_signature({:error, _} = error, _sign, _args, _key, _format), do: error
+  defp append_signature(list, _sign, _args, nil, _format), do: list
 
-  defp append_signature(list, sign, args, secret) do
-    case apply(sign, args ++ [secret]) do
+  defp append_signature(list, sign, args, secret, format) do
+    case apply(sign, args ++ [secret, format]) do
       {:error, _} = error -> error
       signature -> list ++ [signature]
     end

@@ -50,6 +50,11 @@ need a schema migration. Transition from v1a in this order.
    make native signing optional, relax `secret_ref` NOT NULL before deploying
    the endpoint configuration.
 
+Vendor key formats require no schema migration. If you enable one, distribute
+the new format to receivers and keep existing stored keys in place. Review
+your reference identifiers for conflicts with the prefixes you choose. See
+[Declare a vendor key format](../../how-to/declare-a-vendor-key-format.md).
+
 <a id="upgrade-4-6"></a>
 
 ## 4.5 → 4.6

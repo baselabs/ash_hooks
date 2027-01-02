@@ -9,8 +9,7 @@ defmodule AshHooks.KeyLifecycle.Hooks do
   alias Ash.Resource.Info
   alias Ash.Scope.ToOpts
   alias AshHooks.{Custody, KeyLifecycle, PrimaryKey}
-  alias AshHooks.Endpoint.SecretRef
-  alias AshHooks.KeyLifecycle.Transaction
+  alias AshHooks.KeyLifecycle.{ReferenceGuard, Transaction}
   alias AshHooks.KeyRegistry.Storage
   alias Spark.Dsl.Verifier
   alias Spark.Error.DslError
@@ -131,7 +130,7 @@ defmodule AshHooks.KeyLifecycle.Hooks do
       current_kind: Map.get(record, fields.kind),
       previous_ref: Map.get(record, fields.previous_ref),
       previous_expires_at: Map.get(record, fields.retired_at),
-      retired_refs: Enum.filter(retired, &safe_ref?/1)
+      retired_refs: Enum.filter(retired, &ReferenceGuard.valid_ref?(record.__struct__, &1))
     }
 
     %{record: record, facts: facts}
@@ -145,11 +144,12 @@ defmodule AshHooks.KeyLifecycle.Hooks do
 
     Enum.reduce(reference_fields, record, fn field, row ->
       ref = Map.get(row, field)
-      if is_nil(ref) or safe_ref?(ref), do: row, else: Map.put(row, field, nil)
+
+      if is_nil(ref) or ReferenceGuard.valid_ref?(record.__struct__, ref),
+        do: row,
+        else: Map.put(row, field, nil)
     end)
   end
-
-  defp safe_ref?(ref), do: is_binary(ref) and match?({:ok, _}, SecretRef.cast_input(ref, []))
 
   defp run(resource, hook, owner, operation, opts, extra) do
     case action(resource, hook) do

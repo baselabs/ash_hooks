@@ -10,7 +10,10 @@ defmodule AshHooks.KeyFormatTest do
   alias AshHooks.Signing
   alias AshHooks.Test.{Dsl, FailingKeyFormat, VendorKeyFormat}
 
-  @compile {:no_warn_undefined, Signing}
+  defmodule VendorProvider do
+    use AshHooks.Provider,
+      verify: [algorithm: :standard_webhooks, key_format: VendorKeyFormat]
+  end
 
   @opts [key_format: VendorKeyFormat]
   @id "message"
@@ -19,7 +22,7 @@ defmodule AshHooks.KeyFormatTest do
   @body "{}"
 
   test "round trips each vendor key type and signs the same bytes as the standard encodings" do
-    hmac = Signing.generate_secret(32, @opts)
+    hmac = Signing.generate_secret(@opts)
     {private, public} = Signing.generate_signing_keypair(@opts)
 
     assert {:ok, :hmac_secret, <<_::256>> = secret} = Signing.decode_key(hmac, @opts)
@@ -123,6 +126,7 @@ defmodule AshHooks.KeyFormatTest do
 
     for key <- [hmac, public, "whsec_" <> Base.encode64(secret)] do
       assert :ok = Scheme.verify(@body, ctx, key, opts)
+      assert :ok = VendorProvider.verify_signature(@body, ctx, key)
     end
 
     for key <- [VendorKeyFormat.invalid_checksum(hmac), private, Base.encode64(secret)] do
@@ -149,51 +153,40 @@ defmodule AshHooks.KeyFormatTest do
       opts = [key_format: format]
 
       assert [{^resource, [%Spark.Error.DslError{path: [:endpoint, :key_format]}]}] =
-               Dsl.errors(fn ->
-                 Module.create(
-                   resource,
-                   quote do
-                     use Ash.Resource,
-                       domain: nil,
-                       data_layer: Ash.DataLayer.Ets,
-                       extensions: [AshHooks.Endpoint]
+               Dsl.errors(fn -> compile_endpoint(resource, format) end)
 
-                     endpoint do
-                       key_format unquote(format)
-                     end
-
-                     actions do
-                       defaults [:read, create: :*]
-                     end
-                   end,
-                   Macro.Env.location(__ENV__)
-                 )
-               end)
-
-      key = Signing.generate_secret()
-      assert {:error, :invalid_key} = Signing.decode_key(key, opts)
-      assert {:error, :invalid_secret} = Signing.verify(@body, %{}, key, opts)
-      assert_raise ArgumentError, fn -> Signing.generate_secret(32, opts) end
+      assert_invalid_format(opts)
     end
+
+    assert_invalid_format(key_format: MissingFormat)
+
+    assert {:error, :invalid_key} =
+             Signing.decode_key(Signing.generate_secret(), key_format: "invalid")
   end
 
   test "broken callbacks are contained without logging key material" do
-    opts = [key_format: FailingKeyFormat]
     secret = VendorKeyFormat.encode(:hmac_secret, :crypto.strong_rand_bytes(32))
 
     log =
       capture_log(fn ->
-        for failure <- [:raise, :throw, :garbage, :unprefixed, :wrong_bytes] do
-          Process.put(FailingKeyFormat, failure)
-          assert {:error, :invalid_key} = Signing.decode_key(secret, opts)
-          assert {:error, :invalid_secret} = Signing.verify(@body, %{}, secret, opts)
+        Enum.each(
+          [
+            :raise,
+            :throw,
+            :garbage,
+            :unprefixed,
+            :wrong_bytes,
+            :wrong_type,
+            :wrong_size,
+            :bad_prefixes
+          ],
+          &assert_broken_callback(&1, secret)
+        )
 
-          error =
-            assert_raise ArgumentError, fn -> Signing.sign(@id, @time, @body, secret, opts) end
+        Process.put(FailingKeyFormat, :non_roundtrip)
 
-          refute Exception.message(error) =~ secret
-          refute Exception.message(error) =~ Base.encode64(secret)
-          assert_raise ArgumentError, fn -> Signing.generate_secret(32, opts) end
+        assert_raise ArgumentError, fn ->
+          Signing.generate_secret(32, key_format: FailingKeyFormat)
         end
       end)
 
@@ -201,8 +194,62 @@ defmodule AshHooks.KeyFormatTest do
     refute log =~ Base.encode64(secret)
   end
 
+  defp assert_broken_callback(failure, secret) do
+    opts = [key_format: FailingKeyFormat]
+    Process.put(FailingKeyFormat, failure)
+    assert {:error, :invalid_key} = Signing.decode_key(secret, opts)
+    assert {:error, :invalid_secret} = Signing.verify(@body, %{}, secret, opts)
+
+    error = assert_raise ArgumentError, fn -> Signing.sign(@id, @time, @body, secret, opts) end
+    refute Exception.message(error) =~ secret
+    refute Exception.message(error) =~ Base.encode64(secret)
+    assert_raise ArgumentError, fn -> Signing.generate_secret(32, opts) end
+  end
+
+  defp assert_invalid_format(opts) do
+    key = Signing.generate_secret()
+    assert {:error, :invalid_key} = Signing.decode_key(key, opts)
+    assert {:error, :invalid_secret} = Signing.verify(@body, %{}, key, opts)
+
+    assert_raise ArgumentError, fn -> Signing.generate_secret(32, opts) end
+    assert_raise ArgumentError, fn -> Signing.headers(@id, @time, @body, [whsec: key] ++ opts) end
+
+    assert_raise Spark.Options.ValidationError, fn ->
+      Scheme.new!([algorithm: :standard_webhooks] ++ opts)
+    end
+  end
+
+  defp compile_endpoint(resource, format) do
+    Module.create(
+      resource,
+      quote do
+        use Ash.Resource,
+          domain: nil,
+          validate_domain_inclusion?: false,
+          data_layer: Ash.DataLayer.Ets,
+          extensions: [AshHooks.Endpoint]
+
+        endpoint do
+          key_format unquote(format)
+        end
+
+        actions do
+          defaults [:read, create: :*]
+        end
+      end,
+      Macro.Env.location(__ENV__)
+    )
+  end
+
   defp dynamic_format(prefixes) do
     module = Module.concat(__MODULE__, "Format#{System.unique_integer([:positive])}")
+
+    on_exit(fn ->
+      for compiled <- [Module.concat(module, Endpoint), module] do
+        :code.purge(compiled)
+        :code.delete(compiled)
+      end
+    end)
 
     Module.create(
       module,

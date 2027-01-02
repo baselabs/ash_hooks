@@ -93,6 +93,7 @@ defmodule AshHooks.Delivery do
   alias AshHooks.Errors.Invalid.{InvalidSignature, KeyKindMismatch, UnknownKey}
   alias AshHooks.Errors.Unknown.{KeyUnavailable, UnknownError}
   alias AshHooks.Http.{Bounded, Headers, Httpc, Request}
+  alias AshHooks.KeyFormat
   alias AshHooks.KeyRegistry.Transitions
   alias AshHooks.{Keyset, OutboundBinding, PrimaryKey, RepoBinding, Signing, Tenancy}
   alias AshHooks.Outbound.Message
@@ -2644,9 +2645,10 @@ defmodule AshHooks.Delivery do
              config,
              tenant
            ) do
+      format = Extension.get_opt(endpoint.__struct__, [:endpoint], :key_format)
+
       opts =
-        sw_secret(secret)
-        |> Keyword.merge(sw_previous(previous))
+        sw_options(mode, secret, previous, format)
         |> Keyword.merge(legacy_signing_options(optional?, legacy, legacy_previous))
 
       result =
@@ -2830,13 +2832,27 @@ defmodule AshHooks.Delivery do
     :throw, _ -> {:error, {:secret_resolution, :invalid_resolver}}
   end
 
-  # the resolved binary's prefix selects the SW option slot; unprefixed
-  # material signs symmetric (v1), per the references' Signing contract
-  defp sw_secret(nil), do: []
-  defp sw_secret(secret), do: sw_option(:base, secret)
+  defp sw_options(:legacy, _secret, _previous, _format), do: []
 
-  defp sw_previous(nil), do: []
-  defp sw_previous(secret), do: sw_option(:previous, secret)
+  defp sw_options(_mode, secret, previous, format) do
+    sw_option(:base, standard_resolved_key(secret, format)) ++
+      sw_option(:previous, standard_resolved_key(previous, format))
+  end
+
+  # Normalize only encoded Standard Webhooks slots. A legacy resolver returns raw bytes.
+  defp standard_resolved_key(bytes, format) when is_binary(bytes) and not is_nil(format) do
+    case KeyFormat.decode(bytes, format) do
+      {:ok, type, raw} when type in [:hmac_secret, :ed25519_private] ->
+        KeyFormat.standard_key(type, raw)
+
+      _ ->
+        raise ArgumentError, "invalid signing key"
+    end
+  end
+
+  defp standard_resolved_key(key, _format), do: key
+
+  defp sw_option(_kind, nil), do: []
 
   defp sw_option(kind, secret) do
     asymmetric? =

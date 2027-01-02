@@ -7,7 +7,7 @@ defmodule AshHooks.KeyLifecycle.Recovery do
 
   alias Ash.Type.UUIDv7
   alias AshHooks.{Custody, Errors, Tenancy}
-  alias AshHooks.Endpoint.SecretRef
+  alias AshHooks.KeyLifecycle.ReferenceGuard
   alias AshHooks.KeyRegistry.{Storage, Transitions}
   alias Spark.Dsl.Extension
 
@@ -58,20 +58,21 @@ defmodule AshHooks.KeyLifecycle.Recovery do
   end
 
   defp usable?(owner, ref, kind, opts) do
-    case SecretRef.cast_input(ref, []) do
-      {:ok, ref} when is_nil(kind) ->
-        {:ok, resolves?(owner, ref, opts)}
+    if ReferenceGuard.valid_ref?(owner.__struct__, ref),
+      do: usable_ref?(owner, ref, kind, opts),
+      else: {:ok, false}
+  end
 
-      {:ok, "ahk_" <> uuid} ->
-        case UUIDv7.cast_input(uuid, []) do
-          {:ok, _} -> managed_usable?(owner, ref, kind, opts)
-          _ -> {:ok, false}
-        end
+  defp usable_ref?(owner, ref, nil, opts), do: {:ok, resolves?(owner, ref, opts)}
 
-      _ ->
-        {:ok, false}
+  defp usable_ref?(owner, "ahk_" <> uuid = ref, kind, opts) do
+    case UUIDv7.cast_input(uuid, []) do
+      {:ok, _} -> managed_usable?(owner, ref, kind, opts)
+      _ -> {:ok, false}
     end
   end
+
+  defp usable_ref?(_owner, _ref, _kind, _opts), do: {:ok, false}
 
   defp resolves?(owner, ref, opts) do
     case Extension.get_opt(owner.__struct__, [:endpoint], :secret_resolver) do

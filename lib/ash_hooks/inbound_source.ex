@@ -82,8 +82,11 @@ defmodule AshHooks.InboundSource do
 
   @doc """
   Creates a source with `material:` and `kind:`, `generate: {:standard_webhooks,
-  :v1}`, or a pinned `public_key:` and `kind:`. Optional `previous:` material
-  requires `previous_retires_at:`; `previous_kind:` defaults to the current kind.
+  :v1}`, or a pinned `public_key:` and `kind:`. Pass decoded bytes to
+  `material:` and `previous:`. A declared `key_format` affects generated
+  disclosures and encoded Standard Webhooks public pins. When supplying
+  `previous:`, also pass `previous_retires_at:`. The previous kind defaults
+  to the current kind.
   Returns `{:ok, source}` or `{:ok, source, disclosure}` for generation.
   Issuing refuses enclosing transactions. Direct reference input is refused.
   Options include `:tenant`, `:action` and the application clock `:now`.
@@ -95,8 +98,9 @@ defmodule AshHooks.InboundSource do
   @doc """
   Rolls the current custody key with sender-issued `material:` and `kind:`,
   or `generate: {:standard_webhooks, :v1}`. Generation returns a one-time
-  `whsec_` disclosure. Other generation kinds return `:kind_not_allowed`
-  before issuance. Options: `:tenant`, `:now`, and `:overlap_seconds`.
+  disclosure in the declared `key_format`, using `whsec_` by default.
+  Other generation kinds return `:kind_not_allowed` before issuance. Options
+  include `:tenant`, `:now`, and `:overlap_seconds`.
   An active overlap refuses another roll. Expire the previous key first or
   wait for its deadline. Issuing refuses an enclosing transaction. Pass
   `:expected_ref` to override the reference in the supplied snapshot.
@@ -218,11 +222,12 @@ defmodule AshHooks.InboundSource do
   def register_public_key(%resource{} = source, public_key, opts \\ []) do
     with false <- RemoteSource.enabled?(resource) or VerifiedEnrollment.enabled?(resource),
          {:ok, _tenant} <- Tenancy.resolve([resource], opts[:tenant]),
-         {:ok, _pin} <- PublicKey.new(public_key, opts[:kind]) do
+         {:ok, pin} <-
+           PublicKey.new(public_key, opts[:kind], Storage.option(resource, :key_format)) do
       update(
         source,
         :register_public_key,
-        %{public_key: public_key, public_key_kind: opts[:kind]},
+        %{public_key: pin.key, public_key_kind: pin.kind},
         opts
       )
     else
@@ -353,6 +358,11 @@ defmodule AshHooks.InboundSource do
           type: :module,
           doc: "The AshHooks.Custody implementation, required for local keys."
         ],
+        key_format: [
+          type: :module,
+          doc:
+            "AshHooks.KeyFormat module for generated key disclosures and encoded public key pins."
+        ],
         custody_tenant_key: [
           type: :mfa,
           doc:
@@ -385,6 +395,7 @@ defmodule AshHooks.InboundSource do
     verifiers: [
       AshHooks.KeyLifecycle.Hooks,
       AshHooks.Verifiers.InjectedAttributes,
+      AshHooks.Verifiers.KeyFormat,
       AshHooks.InboundSource.Verifiers.Source,
       AshHooks.Verifiers.MultitenancyNoBypass,
       AshHooks.Endpoint.Verifiers.Overlap

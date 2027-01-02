@@ -6,21 +6,21 @@ defmodule AshHooks.Test.KeyIssuingCases do
   @moduledoc false
   import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1]
-  alias AshHooks.{Endpoint, KeyRegistry, Signing, TestPayload}
+  alias AshHooks.{Delivery, Endpoint, KeyRegistry, Signing, TestPayload}
   alias AshHooks.Errors.Invalid.RolledUnderneath
   alias AshHooks.KeyRegistry.{Storage, Transitions}
 
   alias AshHooks.Test.{
     CustodySigningCases,
     Dsl,
+    FailingKeyFormat,
     InboundSourceCases,
+    IssuingCustodian,
     KeyLifecycleHookCases,
     KeyRegistryCases,
     RealReceiver,
     VendorKeyFormat
   }
-
-  @compile {:no_warn_undefined, Signing}
 
   @kind {:standard_webhooks, :v1}
   @clock ~U[2026-11-14 12:00:00.000000Z]
@@ -133,24 +133,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
       assert Exception.message(error) =~ "secret REFERENCE"
       refute inspect(error) =~ key
 
-      assert {:error, error} = Ash.update(owner, %{secret_ref: key}, options)
-      assert Exception.message(error) =~ "secret REFERENCE"
-      refute inspect(error) =~ key
-
-      params = %{
-        old_ref: owner.secret_ref,
-        new_secret_ref: "byte-next",
-        retired_at: @clock,
-        rolled_at: @clock
-      }
-
-      for arg <- [:old_ref, :new_secret_ref] do
-        assert {:error, error} =
-                 Ash.update(owner, Map.put(params, arg, key), options ++ [action: :roll_secret])
-
-        assert Exception.message(error) =~ "secret REFERENCE"
-        refute inspect(error) =~ key
-      end
+      assert_reference_writes_refuse(owner, key, options)
 
       # A hook invoked by mistake would try to use the deliberately absent host
       # context. The closed refusal must occur before entering either hook.
@@ -174,6 +157,34 @@ defmodule AshHooks.Test.KeyIssuingCases do
     end
 
     assert Ash.get!(resource, owner.id, options).secret_ref == owner.secret_ref
+  end
+
+  defp assert_reference_writes_refuse(owner, key, options) do
+    for field <- [
+          :secret_ref,
+          :previous_secret_ref,
+          :legacy_secret_ref,
+          :legacy_previous_secret_ref
+        ] do
+      assert {:error, error} = Ash.update(owner, %{field => key}, options)
+      assert Exception.message(error) =~ "secret REFERENCE"
+      refute inspect(error) =~ key
+    end
+
+    params = %{
+      old_ref: owner.secret_ref,
+      new_secret_ref: "byte-next",
+      retired_at: @clock,
+      rolled_at: @clock
+    }
+
+    for action <- [:roll_secret, :roll_legacy_secret], arg <- [:old_ref, :new_secret_ref] do
+      assert {:error, error} =
+               Ash.update(owner, Map.put(params, arg, key), options ++ [action: action])
+
+      assert Exception.message(error) =~ "secret REFERENCE"
+      refute inspect(error) =~ key
+    end
   end
 
   def vendor_disclosures(ctx) do
@@ -209,17 +220,34 @@ defmodule AshHooks.Test.KeyIssuingCases do
     end
 
     {private, public} = Signing.generate_signing_keypair(key_format: VendorKeyFormat)
-    assert {:ok, owner} = create(ctx, material: private)
-    assert_vendor_disclosure(ctx, owner, public, :ed25519_public)
+
+    assert {:ok, :ed25519_private, seed} =
+             Signing.decode_key(private, key_format: VendorKeyFormat)
+
+    for material <- [private, "whsk_" <> Base.encode64(seed)] do
+      assert {:ok, owner} = create(ctx, material: material)
+      assert_vendor_disclosure(ctx, owner, public, :ed25519_public)
+    end
+
     assert {:error, :invalid_material} = create(ctx, material: public)
 
     assert {:error, :invalid_material} =
              create(ctx, material: VendorKeyFormat.invalid_checksum(vendor))
 
     failing = Module.concat(ctx.endpoint, FailingDisclosure)
-    compile_owner(ctx, failing, key_format: AshHooks.Test.FailingKeyFormat)
-    Process.put(AshHooks.Test.FailingKeyFormat, :raise)
+    compile_owner(ctx, failing, key_format: FailingKeyFormat)
+    Process.put(FailingKeyFormat, :raise)
     assert {:error, :invalid_key_format} = create(%{ctx | endpoint: failing}, generate: @kind)
+
+    Process.put(FailingKeyFormat, :bad_prefixes)
+
+    assert {:error, error} =
+             Ash.create(failing, %{url: url(), tenant_id: 17, secret_ref: "ref"},
+               tenant: 17,
+               authorize?: false
+             )
+
+    assert Exception.message(error) =~ "secret REFERENCE"
   end
 
   def vendor_delivery(ctx) do
@@ -246,11 +274,38 @@ defmodule AshHooks.Test.KeyIssuingCases do
     owner = byte_owner!(ctx)
     assert {:ok, adopted} = Endpoint.adopt_keys(owner, tenant: 17)
     assert_vendor_disclosure(ctx, adopted, vendor, :hmac_secret)
+
+    assert_vendor_delivery_refusal(ctx, VendorKeyFormat.invalid_checksum(vendor))
+  end
+
+  defp assert_vendor_delivery_refusal(ctx, invalid) do
+    session = RealReceiver.open!()
+    on_exit(fn -> RealReceiver.close!(session) end)
+    owner = byte_owner!(ctx, url: RealReceiver.url(session))
+    Application.put_env(:ash_hooks, :issuing_bytes, %{"byte-current" => invalid})
+    handler = {__MODULE__, make_ref()}
+    event = [:ash_hooks, :delivery, :result]
+    :ok = :telemetry.attach(handler, event, &CustodySigningCases.receive_telemetry/4, self())
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, %{status: :dead_letter, delivery: delivery}} =
+                 send_to_receiver(ctx, owner, :standard)
+
+        assert delivery.last_error == "signing_failed"
+        refute inspect(delivery) =~ invalid
+      end)
+
+    assert_received {:telemetry, ^event, %{reason: "signing_failed"} = metadata}
+    refute inspect(metadata) =~ invalid
+    refute log =~ invalid
+    assert RealReceiver.requests!(session) == []
   end
 
   defp compile_vendor(ctx, resource) do
     compile_owner(ctx, resource,
-      custodian: AshHooks.Test.IssuingCustodian,
+      custodian: IssuingCustodian,
       secret_resolver: {__MODULE__, :resolve},
       key_format: VendorKeyFormat
     )
@@ -261,7 +316,13 @@ defmodule AshHooks.Test.KeyIssuingCases do
     refute inspect(owner) =~ disclosure
     refute inspect(rows(ctx)) =~ disclosure
     key = custody_key(ctx, owner, :secret_ref, :secret_kind)
-    headers = Signing.headers("message", System.system_time(:second), @body, key)
+
+    headers =
+      Signing.headers("message", System.system_time(:second), @body,
+        whsec: key,
+        key_format: VendorKeyFormat
+      )
+
     assert {:ok, _} = Signing.verify(@body, headers, disclosure, key_format: VendorKeyFormat)
   end
 
@@ -1449,21 +1510,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
     owner = update!(owner, url: RealReceiver.url(session))
     signing_mode = if slot == :legacy, do: :legacy, else: :standard
 
-    assert {:ok, %{status: :succeeded}} =
-             AshHooks.Delivery.test_send(owner,
-               data: %AshHooks.TestPayload{body: @body},
-               declaration:
-                 AshHooks.TestPayload.probe(
-                   owner,
-                   ctx.delivery,
-                   :checked
-                 ),
-               occurred_at: AshHooks.TestPayload.occurred_at(),
-               tenant: owner.tenant_id,
-               signing_mode: signing_mode,
-               destination_policy: &CustodySigningCases.allow/2,
-               http_opts: [validate_destination: false]
-             )
+    assert {:ok, %{status: :succeeded}} = send_to_receiver(ctx, owner, signing_mode)
 
     [request] = RealReceiver.requests!(session)
     bytes = Base.decode64!(request["request_payload_base64"])
@@ -1483,6 +1530,18 @@ defmodule AshHooks.Test.KeyIssuingCases do
               System.system_time(:second)
             )
         )
+  end
+
+  defp send_to_receiver(ctx, owner, signing_mode) do
+    Delivery.test_send(owner,
+      data: %TestPayload{body: @body},
+      declaration: TestPayload.probe(owner, ctx.delivery, :checked),
+      occurred_at: TestPayload.occurred_at(),
+      tenant: owner.tenant_id,
+      signing_mode: signing_mode,
+      destination_policy: &CustodySigningCases.allow/2,
+      http_opts: [validate_destination: false]
+    )
   end
 
   defp public_half("whsk_" <> encoded) do

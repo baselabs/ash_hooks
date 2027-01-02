@@ -15,7 +15,8 @@ defmodule AshHooks.Provider.Scheme do
 
   Required options are `algorithm:` and `signature:`. The
   `:standard_webhooks` algorithm owns its headers, encoding, timestamp and
-  signed input, so it takes only `algorithm:` and optional `tolerance_seconds:`.
+  signed input. It takes `algorithm:`, optional `tolerance_seconds:` and
+  a trusted `key_format:` for encoded byte keys.
   Other algorithms are
   `:hmac_sha1`, `:hmac_sha256`, `:hmac_sha384`, `:hmac_sha512`,
   `:rsa_pkcs1_sha256`, `:rsa_pkcs1_sha384`, `:rsa_pkcs1_sha512`,
@@ -87,8 +88,10 @@ defmodule AshHooks.Provider.Scheme do
   checks run only after successful authentication. Certificates are pinned key
   containers only; no chain, expiration, or revocation validation is performed.
   """
-  alias AshHooks.Custody
   alias AshHooks.Custody.Key, as: CustodyKey
+  alias AshHooks.Custody.PublicKey
+  alias AshHooks.Errors
+  alias AshHooks.KeyFormat
   alias AshHooks.Provider.Signature
   alias AshHooks.Provider.Signature.Key
   alias AshHooks.Provider.SignedTimestamp
@@ -154,11 +157,12 @@ defmodule AshHooks.Provider.Scheme do
 
   @standard_options Spark.Options.new!(
                       algorithm: [type: {:in, [:standard_webhooks]}, required: true],
-                      tolerance_seconds: [type: :pos_integer, default: 300]
+                      tolerance_seconds: [type: :pos_integer, default: 300],
+                      key_format: [type: :module]
                     )
   @standard_headers ["webhook-id", "webhook-timestamp", "webhook-signature"]
 
-  defstruct Keyword.keys(@scheme_options.schema)
+  defstruct [:key_format | Keyword.keys(@scheme_options.schema)]
   @type t :: %__MODULE__{}
 
   @doc """
@@ -170,10 +174,16 @@ defmodule AshHooks.Provider.Scheme do
     if is_list(opts) and Keyword.keyword?(opts) and opts[:algorithm] == :standard_webhooks do
       opts = validate_suboptions(opts, @standard_options, "Standard Webhooks scheme")
 
+      require_option(
+        match?({:ok, _}, KeyFormat.prefixes(opts[:key_format])),
+        "invalid key format"
+      )
+
       %__MODULE__{
         algorithm: :standard_webhooks,
         timestamp: {:header, "webhook-timestamp"},
-        tolerance_seconds: opts[:tolerance_seconds]
+        tolerance_seconds: opts[:tolerance_seconds],
+        key_format: opts[:key_format]
       }
     else
       new_scheme!(validate_suboptions(opts, @scheme_options, "scheme"))
@@ -242,7 +252,7 @@ defmodule AshHooks.Provider.Scheme do
 
       result =
         keys
-        |> Enum.map(&verify_standard_key(raw_body, headers, &1))
+        |> Enum.map(&verify_standard_key(raw_body, headers, &1, scheme.key_format))
         |> Signature.verification_result()
 
       case result do
@@ -290,34 +300,52 @@ defmodule AshHooks.Provider.Scheme do
   def verify(_raw_body, _ctx, _keys, _other),
     do: raise(ArgumentError, "expected an AshHooks.Provider.Scheme or keyword options")
 
-  defp verify_standard_key(body, headers, %Custody.Key{} = key),
+  defp verify_standard_key(body, headers, %CustodyKey{} = key, _format),
     do: Signing.verify_custody(body, headers, key, ignore_timestamp: true)
 
-  defp verify_standard_key(body, headers, %Custody.PublicKey{
-         kind: {:standard_webhooks, :v2a, endpoint_id} = kind,
-         key: keys
-       }) do
-    with {:ok, _} <- Custody.PublicKey.new(keys, kind) do
+  defp verify_standard_key(
+         body,
+         headers,
+         %PublicKey{
+           kind: {:standard_webhooks, :v2a, endpoint_id} = kind,
+           key: keys
+         },
+         _format
+       ) do
+    with {:ok, _} <- PublicKey.new(keys, kind) do
       Signing.verify(body, headers, keys, ignore_timestamp: true, endpoint_id: endpoint_id)
     end
   end
 
-  defp verify_standard_key(body, headers, %Custody.PublicKey{
-         kind: {:standard_webhooks, :v1a},
-         key: "whpk_" <> _ = key
-       }),
+  defp verify_standard_key(
+         body,
+         headers,
+         %PublicKey{
+           kind: {:standard_webhooks, :v1a},
+           key: "whpk_" <> _ = key
+         },
+         _format
+       ),
        do: Signing.verify(body, headers, key, ignore_timestamp: true)
 
-  defp verify_standard_key(_body, _headers, %Custody.PublicKey{}),
-    do: AshHooks.Errors.from_custody_result({:error, :kind_mismatch})
+  defp verify_standard_key(_body, _headers, %PublicKey{}, _format),
+    do: Errors.from_custody_result({:error, :kind_mismatch})
 
-  defp verify_standard_key(body, headers, "whpk_" <> _ = key),
+  defp verify_standard_key(body, headers, "whpk_" <> _ = key, nil),
     do: Signing.verify(body, headers, key, ignore_timestamp: true)
 
-  defp verify_standard_key(body, headers, "whsec_" <> _ = key),
+  defp verify_standard_key(body, headers, "whsec_" <> _ = key, nil),
     do: Signing.verify(body, headers, key, ignore_timestamp: true)
 
-  defp verify_standard_key(_body, _headers, _key), do: invalid()
+  defp verify_standard_key(body, headers, key, format) do
+    case KeyFormat.decode(key, format, :prefixed) do
+      {:ok, type, bytes} when type in [:hmac_secret, :ed25519_public] ->
+        Signing.verify(body, headers, KeyFormat.standard_key(type, bytes), ignore_timestamp: true)
+
+      _ ->
+        invalid()
+    end
+  end
 
   @doc "Returns the configured timestamp header, or `nil` for absent and host-function timestamps."
   @spec timestamp_header(t()) :: String.t() | nil
@@ -618,7 +646,7 @@ defmodule AshHooks.Provider.Scheme do
 
   defp match_key(key, :hmac, _) when is_binary(key) and key != "", do: {:ok, key}
   defp match_key(%CustodyKey{} = key, _, _), do: {:ok, key}
-  defp match_key(%AshHooks.Custody.PublicKey{} = key, _, _), do: {:ok, key}
+  defp match_key(%PublicKey{} = key, _, _), do: {:ok, key}
   defp match_key(_, :hmac, _), do: invalid()
   defp match_key(key, :ecdsa, algorithm), do: Key.decode(key, {:ecdsa, curve(algorithm)})
   defp match_key(key, type, _), do: Key.decode(key, type)

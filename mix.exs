@@ -181,6 +181,7 @@ defmodule AshHooks.MixProject do
           "documentation/how-to/observe-deliveries.md",
           "documentation/how-to/outbound-recovery.md",
           "documentation/how-to/key-custody.md",
+          "documentation/how-to/declare-a-vendor-key-format.md",
           "documentation/how-to/payload-custody.md",
           "documentation/how-to/bind-databases.md",
           "documentation/how-to/tenancy-adoption-checklist.md",
@@ -280,6 +281,7 @@ defmodule AshHooks.MixProject do
         ],
         "Signing and key custody": [
           AshHooks.Signing,
+          AshHooks.KeyFormat,
           AshHooks.Signer,
           AshHooks.V2aSigner,
           AshHooks.Legacy,
