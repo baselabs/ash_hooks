@@ -1476,8 +1476,8 @@ defmodule AshHooks.Test.InboundSourceCases do
     {body, v1a} = endpoint_bound_request(secret, :v1a)
     {_, v2a} = endpoint_bound_request(secret, "endpoint-a", body)
 
-    assert plug(ctx, body, headers: Enum.to_list(v2a)).status == 400
-    assert plug(ctx, body, headers: Enum.to_list(v1a)).status == 200
+    assert endpoint_bound_status(ctx, body, v2a) == 400
+    assert endpoint_bound_status(ctx, body, v1a) == 200
 
     assert {:ok, row} =
              InboundSource.register_public_key(row, [other, public], tenant: 17, kind: kind)
@@ -1486,11 +1486,11 @@ defmodule AshHooks.Test.InboundSourceCases do
     assert row.public_key_kind == kind
     assert row.secret_first_used_at == nil
     assert row.previous_secret_first_used_at == nil
-    assert plug(ctx, body, headers: Enum.to_list(v1a)).status == 400
+    assert endpoint_bound_status(ctx, body, v1a) == 400
 
     {wrong_body, wrong_endpoint} = endpoint_bound_request(secret, "endpoint-b")
     forged = Map.put(wrong_endpoint, "webhook-endpoint-id", "endpoint-a")
-    assert plug(ctx, wrong_body, headers: Enum.to_list(forged)).status == 400
+    assert endpoint_bound_status(ctx, wrong_body, forged) == 400
     assert length(receipts(ctx)) == 1
 
     mixed =
@@ -1500,7 +1500,7 @@ defmodule AshHooks.Test.InboundSourceCases do
         v1a["webhook-signature"] <> " " <> v2a["webhook-signature"]
       )
 
-    assert plug(ctx, body, headers: Enum.to_list(mixed)).status == 200
+    assert endpoint_bound_status(ctx, body, mixed) == 200
 
     assert {:ok, _} =
              create(ctx,
@@ -1645,6 +1645,18 @@ defmodule AshHooks.Test.InboundSourceCases do
        "webhook-timestamp" => Integer.to_string(ts),
        "webhook-signature" => signature
      }}
+  end
+
+  # Lanes without optional packages have no Plug, so ingest stands in there.
+  defp endpoint_bound_status(ctx, body, headers) do
+    if Code.ensure_loaded?(Plug.Test) do
+      plug(ctx, body, headers: Enum.to_list(headers)).status
+    else
+      case endpoint_bound_ingest(ctx, body, headers, []) do
+        {:ok, _, _} -> 200
+        {:error, _} -> 400
+      end
+    end
   end
 
   defp endpoint_bound_ingest(ctx, body, headers, opts) do

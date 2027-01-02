@@ -217,7 +217,7 @@ defmodule AshHooks.EndpointOverlapVerifierTest do
           identities do
             identity :endpoint_identity, unquote(keys) do
               all_tenants?(unquote(fixture != :tenant_local))
-              unquote(if fixture == :filtered, do: quote(do: where(expr(tenant_id == "example"))))
+              unquote(if fixture == :filtered, do: tenant_filter())
             end
           end
         end
@@ -253,6 +253,11 @@ defmodule AshHooks.EndpointOverlapVerifierTest do
 
       unquote(identity)
     end
+  end
+
+  # Ash reads a bare name as an attribute only when it carries no quote context.
+  defp tenant_filter do
+    quote do: where(expr(unquote(Macro.var(:tenant_id, nil)) == "example"))
   end
 
   defp legacy_fields do
