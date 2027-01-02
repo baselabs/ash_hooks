@@ -1585,7 +1585,9 @@ defmodule AshHooks.Test.InboundSourceCases do
              row
              |> Ash.Changeset.for_update(
                :register_public_key,
-               %{public_key: "bad-key", public_key_kind: pin_kind}, tenant: 17)
+               %{public_key: "bad-key", public_key_kind: pin_kind},
+               tenant: 17
+             )
              |> Ash.update(authorize?: false)
 
     assert reload(row).public_key == nil
