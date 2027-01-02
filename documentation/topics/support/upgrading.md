@@ -13,6 +13,7 @@ dependency requirements.
 
 ## Contents
 
+- [4.6 to 4.7](#upgrade-4-7)
 - [4.5 to 4.6](#upgrade-4-6)
 - [4.4 to 4.5](#upgrade-4-5)
 - [4.3 to 4.4](#upgrade-4-4)
@@ -30,6 +31,24 @@ dependency requirements.
 - [1.x minor upgrades](#upgrade-1-3)
 - [Required Ash string configuration](#ash-string-configuration)
 - [0.2.x to 1.0.0](#upgrade-1-0)
+
+<a id="upgrade-4-7"></a>
+
+## 4.6 to 4.7
+
+Standard Webhooks v2a is opt-in. Existing endpoints and inbound keys do not
+need a schema migration. Transition from v1a in this order.
+
+1. Configure the receiver's provider with `algorithm: :standard_webhooks` while
+   it still trusts its v1a key.
+2. Enable [v2a signing](../../how-to/sign-with-a-host.md#sign-endpoint-bound-standard-webhooks-with-v2a)
+   while retaining v1a signing. Give the receiver its endpoint ID and v2a
+   public keys.
+3. Switch the receiver to the
+   [v2a pin](../../how-to/configure-inbound-sources.md#pin-an-endpoint-bound-public-key).
+   Confirm that it receives v2a deliveries before removing v1a signing. If you
+   make native signing optional, relax `secret_ref` NOT NULL before deploying
+   the endpoint configuration.
 
 <a id="upgrade-4-6"></a>
 

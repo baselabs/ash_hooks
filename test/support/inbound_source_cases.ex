@@ -1469,14 +1469,19 @@ defmodule AshHooks.Test.InboundSourceCases do
     {other, _} = endpoint_bound_pair()
     kind = {:standard_webhooks, :v2a, "endpoint-a"}
     attributes = Map.put(attrs(), :provider, :endpoint_bound)
-    assert {:ok, row} = create(ctx, attrs: attributes, public_key: public, kind: {:standard_webhooks, :v1a})
+
+    assert {:ok, row} =
+             create(ctx, attrs: attributes, public_key: public, kind: {:standard_webhooks, :v1a})
+
     {body, v1a} = endpoint_bound_request(secret, :v1a)
     {_, v2a} = endpoint_bound_request(secret, "endpoint-a", body)
 
     assert plug(ctx, body, headers: Enum.to_list(v2a)).status == 400
     assert plug(ctx, body, headers: Enum.to_list(v1a)).status == 200
 
-    assert {:ok, row} = InboundSource.register_public_key(row, [other, public], tenant: 17, kind: kind)
+    assert {:ok, row} =
+             InboundSource.register_public_key(row, [other, public], tenant: 17, kind: kind)
+
     assert row.public_key == [other, public]
     assert row.public_key_kind == kind
     assert row.secret_first_used_at == nil
@@ -1488,11 +1493,22 @@ defmodule AshHooks.Test.InboundSourceCases do
     assert plug(ctx, wrong_body, headers: Enum.to_list(forged)).status == 400
     assert length(receipts(ctx)) == 1
 
-    mixed = Map.put(v2a, "webhook-signature", v1a["webhook-signature"] <> " " <> v2a["webhook-signature"])
+    mixed =
+      Map.put(
+        v2a,
+        "webhook-signature",
+        v1a["webhook-signature"] <> " " <> v2a["webhook-signature"]
+      )
+
     assert plug(ctx, body, headers: Enum.to_list(mixed)).status == 200
 
     assert {:ok, _} =
-             create(ctx, tenant: 18, attrs: attributes, public_key: public, kind: {:standard_webhooks, :v2a, "endpoint-b"})
+             create(ctx,
+               tenant: 18,
+               attrs: attributes,
+               public_key: public,
+               kind: {:standard_webhooks, :v2a, "endpoint-b"}
+             )
 
     assert {:error, _} = endpoint_bound_ingest(ctx, body, v2a, tenant: 18)
     assert receipts(ctx, 18) == []
@@ -1510,7 +1526,9 @@ defmodule AshHooks.Test.InboundSourceCases do
 
     add = fn pin ->
       assert pin.key == public
-      assert {:ok, _} = InboundSource.register_public_key(row, [other, public], tenant: 17, kind: kind)
+
+      assert {:ok, _} =
+               InboundSource.register_public_key(row, [other, public], tenant: 17, kind: kind)
     end
 
     assert {:ok, :created, _} = endpoint_bound_ingest(ctx, body, headers, host_context: add)
@@ -1523,7 +1541,9 @@ defmodule AshHooks.Test.InboundSourceCases do
       assert {:ok, _} = InboundSource.register_public_key(row, [other], tenant: 17, kind: kind)
     end
 
-    assert {:error, %KeyUnavailable{}} = endpoint_bound_ingest(ctx, body, headers, host_context: remove)
+    assert {:error, %KeyUnavailable{}} =
+             endpoint_bound_ingest(ctx, body, headers, host_context: remove)
+
     assert reload(row).public_key == [other]
     assert length(receipts(ctx)) == 1
   end
@@ -1558,6 +1578,18 @@ defmodule AshHooks.Test.InboundSourceCases do
 
     assert reload(row).public_key == nil
 
+    assert {:error, %RolledUnderneath{}} =
+             InboundSource.register_public_key(row, public, tenant: 18, kind: pin_kind)
+
+    assert {:error, _} =
+             row
+             |> Ash.Changeset.for_update(
+               :register_public_key,
+               %{public_key: "bad-key", public_key_kind: pin_kind}, tenant: 17)
+             |> Ash.update(authorize?: false)
+
+    assert reload(row).public_key == nil
+
     assert {:ok, previous_only} =
              create(ctx,
                tenant: 18,
@@ -1572,11 +1604,15 @@ defmodule AshHooks.Test.InboundSourceCases do
     assert is_binary(previous_only.previous_secret_ref)
 
     assert {:error, :active_custody_key} =
-             InboundSource.register_public_key(previous_only, [public], tenant: 18, kind: pin_kind)
+             InboundSource.register_public_key(previous_only, [public],
+               tenant: 18,
+               kind: pin_kind
+             )
 
     assert reload(previous_only).public_key_kind == {:standard_webhooks, :v1a}
 
-    expired = update!(previous_only, previous_secret_retired_at: DateTime.add(DateTime.utc_now(), -60))
+    expired =
+      update!(previous_only, previous_secret_retired_at: DateTime.add(DateTime.utc_now(), -60))
 
     assert {:ok, pinned} =
              InboundSource.register_public_key(expired, [public], tenant: 18, kind: pin_kind)
@@ -1601,7 +1637,12 @@ defmodule AshHooks.Test.InboundSourceCases do
         endpoint -> Signing.sign_v2a(endpoint, id, ts, body, secret)
       end
 
-    {body, %{"webhook-id" => id, "webhook-timestamp" => Integer.to_string(ts), "webhook-signature" => signature}}
+    {body,
+     %{
+       "webhook-id" => id,
+       "webhook-timestamp" => Integer.to_string(ts),
+       "webhook-signature" => signature
+     }}
   end
 
   defp endpoint_bound_ingest(ctx, body, headers, opts) do

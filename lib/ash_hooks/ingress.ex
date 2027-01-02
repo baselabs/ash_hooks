@@ -2903,23 +2903,17 @@ defmodule AshHooks.Ingress do
          ctx,
          inbound
        ) do
-    with {:ok, facts} <-
-           verify(
-             source.provider,
-             body,
-             ctx,
-             %{inbound | previous_secret: nil},
-             key,
-             source.name
-           ),
-         do: {:ok, facts, key}
+    verify_key_candidates(Custody.PublicKey.candidates(key), source, body, ctx, inbound)
   end
 
   defp verify_source_keys(%ResolvedSource{keys: [], name: name}, _body, _ctx, _inbound),
     do: secret_error(name)
 
-  defp verify_source_keys(source, body, ctx, inbound) do
-    Enum.reduce_while(source.keys, {:error, nil}, fn key, {:error, failure} ->
+  defp verify_source_keys(source, body, ctx, inbound),
+    do: verify_key_candidates(source.keys, source, body, ctx, inbound)
+
+  defp verify_key_candidates(keys, source, body, ctx, inbound) do
+    Enum.reduce_while(keys, {:error, nil}, fn key, {:error, failure} ->
       case verify(source.provider, body, ctx, %{inbound | previous_secret: nil}, key, source.name) do
         {:ok, facts} ->
           {:halt, verified_source_facts(source.record, key, ctx[:tenant], facts)}
@@ -2933,7 +2927,10 @@ defmodule AshHooks.Ingress do
     end)
   end
 
-  defp verified_source_facts(record, key, tenant, facts) do
+  defp verified_source_facts(_record, %Custody.PublicKey{} = key, _tenant, facts),
+    do: {:ok, facts, key}
+
+  defp verified_source_facts(record, %Custody.Key{} = key, tenant, facts) do
     with :ok <- stamp_source_used(record, key.ref, tenant), do: {:ok, facts, key}
   end
 

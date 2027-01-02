@@ -213,31 +213,38 @@ any valid `v1` signature in the structured header.
 
 ### Standard Webhooks
 
-[Standard Webhooks](https://www.standardwebhooks.com) senders sign
-`id.timestamp.body` and send a space-separated list of `v1,<base64>` signatures.
+Use the Standard Webhooks scheme for a sender that supplies the
+`webhook-id`, `webhook-timestamp`, and `webhook-signature` headers.
 
 <!-- tested: verify-standard-provider-in-application -->
 ```elixir
-use AshHooks.Provider,
-  verify: [
-    algorithm: :hmac_sha256,
-    signature:
-      {:structured_header, "webhook-signature",
-       signature_key: "v1", pair_separator: " ", key_value_separator: ","},
-    encoding: :base64,
-    key_prefix: "whsec_",
-    key_encoding: :base64,
-    timestamp: {:header, "webhook-timestamp"},
-    signed_input: [{:header, "webhook-id"}, ".", :timestamp, ".", :body]
-  ]
+use AshHooks.Provider, verify: [algorithm: :standard_webhooks]
 ```
 
-For the asymmetric `v1a` variant, use `algorithm: :ed25519`,
-`signature_key: "v1a"`, and `key_prefix: "whpk_"`; the secret source returns the
-sender's public key.
+Return a `whsec_` key for v1 or a `whpk_` key for v1a. For v2a, pin a
+producer-assigned endpoint ID and one to eight `whpk_` keys with
+[an inbound source](configure-inbound-sources.md#pin-an-endpoint-bound-public-key)
+or `AshHooks.Custody.PublicKey.new/2`. The trusted pin selects v2a even when
+the sender transmits a v1a signature in the same header. Timestamp tolerance
+comes from `tolerance_seconds:` or the route's `replay_window_seconds`.
 
-ash_hooks signs its outbound webhooks using Standard Webhooks. Configure
-inbound key decoding according to the sender's documented key format.
+Replace a hand-configured Standard Webhooks provider's entire `verify:` list
+with the declaration above, retaining `tolerance_seconds:` when set. If the
+old provider took decoded HMAC bytes, switch its resolver to return the
+`whsec_` encoding or keep the existing recipe. Standard Webhooks owns the
+signature headers, signed input, key format, and timestamp. The optional
+`signed_timestamp:` projection is unavailable for this scheme.
+
+For direct verification, pass the raw body, the lowercased header map, and
+the public keys and endpoint ID from the receiver's enrollment.
+
+<!-- tested: verify-endpoint-bound-direct -->
+```elixir
+{:ok, %{id: webhook_id}} =
+  AshHooks.Signing.verify(raw_body, headers, trusted_public_keys, endpoint_id: endpoint_id)
+```
+
+Never obtain the endpoint ID or the trusted keys from the request.
 
 ### Method, URL, body, and timestamp
 

@@ -231,7 +231,12 @@ defmodule AshHooks.EndpointOverlapVerifierTest do
 
       attributes do
         attribute(:tenant_id, :string, allow_nil?: false)
-        attribute(:endpoint_id, unquote(type), allow_nil?: unquote(fixture == :nullable), public?: true)
+
+        attribute(:endpoint_id, unquote(type),
+          allow_nil?: unquote(fixture == :nullable),
+          public?: true
+        )
+
         unquote(declared_attributes)
       end
 

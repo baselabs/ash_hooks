@@ -11,7 +11,9 @@ defmodule AshHooks.Custody.PublicKey do
   than untyped bytes. HMAC verifiers refuse it with `KeyKindMismatch`.
 
   `new/2` validates the key before a source is created or updated. Kinds are
-  `{:standard_webhooks, :v1a}` for a `whpk_` Ed25519 key, `:ed25519`,
+  `{:standard_webhooks, :v1a}` for a `whpk_` Ed25519 key,
+  `{:standard_webhooks, :v2a, endpoint_id}` for one to eight `whpk_` keys pinned
+  to a producer-assigned endpoint ID, `:ed25519`,
   `:rsa_pkcs1_sha256`, `:rsa_pkcs1_sha384`, `:rsa_pkcs1_sha512`,
   `:rsa_pss_sha256`, `:rsa_pss_sha384`, `:rsa_pss_sha512`,
   `:ecdsa_p256_sha256`, and `:ecdsa_p384_sha384`. The kind pins the digest,
@@ -19,12 +21,14 @@ defmodule AshHooks.Custody.PublicKey do
   """
 
   alias AshHooks.Provider.Signature.Key
+  alias AshHooks.Signing
 
   @enforce_keys [:kind, :key]
   defstruct [:kind, :key]
 
   @type kind ::
           {:standard_webhooks, :v1a}
+          | {:standard_webhooks, :v2a, String.t()}
           | :ed25519
           | :rsa_pkcs1_sha256
           | :rsa_pkcs1_sha384
@@ -57,10 +61,34 @@ defmodule AshHooks.Custody.PublicKey do
   material is invalid or does not match.
   """
   @spec new(term(), term()) :: {:ok, t()} | {:error, struct()}
+  def new(key, {:standard_webhooks, :v2a, endpoint_id} = kind) do
+    with true <- Signing.valid_endpoint_id?(endpoint_id),
+         keys when length(keys) in 1..8 <- List.wrap(key),
+         true <- Enum.all?(keys, &match?({:ok, _}, standard_material(&1))) do
+      {:ok, %__MODULE__{kind: kind, key: key}}
+    else
+      _ -> mismatch()
+    end
+  end
+
   def new(key, kind) do
     pin = %__MODULE__{kind: kind, key: key}
     with {:ok, _} <- decode(pin, algorithm(kind)), do: {:ok, pin}
   end
+
+  @doc false
+  def candidates(%__MODULE__{kind: {:standard_webhooks, :v2a, _}, key: keys} = pin)
+      when length(keys) in 1..8,
+      do: Enum.map(keys, &%{pin | key: &1})
+
+  def candidates(%__MODULE__{} = pin), do: [pin]
+
+  @doc false
+  def matches?(%__MODULE__{kind: {:standard_webhooks, :v2a, _} = kind, key: key}, kind, stored),
+    do: key in List.wrap(stored)
+
+  def matches?(%__MODULE__{kind: kind, key: key}, kind, stored), do: key == stored
+  def matches?(%__MODULE__{}, _kind, _stored), do: false
 
   @doc false
   def decode(%__MODULE__{} = pin, {type, _, _} = algorithm) do
@@ -78,14 +106,16 @@ defmodule AshHooks.Custody.PublicKey do
   defp algorithm({:standard_webhooks, :v1a}), do: {:ed25519, :none, nil}
   defp algorithm(kind), do: Map.get(@algorithms, kind)
 
-  defp material(%{kind: {:standard_webhooks, :v1a}, key: "whpk_" <> encoded}) do
+  defp material(%{kind: {:standard_webhooks, :v1a}, key: key}), do: standard_material(key)
+  defp material(%{key: key}), do: {:ok, key}
+
+  defp standard_material("whpk_" <> encoded) do
     case Base.decode64(encoded) do
       {:ok, key} when byte_size(key) == 32 -> {:ok, key}
       _ -> :error
     end
   end
 
-  defp material(%{kind: {:standard_webhooks, :v1a}}), do: :error
-  defp material(%{key: key}), do: {:ok, key}
+  defp standard_material(_key), do: :error
   defp mismatch, do: AshHooks.Errors.from_custody_result({:error, :kind_mismatch})
 end

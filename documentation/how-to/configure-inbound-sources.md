@@ -69,13 +69,50 @@ For asymmetric senders, register their public key with `register_public_key/3`
 and a required asymmetric `kind:`. Both creation and registration validate
 that the key decodes under that kind before writing. Kinds are
 `{:standard_webhooks, :v1a}` for `whpk_`, `:ed25519`, the six RSA PKCS1/PSS
-algorithms, and the two ECDSA curve/digest algorithms named by
-`AshHooks.Provider.Scheme`. Private keys stay with the sender.
+algorithms, the two ECDSA curve/digest algorithms named by
+`AshHooks.Provider.Scheme`, and endpoint-bound v2a pins. Private keys stay
+with the sender. An active custody key takes precedence over a public pin.
 
 Providers receive an `AshHooks.Custody.PublicKey` struct that pins the
 algorithm, digest, padding, and curve. HMAC refuses this value with
 `KeyKindMismatch` (HTTP 500), so a provider alias cannot turn published public
 bytes into an HMAC secret.
+
+## Pin an endpoint-bound public key
+
+Select a provider using the
+[Standard Webhooks scheme](verify-any-sender.md#standard-webhooks). Obtain the
+endpoint ID from the producer through enrollment. A v2a pin accepts one
+`whpk_` key or a list of one to eight. Use the same endpoint ID when updating
+the key list for a rotation.
+
+<!-- tested: inbound-source-endpoint-bound-pin -->
+```elixir
+kind = {:standard_webhooks, :v2a, endpoint_id}
+
+{:ok, source} =
+  AshHooks.InboundSource.create_source(
+    source_resource,
+    %{source: source_name, account_id: account_id, provider: provider_alias},
+    tenant: tenant,
+    public_key: current_public_key,
+    kind: kind
+  )
+
+{:ok, source} =
+  AshHooks.InboundSource.register_public_key(source, [next_public_key, current_public_key],
+    tenant: tenant,
+    kind: kind
+  )
+```
+
+Creation and registration return `{:error, :active_custody_key}` if the source
+has a current or unexpired previous custody key. Use a source without active
+custody keys for v2a. After verification, receipt admission checks that the
+matched key is still in the source's pin. Adding a key keeps in-flight requests
+eligible. Removing the matching key prevents their admission.
+
+## Resolve a source for ingress
 
 Direct callers can call `AshHooks.Ingress.resolve_source/3` with ledger, name,
 `tenant:`, and `scope:`. The returned `AshHooks.Inbound.ResolvedSource`

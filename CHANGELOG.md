@@ -19,6 +19,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   rows itself can use it. See
   [Create outbound rows yourself](documentation/how-to/outbound-contracts.md#create-outbound-rows-yourself).
 
+- Standard Webhooks v2a binds Ed25519 signatures to an endpoint ID. A host
+  signer can use an external key and send v1a and v2a during migration.
+  Receivers can pin an endpoint ID and rotate trusted public keys without
+  changing the generated provider. See
+  [Sign endpoint-bound webhooks](documentation/how-to/sign-with-a-host.md#sign-endpoint-bound-standard-webhooks-with-v2a)
+  and [Configure inbound sources](documentation/how-to/configure-inbound-sources.md#pin-an-endpoint-bound-public-key).
+
 ## [4.6.0] - 2026-12-31
 
 ### Changed

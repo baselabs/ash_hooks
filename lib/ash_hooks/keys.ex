@@ -309,13 +309,33 @@ defmodule AshHooks.Keys do
 
   defp create_specs(resource, opts) do
     if Storage.section(resource) == :inbound_source do
-      with {:ok, specs, disclosure} <- source_current(opts),
+      with :ok <- check_source_pin_options(opts),
+           {:ok, specs, disclosure} <- source_current(opts),
            {:ok, previous} <- source_previous(opts, specs) do
         {:ok, specs ++ previous, disclosure}
       end
     else
       with {:ok, spec, disclosure} <- input(opts, :standard, resource),
            do: {:ok, [spec], disclosure}
+    end
+  end
+
+  defp check_source_pin_options(opts) do
+    if not is_nil(opts[:public_key]) and match?({:standard_webhooks, :v2a, _}, opts[:kind]) and
+         (Enum.any?([:generate, :material, :new_secret_ref], &Keyword.has_key?(opts, &1)) or
+            active_previous_input?(opts)) do
+      {:error, :active_custody_key}
+    else
+      :ok
+    end
+  end
+
+  defp active_previous_input?(opts) do
+    with true <- Keyword.has_key?(opts, :previous),
+         %DateTime{} = retires_at <- opts[:previous_retires_at] do
+      DateTime.compare(retires_at, DateTime.utc_now()) == :gt
+    else
+      _ -> false
     end
   end
 

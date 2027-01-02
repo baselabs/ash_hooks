@@ -307,6 +307,16 @@ defmodule AshHooks.Endpoint do
   def disable_native_signing(endpoint, opts \\ []), do: Keys.disable_native(endpoint, opts)
 
   @doc """
+  Returns the endpoint ID to share with the v2a receiver alongside the public
+  keys. Uses the configured endpoint ID attribute or the sole primary key.
+  """
+  @spec v2a_endpoint_id(struct()) :: String.t()
+  def v2a_endpoint_id(%resource{} = endpoint) do
+    field = Extension.get_opt(resource, [:endpoint], :v2a_endpoint_id_attribute)
+    if field, do: Map.fetch!(endpoint, field), else: AshHooks.PrimaryKey.scalar!(endpoint)
+  end
+
+  @doc """
   Replaces the selected current custody key with a generated key of the same
   kind and returns `{:ok, endpoint, disclosure}`. Options: `:slot` (`:standard`
   or `:legacy`), `:tenant`, and `:now`. A byte slot returns `:byte_slot`;
@@ -483,6 +493,16 @@ defmodule AshHooks.Endpoint do
           doc:
             "Host module implementing AshHooks.Signer. Runs after native signing and delivery_headers with the complete prepared request and explicit delivery context. Requires a prepared-request adapter."
         ],
+        v2a_signer: [
+          type: :module,
+          doc:
+            "Host module implementing AshHooks.V2aSigner. Appends endpoint-bound Ed25519 signatures to the Standard Webhooks signature header in standard and dual mode."
+        ],
+        v2a_endpoint_id_attribute: [
+          type: :atom,
+          doc:
+            "Stored endpoint ID attribute for v2a signing. Defaults to the sole primary key. Must be a non-nullable UUID, UUIDv7 or string attribute with no update action accepting it and must be the sole primary key or have an unfiltered identity across tenants."
+        ],
         signer_attributes: [
           type: {:list, :atom},
           default: [],
@@ -493,7 +513,7 @@ defmodule AshHooks.Endpoint do
           type: {:in, [:required, :optional]},
           default: :required,
           doc:
-            "With :optional, secret_ref is nullable and native signing uses the selected mode's occupied slots only. Requires signer. Relax the database NOT NULL before enabling. Nothing unsigned is sent."
+            "With :optional, secret_ref is nullable and native signing uses the selected mode's occupied slots only. Requires signer or v2a_signer. Relax the database NOT NULL before enabling. Nothing unsigned is sent."
         ],
         custodian: [
           type: :module,

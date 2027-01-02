@@ -160,6 +160,10 @@ and otherwise reads the body itself up to a fixed limit. It passes exactly the
 three signed headers to `AshHooks.Signing.verify/4`; a missing or repeated
 header fails closed.
 
+For an endpoint-bound v2a sender, use the producer's trusted endpoint ID
+with the public keys. See
+[Standard Webhooks verification](verify-any-sender.md#standard-webhooks).
+
 The verification key belongs to the tenant: each tenant's key comes from the
 host, and the tenant was resolved by an earlier plug, exactly as for any other
 tenant-scoped route.

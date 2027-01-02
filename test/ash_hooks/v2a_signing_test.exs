@@ -55,7 +55,9 @@ defmodule AshHooks.V2aSigningTest do
 
     opts = [now: @ts, endpoint_id: @endpoint]
 
-    assert {:ok, %{id: @id}} = Signing.verify(@payload, headers(v1a <> " " <> v2a), [other, public], opts)
+    assert {:ok, %{id: @id}} =
+             Signing.verify(@payload, headers(v1a <> " " <> v2a), [other, public], opts)
+
     assert {:error, :invalid_signature} = Signing.verify(@payload, headers(v1a), public, opts)
     assert {:error, :invalid_signature} = Signing.verify(@payload, headers(v2a), [other], opts)
     assert {:error, :invalid_secret} = Signing.verify(@payload, headers(v2a), [], opts)
@@ -64,6 +66,45 @@ defmodule AshHooks.V2aSigningTest do
       assert {:error, :invalid_endpoint_id} =
                Signing.verify(@payload, headers(v2a), public, endpoint_id: endpoint, now: @ts)
     end
+  end
+
+  test "v2a refuses ambiguous framing, missing headers, and malformed entries" do
+    {public, secret} = pair()
+
+    for {id, timestamp} <- [{"", @ts}, {"ambiguous.id", @ts}, {@id, 0}] do
+      digest = :crypto.hash(:sha256, "#{@endpoint}.#{id}.#{timestamp}.#{@payload}")
+      signature = "v2a," <> Base.encode64(Signing.sign_digest(digest, secret))
+
+      headers = %{
+        headers(signature)
+        | "webhook-id" => id,
+          "webhook-timestamp" => Integer.to_string(timestamp)
+      }
+
+      assert {:error, :invalid_signature} =
+               Signing.verify(@payload, headers, public, now: @ts, endpoint_id: @endpoint)
+    end
+
+    for signature <- ["v2a,!", "v2a," <> Base.encode64(<<0::8>>)] do
+      assert {:error, :invalid_signature} =
+               Signing.verify(@payload, headers(signature), public,
+                 now: @ts,
+                 endpoint_id: @endpoint
+               )
+    end
+
+    assert {:error, :missing_header} =
+             Signing.verify(@payload, %{}, public, now: @ts, endpoint_id: @endpoint)
+
+    assert {:error, :invalid_signature} = StandardProvider.verify_signature(@payload, %{}, public)
+
+    assert {:error, :invalid_signature} =
+             StandardProvider.verify_signature(@payload, context("v2a,"), :untyped)
+
+    assert {:error, :invalid_signature} =
+             StandardProvider.verify_signature(nil, context("v2a,"), public)
+
+    assert {:error, :invalid_secret} = Signing.verify(@payload, %{}, :untyped)
   end
 
   test "the generated scheme uses the trusted key kind for both the version and input" do
@@ -94,13 +135,20 @@ defmodule AshHooks.V2aSigningTest do
     end
 
     assert {:error, :stale_timestamp} =
-             StandardProvider.verify_signature(@payload, %{context(v2a) | now_ms: (@ts + 301) * 1000}, v2a_pin)
+             StandardProvider.verify_signature(
+               @payload,
+               %{context(v2a) | now_ms: (@ts + 301) * 1000},
+               v2a_pin
+             )
 
     assert {:error, :no_webhook_secret} =
              StandardProvider.verify_signature(@payload, context(v2a), [])
 
     assert {:error, %KeyKindMismatch{}} =
-             StandardProvider.verify_signature(@payload, context(v2a), %PublicKey{kind: :ed25519, key: public})
+             StandardProvider.verify_signature(@payload, context(v2a), %PublicKey{
+               kind: :ed25519,
+               key: public
+             })
   end
 
   test "Standard Webhooks declares its own fields and refuses incompatible options" do

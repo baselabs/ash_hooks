@@ -31,8 +31,8 @@ defmodule AshHooks.OutboundAttempt do
   migration.
 
   `outbound_attempt do record_signing_provenance :on end` additionally injects
-  nullable `signing_key_refs`, the ordered native and host references that
-  actually signed the request. Migrate before enabling it. Pre-send failures
+  nullable `signing_key_refs`, every reference used to sign the request.
+  Migrate before enabling it. Pre-send failures
   have no signing references or latency; recovered 410s retain the original
   attempt's provenance rather than reading current endpoint configuration.
 
@@ -221,7 +221,7 @@ defmodule AshHooks.OutboundAttempt do
         type: {:in, [:off, :on]},
         default: :off,
         doc:
-          "Injects nullable signing_key_refs, every native and host key reference actually used by an attempt. Migrate before enabling."
+          "Injects nullable signing_key_refs, every reference used to sign the request. Migrate before enabling."
       ]
     ]
   }

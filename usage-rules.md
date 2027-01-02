@@ -33,6 +33,12 @@ dependency requirements. Follow [Upgrading](documentation/topics/support/upgradi
 - Build provider options from the sender's signing specification. Keep
   algorithms, encodings, key sources, and remote authority settings in trusted
   configuration. Use a resolver or custodian for key material.
+- Use `verify: [algorithm: :standard_webhooks]` with a trusted v2a pin
+  `{:standard_webhooks, :v2a, endpoint_id}` and the sender's `whpk_` keys.
+  Keep the endpoint ID and trusted keys in enrollment data.
+- Use `AshHooks.V2aSigner` to sign the supplied digest with pure Ed25519.
+  Share `AshHooks.Endpoint.v2a_endpoint_id/1` and the public keys with the
+  receiver. Keep the ID stable and unique across endpoints sharing the key.
 
 **Correct** Pass the captured body and original header lines.
 

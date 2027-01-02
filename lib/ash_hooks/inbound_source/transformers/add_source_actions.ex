@@ -7,6 +7,7 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceActions do
   use Spark.Dsl.Transformer
   alias Ash.Resource.Builder
   alias Ash.Resource.Change.Builtins
+  alias AshHooks.InboundSource.Changes.RegisterPublicKey
   alias AshHooks.InboundSource.VerifiedEnrollment
   alias AshHooks.KeyLifecycle.Actions
   alias AshHooks.VerificationKeys.Source, as: RemoteSource
@@ -56,11 +57,14 @@ defmodule AshHooks.InboundSource.Transformers.AddSourceActions do
 
     {:ok, public_kind} = Builder.build_action_argument(:public_key_kind, :term, allow_nil?: false)
 
+    {:ok, verify_pin} = Builder.build_action_change({RegisterPublicKey, []})
+
     {:ok, register} =
       Builder.build_action(:update, :register_public_key,
         accept: [],
         arguments: [public_key, public_kind],
         changes: [
+          verify_pin,
           Actions.change_attribute(:public_key, arg(:public_key)),
           Actions.change_attribute(:public_key_kind, arg(:public_key_kind))
         ]

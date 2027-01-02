@@ -38,8 +38,8 @@ writes idempotent per attempt. Add the matching unique index in your
 migration.
 
 `outbound_attempt do record_signing_provenance :on end` additionally injects
-nullable `signing_key_refs`, the ordered native and host references that
-actually signed the request. Migrate before enabling it. Pre-send failures
+nullable `signing_key_refs`, every reference used to sign the request.
+Migrate before enabling it. Pre-send failures
 have no signing references or latency; recovered 410s retain the original
 attempt's provenance rather than reading current endpoint configuration.
 
@@ -84,7 +84,7 @@ runtime's internal calls bypass authorization by design.
 
 ### Options
 
-<table><thead><tr><th style="text-align: left;">Name</th><th style="text-align: left;">Type</th><th style="text-align: left;">Default</th><th style="text-align: left;">Docs</th></tr></thead><tbody><tr><td style="text-align: left;"><a href="#outbound_attempt-record_signing_provenance" id="outbound_attempt-record_signing_provenance"><code class="inline">record_signing_provenance</code></a></td><td style="text-align: left;"><code class="inline">:off | :on</code></td><td style="text-align: left;"><code class="inline">:off</code></td><td style="text-align: left;">Injects nullable signing_key_refs, every native and host key reference actually used by an attempt. Migrate before enabling.</td></tr></tbody></table>
+<table><thead><tr><th style="text-align: left;">Name</th><th style="text-align: left;">Type</th><th style="text-align: left;">Default</th><th style="text-align: left;">Docs</th></tr></thead><tbody><tr><td style="text-align: left;"><a href="#outbound_attempt-record_signing_provenance" id="outbound_attempt-record_signing_provenance"><code class="inline">record_signing_provenance</code></a></td><td style="text-align: left;"><code class="inline">:off | :on</code></td><td style="text-align: left;"><code class="inline">:off</code></td><td style="text-align: left;">Injects nullable signing_key_refs, every reference used to sign the request. Migrate before enabling.</td></tr></tbody></table>
 
 
 

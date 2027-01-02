@@ -189,6 +189,7 @@ defmodule AshHooks.Test.CustodySigningCases do
     [
       :primitives,
       :primitive_errors,
+      :standard_scheme_custody,
       :sender_refusal,
       :missing_marker,
       :delivery_errors,
@@ -341,6 +342,34 @@ defmodule AshHooks.Test.CustodySigningCases do
     assert {:ok, _} = AnswerCustodian.public_key(ed.ref, "17", ed.kind)
     assert {:ok, _} = AnswerCustodian.fingerprint(key.ref, "17", key.kind)
     assert :ok = AnswerCustodian.destroy(previous.ref, "17")
+  end
+
+  def standard_scheme_custody(ctx) do
+    for version <- [:v1, :v1a] do
+      now = System.system_time(:second)
+      key = key!(ctx, {:standard_webhooks, version}, :crypto.strong_rand_bytes(32))
+      id = Signing.generate_msg_id()
+      headers = Signing.headers(id, now, @body, key)
+
+      for signature <- [
+            headers["webhook-signature"],
+            "#{version},bad #{headers["webhook-signature"]}"
+          ] do
+        ctx = %{headers: Map.put(headers, "webhook-signature", signature)}
+        assert :ok = Scheme.verify(@body, ctx, key, algorithm: :standard_webhooks)
+      end
+
+      assert {:error, %InvalidSignature{}} =
+               Scheme.verify("altered", %{headers: headers}, key, algorithm: :standard_webhooks)
+
+      assert {:error, %KeyKindMismatch{}} =
+               Scheme.verify(
+                 @body,
+                 %{headers: headers},
+                 %{key | kind: {:sender_hmac, :sha256}},
+                 algorithm: :standard_webhooks
+               )
+    end
   end
 
   def primitive_errors(ctx) do

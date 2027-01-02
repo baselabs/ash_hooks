@@ -1808,18 +1808,21 @@ defmodule AshHooks.Delivery do
     # resolution.
     adapter_opts = config[:http_opts] || []
 
-    with {:ok, bytes} <- Storage.fetch(row, :delivery, tenant),
+    with {:ok, v2a} <- v2a_signing(row, endpoint),
+         {:ok, bytes} <- Storage.fetch(row, :delivery, tenant),
          {:ok, endpoint, headers, used_refs} <-
            signing_headers_with_refresh(row, endpoint, config, tenant, bytes),
+         {:ok, headers, v2a_refs} <- sign_v2a(v2a, headers, row, endpoint, config, tenant, bytes),
          {:ok, adapter_opts} <- endpoint_http_opts(adapter_opts, endpoint, config, tenant),
          :ok <- pin_adapter(adapter, adapter_opts),
          {:ok, headers} <- delivery_headers(headers, row, endpoint, config, tenant),
          :ok <- prepared_capability(adapter, endpoint),
          {:ok, prepared, host_refs} <-
            prepare_and_sign(adapter, headers, row, endpoint, config, tenant, bytes),
-         :ok <- require_signature(used_refs, host_refs) do
+         extension_refs = v2a_refs ++ host_refs,
+         :ok <- require_signature(used_refs, extension_refs) do
       stamp_key_first_used(endpoint, used_refs, config, tenant)
-      provenance = signing_provenance(row, used_refs, host_refs)
+      provenance = signing_provenance(row, used_refs, extension_refs)
       request = {request_function(adapter, prepared, resolution), bytes}
       send_signed(request, endpoint, headers, row, adapter_opts, config, tenant, provenance)
     else
@@ -1828,6 +1831,7 @@ defmodule AshHooks.Delivery do
              :certificate_pin_resolution_failed,
              :certificate_pin_requires_bounded,
              :adapter_cannot_send_prepared,
+             :invalid_endpoint_id,
              :payload_custody_missing,
              :payload_custody_mismatch
            ] ->
@@ -1883,16 +1887,7 @@ defmodule AshHooks.Delivery do
       signer ->
         started = System.monotonic_time()
 
-        context = %{
-          delivery: row,
-          endpoint: endpoint,
-          attempt: row.attempts,
-          event_id: row.event_uuid,
-          tenant: tenant,
-          custody_tenant: config[:custody_tenant]
-        }
-
-        result = call_signer(signer, request, context)
+        result = call_signer(signer, request, signing_context(row, endpoint, config, tenant))
 
         outcome =
           case result do
@@ -1910,6 +1905,69 @@ defmodule AshHooks.Delivery do
         result
     end
   end
+
+  defp signing_context(row, endpoint, config, tenant) do
+    %{
+      delivery: row,
+      endpoint: endpoint,
+      attempt: row.attempts,
+      event_id: row.event_uuid,
+      tenant: tenant,
+      custody_tenant: config[:custody_tenant]
+    }
+  end
+
+  defp v2a_signing(row, endpoint) do
+    signer = Extension.get_opt(endpoint.__struct__, [:endpoint], :v2a_signer)
+
+    if is_nil(signer) or row.signing_mode == :legacy do
+      {:ok, nil}
+    else
+      endpoint_id = AshHooks.Endpoint.v2a_endpoint_id(endpoint)
+
+      if Signing.valid_endpoint_id?(endpoint_id),
+        do: {:ok, {signer, endpoint_id}},
+        else: {:error, :invalid_endpoint_id}
+    end
+  end
+
+  defp sign_v2a(nil, headers, _row, _endpoint, _config, _tenant, _body),
+    do: {:ok, headers, []}
+
+  defp sign_v2a({signer, endpoint_id}, headers, row, endpoint, config, tenant, body) do
+    timestamp = headers |> Map.fetch!("webhook-timestamp") |> String.to_integer()
+    digest = Signing.v2a_digest(endpoint_id, row.event_uuid, timestamp, body)
+    context = Map.put(signing_context(row, endpoint, config, tenant), :endpoint_id, endpoint_id)
+    call_v2a_signer(signer, digest, context, headers)
+  end
+
+  defp call_v2a_signer(signer, digest, context, headers) do
+    case signer.sign(digest, context) do
+      :skip -> {:ok, headers, []}
+      {:error, class} when class in [:retry, :terminal] -> {:error, {:signer_failed, class}}
+      {:ok, entries} when length(entries) in 1..4 -> append_v2a_entries(headers, entries)
+      _ -> {:error, {:signer_failed, :invalid_result}}
+    end
+  rescue
+    _ -> {:error, {:signer_failed, :callback_failed}}
+  catch
+    _, _ -> {:error, {:signer_failed, :callback_failed}}
+  end
+
+  defp append_v2a_entries(headers, entries) do
+    if Enum.all?(entries, &valid_v2a_entry?/1) do
+      signatures = Enum.map_join(entries, " ", &("v2a," <> Base.encode64(&1.signature)))
+      headers = Map.update(headers, "webhook-signature", signatures, &(&1 <> " " <> signatures))
+      {:ok, headers, Enum.map(entries, & &1.key_ref)}
+    else
+      {:error, {:signer_failed, :invalid_result}}
+    end
+  end
+
+  defp valid_v2a_entry?(%{signature: <<_::512>>, key_ref: ref} = entry),
+    do: map_size(entry) == 2 and valid_signer_ref?(ref)
+
+  defp valid_v2a_entry?(_), do: false
 
   defp call_signer(signer, request, context) do
     case signer.sign(request, context) do
@@ -1940,13 +1998,13 @@ defmodule AshHooks.Delivery do
   end
 
   defp valid_signer_refs?(refs) when is_list(refs) do
-    length(refs) in 1..8 and
-      Enum.all?(refs, fn ref ->
-        is_binary(ref) and byte_size(ref) in 1..255 and String.valid?(ref)
-      end)
+    length(refs) in 1..8 and Enum.all?(refs, &valid_signer_ref?/1)
   end
 
   defp valid_signer_refs?(_), do: false
+
+  defp valid_signer_ref?(ref),
+    do: is_binary(ref) and byte_size(ref) in 1..255 and String.valid?(ref)
 
   defp require_signature(native, host) do
     if map_size(native) > 0 or host != [], do: :ok, else: {:error, :unsigned}

@@ -161,8 +161,8 @@ defmodule AshHooks.InboundSource do
     end)
   end
 
-  defp admits_key?(row, %PublicKey{key: key, kind: kind}) do
-    row.public_key == key and row.public_key_kind == kind and
+  defp admits_key?(row, %PublicKey{} = verified) do
+    PublicKey.matches?(verified, row.public_key_kind, row.public_key) and
       Enum.all?(active_key_slots(row), fn {ref_field, _kind_field} ->
         is_nil(Map.get(row, ref_field))
       end)
@@ -208,6 +208,10 @@ defmodule AshHooks.InboundSource do
   Pins a sender's public verification key outside custody. The required
   `:kind` is one of `AshHooks.Custody.PublicKey`'s asymmetric kinds. Invalid
   kinds or undecodable keys return `KeyKindMismatch` before writing.
+  An active current or previous custody key takes precedence. Registering a
+  v2a pin while either slot is active returns `{:error, :active_custody_key}`;
+  once a previous slot retires, it no longer blocks registration. With a v2a
+  rotation list, admission checks that the key that verified is still trusted.
   Option: `:tenant`.
   """
   @spec register_public_key(struct(), term(), keyword()) :: {:ok, struct()} | {:error, term()}
@@ -273,8 +277,11 @@ defmodule AshHooks.InboundSource do
 
   defp update(%resource{} = source, action, input, opts) do
     with {:ok, tenant} <- Tenancy.resolve([resource], opts[:tenant]) do
+      query =
+        resource |> RemoteSource.query(tenant) |> Ash.Query.do_filter(PrimaryKey.filter(source))
+
       Phase.bulk(
-        resource |> RemoteSource.query(tenant) |> Ash.Query.do_filter(PrimaryKey.filter(source)),
+        query,
         tenant,
         &Ash.bulk_update(&1, action, input,
           authorize?: false,
@@ -286,11 +293,24 @@ defmodule AshHooks.InboundSource do
       )
       |> case do
         %Ash.BulkResult{status: :success, records: [row]} -> {:ok, row}
-        %Ash.BulkResult{status: :success, records: []} -> {:error, RolledUnderneath.exception([])}
+        %Ash.BulkResult{status: :success, records: []} -> missing_update(query, input, tenant)
         %Ash.BulkResult{errors: [error | _]} -> {:error, error}
       end
     end
   end
+
+  defp missing_update(query, %{public_key_kind: {:standard_webhooks, :v2a, _}}, tenant) do
+    # Check existence only for the result code. The action's update predicate
+    # checks the custody slots on the row that would be written.
+    with {:ok, row} <-
+           Phase.run(query, tenant, &Ash.read_one(&1, authorize?: false, tenant: tenant)) do
+      if is_nil(row),
+        do: {:error, RolledUnderneath.exception([])},
+        else: {:error, :active_custody_key}
+    end
+  end
+
+  defp missing_update(_query, _input, _tenant), do: {:error, RolledUnderneath.exception([])}
 
   @source %Spark.Dsl.Section{
     name: :inbound_source,

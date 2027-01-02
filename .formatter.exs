@@ -121,6 +121,8 @@ spark_locals_without_parens = [
   trigger: 1,
   trust_revision: 1,
   url: 1,
+  v2a_endpoint_id_attribute: 1,
+  v2a_signer: 1,
   verification_keys: 1,
   verified_control: 1,
   verified_enrollment: 1,

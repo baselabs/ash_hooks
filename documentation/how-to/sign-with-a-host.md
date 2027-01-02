@@ -6,9 +6,69 @@ SPDX-License-Identifier: MIT
 
 # Sign requests with a host signer
 
-Use a host signer for a receiver that expects a protocol-specific signature.
+Use a host signer for Standard Webhooks v2a or a receiver that expects a custom signature.
 Start with an [outbound declaration](../tutorials/get-started.md#create-an-outbound-delivery)
 and the receiver's documented signing contract.
+
+## Sign endpoint-bound Standard Webhooks with v2a
+
+Choose a stable, producer-assigned endpoint ID. An endpoint with a UUID
+primary key can use it directly. With a custom ID, declare
+`v2a_endpoint_id_attribute`. Use a non-null UUID, UUIDv7, or string with a
+single-field, unfiltered identity that is unique across tenants, unless
+the attribute is the sole primary key. Exclude it from every update
+action's accepted attributes. Keep it unique for the lifetime of the endpoint
+across all resources and schemas that share the key. A string primary key
+under schema multitenancy alone guarantees uniqueness only within its schema.
+
+Before enabling a custom string ID, query each applicable table or schema.
+For example, run `SELECT endpoint_id FROM webhook_endpoints WHERE endpoint_id = '' OR endpoint_id LIKE '%.%';`
+with your table and column names. Resolve every match before enabling v2a
+or add a UUID attribute. An empty or dotted ID dead-letters with
+`invalid_endpoint_id` before the signer runs.
+
+Implement `AshHooks.V2aSigner` to sign the supplied 32-byte digest. The callback
+receives the delivery context and `endpoint_id`. Configure a KMS or HSM for
+pure Ed25519 over those bytes. This example uses a host keyring that returns
+`{:ok, [{key_ref, whsk}]}` or a retryable or terminal error.
+
+<!-- tested: sign-endpoint-bound-digest -->
+```elixir
+defmodule MyApp.Webhooks.EndpointSigner do
+  @behaviour AshHooks.V2aSigner
+
+  @impl true
+  def sign(digest, %{tenant: tenant}) do
+    with {:ok, keys} <- MyApp.WebhookKeyring.signing_keys(tenant) do
+      {:ok,
+       Enum.map(keys, fn {ref, secret} ->
+         %{signature: AshHooks.Signing.sign_digest(digest, secret), key_ref: ref}
+       end)}
+    end
+  end
+end
+```
+
+<!-- tested: enable-endpoint-bound-signing -->
+```elixir
+endpoint do
+  v2a_signer MyApp.Webhooks.EndpointSigner
+end
+```
+
+Give the receiver the value of `AshHooks.Endpoint.v2a_endpoint_id(endpoint)`
+with the public keys through its enrollment process. The webhook carries no
+endpoint ID header. The same Ed25519 key can sign for multiple endpoints.
+Register each receiver's own endpoint ID when
+[pinning the public keys](configure-inbound-sources.md#pin-an-endpoint-bound-public-key).
+
+Use `:standard` or `:dual` delivery mode. The sender appends v2a entries to
+`webhook-signature` after any v1 and v1a entries, so you can keep v1a active
+until the receiver changes its pin. To rotate v2a keys, return up to four
+signatures with their key references, including the current and overlapping
+keys. After receivers trust the new key, stop returning entries for the old
+one. For per-row opt-in, return `:skip`. List signing configuration fields in
+`signer_attributes` to cover them with the 410 fence.
 
 ## Host signing and exact prepared requests
 
@@ -43,11 +103,10 @@ omits a declared attribute. Store opaque references rather than key material.
 ### Host-only endpoints and custody transitions
 
 `native_signing :required` is the default and retains the existing schema and
-native key requirement. Set `native_signing :optional` only with a signer and
-after relaxing `secret_ref` NOT NULL. The selected delivery mode uses occupied
-native slots only. With no native references, native preparation adds only
-`webhook-id` and `webhook-timestamp`; the host signer must then sign. A skipped
-host signer with no native signature retries as `unsigned`.
+native key requirement. To use only a host signer, configure `signer` or
+`v2a_signer`, relax `secret_ref` NOT NULL, and set `native_signing :optional`.
+The selected delivery mode uses occupied native slots only. Without a native
+or host signature, the attempt retries as `unsigned`.
 
 An optional-native custody resource can create a host-only endpoint through
 its ordinary create action, without issuing a native key. Use
@@ -94,10 +153,10 @@ same bytes. Redirect, destination validation, TLS and response bounds still appl
 
 After migrating the attempt table's nullable string array, set
 `record_signing_provenance :on` in `outbound_attempt`. `signing_key_refs`
-records the native slots actually used in signing order, followed by the host
-signer's references, on success, transport failure and 410 recovery. The
-singular `signing_key_ref` names the current key of the selected native mode,
-or the first host reference for host-only signing.
+records every reference used by the attempt on success, transport failure,
+and 410 recovery. The singular `signing_key_ref` names the current key of the
+selected native mode when used, or the first used reference otherwise. Only
+native key slots receive first-use stamps.
 
 Signing telemetry reports duration and a fixed outcome through `[:ash_hooks,
 :delivery, :sign]` without callback contents.

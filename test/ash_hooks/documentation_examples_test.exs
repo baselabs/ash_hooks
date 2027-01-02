@@ -449,6 +449,7 @@ end
 defmodule AshHooks.DocumentationContentTest do
   use ExUnit.Case, async: false
 
+  alias AshHooks.Signing
   alias AshHooks.Test.Documentation, as: Docs
   alias AshHooks.Test.HttpReceiver
   alias AshHooks.Test.RowSecurityCases
@@ -586,6 +587,65 @@ defmodule AshHooks.DocumentationContentTest do
         assert {:error, :invalid_signature} = module.verify_signature(altered, ctx, secret)
       end
     end
+  end
+
+  test "the host v2a signer and direct verification examples agree on the endpoint ID" do
+    name = "sign-endpoint-bound-digest"
+    namespace = Docs.namespace(name)
+
+    quote do
+      defmodule unquote(namespace) do
+        defmodule MyApp.WebhookKeyring do
+          def signing_keys(17), do: {:ok, Process.get(__MODULE__)}
+        end
+
+        unquote(Docs.ast(name))
+
+        defmodule MyApp.WebhookEndpoint do
+          use Ash.Resource,
+            data_layer: Ash.DataLayer.Ets,
+            domain: nil,
+            extensions: [AshHooks.Endpoint]
+
+          unquote(Docs.ast("enable-endpoint-bound-signing"))
+        end
+      end
+    end
+    |> Docs.lexical()
+    |> Code.compile_quoted()
+
+    {current_seed, current_public} = Signing.generate_signing_keypair()
+    {previous_seed, previous_public} = Signing.generate_signing_keypair()
+    keyring = Module.concat([namespace, MyApp, WebhookKeyring])
+    endpoint = Module.concat([namespace, MyApp, WebhookEndpoint])
+    signer = Module.concat([namespace, MyApp, Webhooks, EndpointSigner])
+    assert Spark.Dsl.Extension.get_opt(endpoint, [:endpoint], :v2a_signer) == signer
+
+    Process.put(keyring, [{"current", current_seed}, {"previous", previous_seed}])
+    endpoint_id = AshHooks.Endpoint.v2a_endpoint_id(struct(endpoint, id: Ash.UUID.generate()))
+    body = ~s({"type":"checked"})
+    id = Signing.generate_msg_id()
+    timestamp = System.system_time(:second)
+    digest = Signing.v2a_digest(endpoint_id, id, timestamp, body)
+    assert {:ok, entries} = signer.sign(digest, %{tenant: 17})
+    assert Enum.map(entries, & &1.key_ref) == ["current", "previous"]
+
+    headers = %{
+      "webhook-id" => id,
+      "webhook-timestamp" => Integer.to_string(timestamp),
+      "webhook-signature" => Enum.map_join(entries, " ", &("v2a," <> Base.encode64(&1.signature)))
+    }
+
+    {_, binding} =
+      Docs.eval("verify-endpoint-bound-direct", namespace,
+        raw_body: body,
+        headers: headers,
+        endpoint_id: endpoint_id,
+        trusted_public_keys: [current_public, previous_public]
+      )
+
+    assert binding[:webhook_id] == id
+    Docs.completed!([name, "enable-endpoint-bound-signing"])
   end
 
   test "RSA and JWS recipe fragments verify actual public-key signatures" do
@@ -857,6 +917,58 @@ defmodule AshHooks.DocumentationContentTest do
 
     assert {:error, %AshHooks.Errors.Invalid.InvalidSignature{}} =
              cases.ingest(ctx, binding[:initial_disclosure])
+  end
+
+  test "the v2a source pin example admits requests signed by either key during rotation" do
+    name = "inbound-source-endpoint-bound-pin"
+    cases = AshHooks.Test.InboundSourceCases
+    namespace = Docs.namespace(name)
+
+    ctx =
+      cases.setup_all(
+        namespace,
+        AshSqlite.DataLayer,
+        AshHooks.Test.RegistryRepo,
+        "docs_v2a_source"
+      )
+
+    cases.clean(ctx)
+
+    {current_seed, current_public} = Signing.generate_signing_keypair()
+    {next_seed, next_public} = Signing.generate_signing_keypair()
+    endpoint = Ash.UUID.generate()
+
+    {_, binding} =
+      Docs.eval(name, namespace,
+        source_resource: ctx.source,
+        source_name: :checked,
+        account_id: "account",
+        provider_alias: :endpoint_bound,
+        tenant: 17,
+        endpoint_id: endpoint,
+        current_public_key: current_public,
+        next_public_key: next_public
+      )
+
+    assert binding[:source].public_key == [next_public, current_public]
+
+    for seed <- [current_seed, next_seed] do
+      id = Signing.generate_msg_id()
+      timestamp = System.system_time(:second)
+      body = Jason.encode!(%{type: "checked", id: id})
+      entry = Signing.sign_v2a(endpoint, id, timestamp, body, seed)
+
+      assert {:ok, :created, %{status: :processed}} =
+               AshHooks.Ingress.ingest(ctx.source_ledger, :checked, body, %{
+                 headers: %{
+                   "webhook-id" => id,
+                   "webhook-timestamp" => Integer.to_string(timestamp),
+                   "webhook-signature" => entry
+                 },
+                 tenant: 17,
+                 scope: %{account_id: "account"}
+               })
+    end
   end
 
   test "upgrade binding helpers produce declaration and queue identifiers" do

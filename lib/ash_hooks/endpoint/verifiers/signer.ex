@@ -11,18 +11,25 @@ defmodule AshHooks.Endpoint.Verifiers.Signer do
 
   def verify(state) do
     signer = Extension.get_opt(state, [:endpoint], :signer)
+    v2a_signer = Extension.get_opt(state, [:endpoint], :v2a_signer)
+    v2a_id = Extension.get_opt(state, [:endpoint], :v2a_endpoint_id_attribute)
     attributes = Extension.get_opt(state, [:endpoint], :signer_attributes, [])
 
     cond do
-      is_nil(signer) and
+      is_nil(signer) and is_nil(v2a_signer) and
           Extension.get_opt(state, [:endpoint], :native_signing, :required) == :optional ->
-        error(state, "native_signing :optional requires signer")
+        error(state, "native_signing :optional requires signer or v2a_signer")
 
-      not is_nil(signer) and not signer?(signer) ->
+      not is_nil(signer) and not signer?(signer, AshHooks.Signer) ->
         error(state, "signer must implement AshHooks.Signer")
 
+      not is_nil(v2a_signer) and not signer?(v2a_signer, AshHooks.V2aSigner) ->
+        error(state, "v2a_signer must implement AshHooks.V2aSigner", :v2a_signer)
+
       true ->
-        verify_attributes(state, attributes)
+        with :ok <- verify_attributes(state, attributes) do
+          if v2a_signer || v2a_id, do: verify_v2a_id(state, v2a_id), else: :ok
+        end
     end
   end
 
@@ -35,12 +42,59 @@ defmodule AshHooks.Endpoint.Verifiers.Signer do
     end)
   end
 
-  defp signer?(module) do
+  defp signer?(module, behaviour) do
     Code.ensure_loaded?(module) and function_exported?(module, :sign, 2) and
-      AshHooks.Signer in (module.module_info(:attributes)
-                          |> Keyword.get_values(:behaviour)
-                          |> List.flatten())
+      behaviour in (module.module_info(:attributes)
+                    |> Keyword.get_values(:behaviour)
+                    |> List.flatten())
   end
+
+  defp verify_v2a_id(state, name) do
+    attributes = Verifier.get_entities(state, [:attributes])
+    primary_key = for attribute <- attributes, attribute.primary_key?, do: attribute.name
+    name = name || sole_key(primary_key)
+    attribute = Enum.find(attributes, &(&1.name == name))
+
+    cond do
+      is_nil(attribute) ->
+        id_error(
+          state,
+          "v2a_endpoint_id_attribute must name a resource attribute or default to a sole primary key"
+        )
+
+      attribute.allow_nil? or
+          attribute.type not in [Ash.Type.UUID, Ash.Type.UUIDv7, Ash.Type.String] ->
+        id_error(state, "v2a_endpoint_id_attribute must be a non-nullable UUID, UUIDv7 or string")
+
+      primary_key != [name] and not unique_endpoint_id?(state, name) ->
+        id_error(
+          state,
+          "v2a_endpoint_id_attribute needs an unfiltered identity unique across tenants"
+        )
+
+      Enum.any?(Verifier.get_entities(state, [:actions]), fn action ->
+        action.type == :update and name in action.accept
+      end) ->
+        id_error(state, "v2a_endpoint_id_attribute must not be accepted by any update action")
+
+      true ->
+        :ok
+    end
+  end
+
+  defp sole_key([name]), do: name
+  defp sole_key(_other), do: nil
+
+  defp unique_endpoint_id?(state, name) do
+    tenant? = not is_nil(Extension.get_opt(state, [:multitenancy], :strategy))
+
+    Enum.any?(Verifier.get_entities(state, [:identities]), fn identity ->
+      identity.keys == [name] and is_nil(identity.where) and
+        (not tenant? or identity.all_tenants?)
+    end)
+  end
+
+  defp id_error(state, message), do: error(state, message, :v2a_endpoint_id_attribute)
 
   defp verify_attribute(state, name) do
     attribute = Enum.find(Verifier.get_entities(state, [:attributes]), &(&1.name == name))
@@ -101,11 +155,11 @@ defmodule AshHooks.Endpoint.Verifiers.Signer do
         :decimal
       ]
 
-  defp error(state, message) do
+  defp error(state, message, option \\ :signer) do
     {:error,
      DslError.exception(
        module: Verifier.get_persisted(state, :module),
-       path: [:endpoint, :signer],
+       path: [:endpoint, option],
        message: message
      )}
   end

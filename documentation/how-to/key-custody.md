@@ -36,6 +36,10 @@ erases material while retaining its permanent tombstone.
 | `{:sender_hmac, digest}` | 1 to 16,384 decoded bytes | Verify only; digest is `:sha1`, `:sha256`, `:sha384`, or `:sha512`; never generated or admitted to an endpoint |
 | `{:legacy_hmac, :sha256}` | At least one byte, with no upper bound | HMAC-SHA256 signing and verification; package generation uses 32 random bytes |
 
+For endpoint-bound v2a using a shared or non-exportable Ed25519 key, use
+[the v2a host signer](sign-with-a-host.md#sign-endpoint-bound-standard-webhooks-with-v2a).
+The custody table above covers key slots that AshHooks provisions.
+
 Every `expected_kind` argument is an assertion against the stored kind. Check it
 before computing and return `{:error, :kind_mismatch}` on disagreement. Sender
 HMAC signing returns `:not_signable`; non-Ed25519 public disclosure returns
@@ -371,7 +375,9 @@ material against its pinned algorithm, digest, RSA padding, and ECDSA curve befo
 writes. Kinds include `{:standard_webhooks, :v1a}` for `whpk_`, `:ed25519`, the
 six RSA PKCS1/PSS digest variants, and ECDSA P256/SHA256 and P384/SHA384.
 Providers receive the typed struct; HMAC refuses it as `KeyKindMismatch`.
-The sender keeps its private key. Public-key replacement has no automatic overlap.
+The sender keeps its private key. With
+[an endpoint-bound v2a pin](configure-inbound-sources.md#pin-an-endpoint-bound-public-key),
+include both keys in the trusted list during rotation.
 
 ### Resolve once per request
 

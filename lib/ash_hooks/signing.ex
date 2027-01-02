@@ -4,8 +4,9 @@
 
 defmodule AshHooks.Signing do
   @moduledoc """
-  Standard Webhooks signing and verification for `v1` (HMAC-SHA256) and
-  `v1a` (ed25519), over `msg_id.timestamp.payload`.
+  Standard Webhooks signing and verification. `v1` (HMAC-SHA256) and `v1a`
+  (Ed25519) sign `msg_id.timestamp.payload`. `v2a` signs the raw SHA-256 digest
+  of `endpoint_id.msg_id.timestamp.payload` with pure Ed25519.
 
   Pass the exact payload bytes. `headers/4` assembles the webhook ID,
   timestamp, and signatures; `verify/4` validates those headers against the
@@ -36,6 +37,7 @@ defmodule AshHooks.Signing do
   alias AshHooks.Custody
   alias AshHooks.Custody.{Fingerprint, Key}
   alias AshHooks.Legacy
+  alias AshHooks.Provider.Signature
   alias Spark.Options.ValidationError
 
   @secret_prefix "whsec_"
@@ -46,12 +48,15 @@ defmodule AshHooks.Signing do
 
   @ed25519_curve {:namedCurve, {1, 3, 101, 112}}
 
+  @typep verified :: {:ok, %{id: String.t(), timestamp: integer()}}
+
   @type verify_reason ::
           :missing_header
           | :invalid_timestamp
           | :timestamp_out_of_tolerance
           | :invalid_signature
           | :invalid_secret
+          | :invalid_endpoint_id
 
   @doc """
   Displays a spec key's fingerprint as `SHA256:` plus unpadded base64url.
@@ -176,14 +181,62 @@ defmodule AshHooks.Signing do
             "msg_id must not contain \".\", the canonical-string delimiter"
     end
 
-    seed = decode_asymmetric_secret!(whsk, @priv_prefix)
-
-    priv =
-      {:ECPrivateKey, :ecPrivkeyVer1, seed, @ed25519_curve, :asn1_NOVALUE, :asn1_NOVALUE}
-
-    signature = :public_key.sign(to_sign(msg_id, unix_ts, payload), :none, priv)
+    signature = sign_ed25519_bytes(to_sign(msg_id, unix_ts, payload), whsk)
     "v1a," <> Base.encode64(signature)
   end
+
+  @doc """
+  Returns the raw 32-byte SHA-256 digest signed by Standard Webhooks v2a.
+  Use the producer-assigned endpoint ID, which must be nonempty and undotted.
+  The message ID follows the same delimiter rule as `sign_ed25519/4`.
+  """
+  @spec v2a_digest(String.t(), String.t(), pos_integer(), binary()) :: <<_::256>>
+  def v2a_digest(endpoint_id, msg_id, unix_ts, payload)
+      when is_binary(msg_id) and msg_id != "" and is_integer(unix_ts) and unix_ts > 0 and
+             is_binary(payload) do
+    unless valid_endpoint_id?(endpoint_id) do
+      raise ArgumentError, "endpoint_id must be nonempty and must not contain the delimiter \".\""
+    end
+
+    if :binary.match(msg_id, ".") != :nomatch do
+      raise ArgumentError, "msg_id must not contain \".\", the canonical-string delimiter"
+    end
+
+    digest_for_endpoint(endpoint_id, msg_id, unix_ts, payload)
+  end
+
+  @doc """
+  Signs the raw 32-byte v2a digest with the seed in a `whsk_` key. Returns the
+  raw 64-byte Ed25519 signature. Custody providers can sign the same digest
+  with Ed25519 without exporting a key.
+  """
+  @spec sign_digest(<<_::256>>, String.t()) :: <<_::512>>
+  def sign_digest(<<_::256>> = digest, whsk) when is_binary(whsk),
+    do: sign_ed25519_bytes(digest, whsk)
+
+  @doc """
+  Returns a Standard Webhooks `v2a,` signature entry using a `whsk_` key.
+  Validates the endpoint ID and canonical input as in `v2a_digest/4`.
+  """
+  @spec sign_v2a(String.t(), String.t(), pos_integer(), binary(), String.t()) :: String.t()
+  def sign_v2a(endpoint_id, msg_id, unix_ts, payload, whsk) do
+    digest = v2a_digest(endpoint_id, msg_id, unix_ts, payload)
+    "v2a," <> Base.encode64(sign_digest(digest, whsk))
+  end
+
+  @doc false
+  @spec valid_endpoint_id?(term()) :: boolean()
+  def valid_endpoint_id?(id),
+    do: is_binary(id) and id != "" and :binary.match(id, ".") == :nomatch
+
+  defp sign_ed25519_bytes(input, whsk) do
+    seed = decode_asymmetric_secret!(whsk, @priv_prefix)
+    private = {:ECPrivateKey, :ecPrivkeyVer1, seed, @ed25519_curve, :asn1_NOVALUE, :asn1_NOVALUE}
+    :public_key.sign(input, :none, private)
+  end
+
+  defp digest_for_endpoint(endpoint_id, id, ts, payload),
+    do: :crypto.hash(:sha256, [endpoint_id, ?., to_sign(id, ts, payload)])
 
   # -- Verification --------------------------------------------------
 
@@ -191,9 +244,10 @@ defmodule AshHooks.Signing do
   Verifies a webhook's `webhook-id` / `webhook-timestamp` /
   `webhook-signature` headers against the raw payload.
 
-  Dispatches on the secret's prefix: `whpk_` verifies `v1a` (ed25519)
-  entries; anything else verifies `v1` (HMAC) entries and skips all other
-  version identifiers.
+  Accepts one key or a nonempty list of trusted keys for rotation. `whpk_`
+  keys verify `v1a` entries by default and `v2a` entries when given
+  `endpoint_id:`. Each public key verifies only the selected version.
+  Symmetric keys verify `v1` entries.
 
   `headers` is a map with lowercased header names as string keys
   and single binary values (`"webhook-id"`, `"webhook-timestamp"`,
@@ -204,29 +258,39 @@ defmodule AshHooks.Signing do
 
   Options:
 
+    * `:endpoint_id`: enables v2a verification for Ed25519 keys. Supply the
+      producer-assigned ID from trusted configuration.
     * `:now`: integer unix seconds (default `System.system_time(:second)`).
     * `:tolerance`: allowed `|now - timestamp|` in seconds (default 300).
     * `:ignore_timestamp`: skip the tolerance check (dead-letter re-drives,
       offline verification); the timestamp must still parse.
 
-  Signature verification precedes the timestamp window check in both schemes.
+  Signature verification precedes the timestamp window check.
   A bad signature returns `:invalid_signature` even when the timestamp is stale.
 
   Returns `{:ok, %{id: id, timestamp: ts}}` or `{:error, reason}`. Never
   raises on hostile input.
   """
-  @spec verify(binary(), map(), String.t(), keyword()) ::
-          {:ok, %{id: String.t(), timestamp: integer()}} | {:error, verify_reason()}
+  @spec verify(binary(), map(), String.t() | [String.t()], keyword()) ::
+          verified() | {:error, verify_reason()}
   def verify(payload, headers, secret, opts \\ [])
+
+  def verify(_payload, _headers, [], _opts), do: {:error, :invalid_secret}
+
+  def verify(payload, headers, [_ | _] = keys, opts) when is_list(keys) do
+    keys
+    |> Enum.map(&verify(payload, headers, &1, opts))
+    |> Signature.verification_result()
+  end
 
   def verify(payload, headers, @pub_prefix <> _ = whpk, opts)
       when is_binary(payload) and is_map(headers) and is_binary(whpk) do
     with {:ok, public_key} <- normalize_public_key(whpk),
          {:ok, id, ts, signature_header} <- required_headers(headers),
-         signed = to_sign(id, ts, payload),
+         {:ok, version, signed} <- public_input(id, ts, payload, opts),
          true <-
            Enum.any?(
-             signature_entries(signature_header, "v1a"),
+             signature_entries(signature_header, version),
              &asymmetric_match?(public_key, signed, &1)
            ) || {:error, :invalid_signature},
          :ok <- check_timestamp(ts, opts) do
@@ -245,6 +309,50 @@ defmodule AshHooks.Signing do
          :ok <- check_timestamp(ts, opts) do
       {:ok, %{id: id, timestamp: ts}}
     end
+  end
+
+  def verify(_payload, _headers, _key, _opts), do: {:error, :invalid_secret}
+
+  defp public_input(id, ts, payload, opts) do
+    case Keyword.fetch(opts, :endpoint_id) do
+      :error ->
+        {:ok, "v1a", to_sign(id, ts, payload)}
+
+      {:ok, endpoint_id} ->
+        cond do
+          not valid_endpoint_id?(endpoint_id) -> {:error, :invalid_endpoint_id}
+          not valid_endpoint_id?(id) or ts <= 0 -> {:error, :invalid_signature}
+          true -> {:ok, "v2a", digest_for_endpoint(endpoint_id, id, ts, payload)}
+        end
+    end
+  end
+
+  @doc false
+  @spec verify_custody(binary(), map(), Key.t(), keyword()) :: verified() | {:error, term()}
+  def verify_custody(payload, headers, %Key{kind: {:standard_webhooks, version}} = key, opts)
+      when version in [:v1, :v1a] do
+    with {:ok, id, ts, signatures} <- required_headers(headers),
+         signed = to_sign(id, ts, payload),
+         :ok <- verify_custody_entries(signatures, version, key, signed),
+         :ok <- check_timestamp(ts, opts) do
+      {:ok, %{id: id, timestamp: ts}}
+    end
+  end
+
+  def verify_custody(_payload, _headers, %Key{}, _opts),
+    do: AshHooks.Errors.from_custody_result({:error, :kind_mismatch})
+
+  defp verify_custody_entries(signatures, version, key, signed) do
+    size = if version == :v1, do: 32, else: 64
+
+    results =
+      for signature <- signature_entries(signatures, Atom.to_string(version)),
+          {:ok, bytes} <- [decode_b64(signature)],
+          byte_size(bytes) == size do
+        Custody.verify(key, signed, bytes)
+      end
+
+    Signature.verification_result(results)
   end
 
   # -- Header assembly -----------------------------------------------

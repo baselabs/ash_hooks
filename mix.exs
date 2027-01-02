@@ -281,6 +281,7 @@ defmodule AshHooks.MixProject do
         "Signing and key custody": [
           AshHooks.Signing,
           AshHooks.Signer,
+          AshHooks.V2aSigner,
           AshHooks.Legacy,
           AshHooks.Custody,
           AshHooks.Custody.Key,
