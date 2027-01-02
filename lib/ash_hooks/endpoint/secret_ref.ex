@@ -24,7 +24,8 @@ defmodule AshHooks.Endpoint.SecretRef do
 
   @doc false
   def material_error,
-    do: "secret material belongs in the consumer-side store. Provide a secret REFERENCE"
+    do:
+      "must be a secret REFERENCE, not secret material: store the consumer-side key that resolves the secret, never the secret itself"
 
   @impl true
   def storage_type(_), do: :text

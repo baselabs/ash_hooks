@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [4.7.0] - 2027-01-02
+
 ### Added
 
 - `AshHooks.encode_event/4` returns the exact body that dispatch stores for an
@@ -29,6 +31,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Endpoint and inbound source resources can declare a vendor key format for
   Standard Webhooks. Existing Standard Webhooks encodings remain accepted.
   See [Declare a vendor key format](documentation/how-to/declare-a-vendor-key-format.md).
+
+### Changed
+
+- Endpoint and inbound source actions refuse a pasted `whsec_`, `whsk_` or
+  `whpk_` value in every secret reference field and argument, including a
+  reference attribute the host declares as `:string`. See
+  [Upgrading](documentation/topics/support/upgrading.md#upgrade-4-7).
+
+### Fixed
+
+- The upgrade guide states that response capture expiry needs keyset pagination
+  on the primary reads, and that direct creates need a declared `dispatch_source`.
 
 ## [4.6.0] - 2026-12-31
 
@@ -2071,7 +2085,8 @@ see migration notes in [Upgrading](documentation/topics/support/upgrading.md).
   either ledger at all, no response-body persistence by default,
   classified-only error strings.
 
-[Unreleased]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.6.0...HEAD
+[Unreleased]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.7.0...HEAD
+[4.7.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.6.0...baselabs_ash_hooks-v4.7.0
 [4.6.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.5.0...baselabs_ash_hooks-v4.6.0
 [4.5.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.4.0...baselabs_ash_hooks-v4.5.0
 [4.4.0]: https://github.com/baselabs/ash_hooks/compare/baselabs_ash_hooks-v4.3.2...baselabs_ash_hooks-v4.4.0

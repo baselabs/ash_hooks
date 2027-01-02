@@ -34,7 +34,7 @@ dependency requirements.
 
 <a id="upgrade-4-7"></a>
 
-## 4.6 to 4.7
+## 4.6 → 4.7
 
 Standard Webhooks v2a is opt-in. Existing endpoints and inbound keys do not
 need a schema migration. Transition from v1a in this order.
@@ -54,6 +54,12 @@ Vendor key formats require no schema migration. If you enable one, distribute
 the new format to receivers and keep existing stored keys in place. Review
 your reference identifiers for conflicts with the prefixes you choose. See
 [Declare a vendor key format](../../how-to/declare-a-vendor-key-format.md).
+
+If you declare a secret reference attribute as `:string`, endpoint and inbound
+source actions now refuse a value there that starts with `whsec_`, `whsk_` or
+`whpk_`. Earlier releases refused it only for `AshHooks.Endpoint.SecretRef`.
+Stored rows are not changed. Move any such secret into your secret store and
+save its reference instead.
 
 <a id="upgrade-4-6"></a>
 
