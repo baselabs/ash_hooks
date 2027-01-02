@@ -114,6 +114,9 @@ delivery. Without the schedule, captured text stays. See
 - The database role that runs the call needs `UPDATE` on the attempt table. If
   you force row-level security there, its policy must admit updates.
 - The delivery resource needs `inserted_at` from `timestamps()`.
+- The primary read actions of the delivery and attempt resources must enable
+  keyset pagination. Ash's generated read actions do. If you wrote a primary
+  read yourself, add `pagination keyset?: true, required?: false`.
 
 Endpoint statistics now count in the database. Add the
 [recommended indexes](../../how-to/observe-deliveries.md#compare-endpoints-and-draw-a-trend)
@@ -338,8 +341,10 @@ Ash's `{:atomic, value}` form in a query bulk update bypasses its type checks.
    and supply typed `:data` only when overriding its example.
 5. Replace host code that creates delivery or event-log rows directly from
    stored bodies, such as a recovery job. A `:dispatch` or `:record` create needs
-   a declared payload version and the canonical `{type, timestamp, data,
-   version}` body, and refuses anything else with `:invalid_payload_data`.
+   a declared payload version, the canonical `{type, timestamp, data,
+   version}` body, and a `dispatch_source` from
+   `AshHooks.OutboundBinding.source/3`. It refuses anything else, including the
+   default unbound source, with `:invalid_payload_data`.
    Finish work on stored 3.x bodies before the upgrade. For new events, publish
    through the outbox or `AshHooks.dispatch/4`, or from 4.7 encode the body with
    `AshHooks.encode_event/4` and
