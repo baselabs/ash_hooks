@@ -146,6 +146,110 @@ defmodule AshHooks.EndpointOverlapVerifierTest do
     end
   end
 
+  defmodule DigestSigner do
+    @behaviour AshHooks.V2aSigner
+    @impl true
+    def sign(_, _), do: :skip
+  end
+
+  test "v2a verifies an immutable non-null unique endpoint attribute across tenants" do
+    for {fixture, expected} <- [
+          {:default, nil},
+          {:valid, nil},
+          {:missing, "must name"},
+          {:nullable, "non-nullable"},
+          {:wrong_type, "non-nullable"},
+          {:tenant_local, "unique across tenants"},
+          {:filtered, "unique across tenants"},
+          {:composite, "unique across tenants"},
+          {:accepted, "must not be accepted"},
+          {:composite_pk, "must name"}
+        ] do
+      module = fixture_module()
+
+      errors =
+        Dsl.errors(fn ->
+          Module.create(module, v2a_endpoint_body(fixture), Macro.Env.location(__ENV__))
+        end)
+
+      if expected do
+        assert [{^module, [%Spark.Error.DslError{} = error]}] = errors
+        assert error.path == [:endpoint, :v2a_endpoint_id_attribute]
+        assert Exception.message(error) =~ expected
+      else
+        assert errors == []
+      end
+    end
+  end
+
+  test "v2a refuses a module without the v2a signer behaviour" do
+    module = fixture_module()
+
+    assert [{^module, [%Spark.Error.DslError{} = error]}] =
+             Dsl.errors(fn -> compile_endpoint(module, v2a_signer: __MODULE__) end)
+
+    assert error.path == [:endpoint, :v2a_signer]
+    assert Exception.message(error) =~ "AshHooks.V2aSigner"
+  end
+
+  defp v2a_endpoint_body(fixture) do
+    name = if fixture == :missing, do: :absent, else: :endpoint_id
+    options = [native_signing: :optional, v2a_signer: DigestSigner]
+
+    options =
+      if fixture in [:default, :composite_pk],
+        do: options,
+        else: Keyword.put(options, :v2a_endpoint_id_attribute, name)
+
+    declared_attributes =
+      if fixture == :composite_pk do
+        quote do
+          attribute(:first, :uuid, primary_key?: true, allow_nil?: false)
+          attribute(:second, :uuid, primary_key?: true, allow_nil?: false)
+        end
+      end
+
+    identity =
+      if fixture not in [:default, :missing, :composite_pk] do
+        keys = if fixture == :composite, do: [:endpoint_id, :tenant_id], else: [:endpoint_id]
+
+        quote do
+          identities do
+            identity :endpoint_identity, unquote(keys) do
+              all_tenants?(unquote(fixture != :tenant_local))
+              unquote(if fixture == :filtered, do: quote(do: where(expr(tenant_id == "example"))))
+            end
+          end
+        end
+      end
+
+    accept = if fixture == :accepted, do: [:endpoint_id], else: []
+    type = if fixture in [:wrong_type, :default, :composite_pk], do: :integer, else: :string
+
+    quote do
+      unquote(endpoint_body(options))
+
+      attributes do
+        attribute(:tenant_id, :string, allow_nil?: false)
+        attribute(:endpoint_id, unquote(type), allow_nil?: unquote(fixture == :nullable), public?: true)
+        unquote(declared_attributes)
+      end
+
+      multitenancy do
+        strategy(:attribute)
+        attribute(:tenant_id)
+      end
+
+      actions do
+        update :edit do
+          accept(unquote(accept))
+        end
+      end
+
+      unquote(identity)
+    end
+  end
+
   defp legacy_fields do
     [
       :legacy_secret_created_at,

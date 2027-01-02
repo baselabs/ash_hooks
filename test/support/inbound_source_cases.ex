@@ -111,6 +111,19 @@ defmodule AshHooks.Test.OtherSourceProvider do
   def response(_outcome), do: :default
 end
 
+defmodule AshHooks.Test.EndpointBoundProvider do
+  @moduledoc false
+  use AshHooks.Provider, verify: [algorithm: :standard_webhooks]
+
+  @impl true
+  def verify_signature(body, context, key) do
+    with :ok <- super(body, context, key) do
+      if rotate = context[:host_context], do: rotate.(key)
+      :ok
+    end
+  end
+end
+
 defmodule AshHooks.Test.BodyMacHandshakeProvider do
   @moduledoc false
   use AshHooks.Provider, verify: [algorithm: :hmac_sha256, signature: {:header, "x-signature"}]
@@ -309,6 +322,9 @@ defmodule AshHooks.Test.InboundSourceCases do
       :public_key,
       :public_key_inputs,
       :public_key_hmac_confusion,
+      :endpoint_bound_pins,
+      :endpoint_bound_pin_rotation,
+      :endpoint_bound_pin_custody_conflict,
       :outer_transaction,
       :required_tenant,
       :missing_previous_deadline,
@@ -1448,6 +1464,155 @@ defmodule AshHooks.Test.InboundSourceCases do
     end
   end
 
+  def endpoint_bound_pins(ctx) do
+    {public, secret} = endpoint_bound_pair()
+    {other, _} = endpoint_bound_pair()
+    kind = {:standard_webhooks, :v2a, "endpoint-a"}
+    attributes = Map.put(attrs(), :provider, :endpoint_bound)
+    assert {:ok, row} = create(ctx, attrs: attributes, public_key: public, kind: {:standard_webhooks, :v1a})
+    {body, v1a} = endpoint_bound_request(secret, :v1a)
+    {_, v2a} = endpoint_bound_request(secret, "endpoint-a", body)
+
+    assert plug(ctx, body, headers: Enum.to_list(v2a)).status == 400
+    assert plug(ctx, body, headers: Enum.to_list(v1a)).status == 200
+
+    assert {:ok, row} = InboundSource.register_public_key(row, [other, public], tenant: 17, kind: kind)
+    assert row.public_key == [other, public]
+    assert row.public_key_kind == kind
+    assert row.secret_first_used_at == nil
+    assert row.previous_secret_first_used_at == nil
+    assert plug(ctx, body, headers: Enum.to_list(v1a)).status == 400
+
+    {wrong_body, wrong_endpoint} = endpoint_bound_request(secret, "endpoint-b")
+    forged = Map.put(wrong_endpoint, "webhook-endpoint-id", "endpoint-a")
+    assert plug(ctx, wrong_body, headers: Enum.to_list(forged)).status == 400
+    assert length(receipts(ctx)) == 1
+
+    mixed = Map.put(v2a, "webhook-signature", v1a["webhook-signature"] <> " " <> v2a["webhook-signature"])
+    assert plug(ctx, body, headers: Enum.to_list(mixed)).status == 200
+
+    assert {:ok, _} =
+             create(ctx, tenant: 18, attrs: attributes, public_key: public, kind: {:standard_webhooks, :v2a, "endpoint-b"})
+
+    assert {:error, _} = endpoint_bound_ingest(ctx, body, v2a, tenant: 18)
+    assert receipts(ctx, 18) == []
+    assert registry_rows(ctx) == []
+  end
+
+  def endpoint_bound_pin_rotation(ctx) do
+    {public, secret} = endpoint_bound_pair()
+    {other, _} = endpoint_bound_pair()
+    kind = {:standard_webhooks, :v2a, "endpoint-a"}
+    attributes = Map.put(attrs(), :provider, :endpoint_bound)
+    assert {:ok, row} = create(ctx, attrs: attributes, public_key: [public], kind: kind)
+
+    {body, headers} = endpoint_bound_request(secret, "endpoint-a")
+
+    add = fn pin ->
+      assert pin.key == public
+      assert {:ok, _} = InboundSource.register_public_key(row, [other, public], tenant: 17, kind: kind)
+    end
+
+    assert {:ok, :created, _} = endpoint_bound_ingest(ctx, body, headers, host_context: add)
+    assert reload(row).public_key == [other, public]
+
+    {body, headers} = endpoint_bound_request(secret, "endpoint-a")
+
+    remove = fn pin ->
+      assert pin.key == public
+      assert {:ok, _} = InboundSource.register_public_key(row, [other], tenant: 17, kind: kind)
+    end
+
+    assert {:error, %KeyUnavailable{}} = endpoint_bound_ingest(ctx, body, headers, host_context: remove)
+    assert reload(row).public_key == [other]
+    assert length(receipts(ctx)) == 1
+  end
+
+  def endpoint_bound_pin_custody_conflict(ctx) do
+    {public, _} = endpoint_bound_pair()
+    pin_kind = {:standard_webhooks, :v2a, "endpoint-a"}
+    material = :crypto.strong_rand_bytes(32)
+
+    assert {:error, :active_custody_key} =
+             create(ctx, public_key: public, kind: pin_kind, generate: @kind)
+
+    assert {:error, :active_custody_key} =
+             create(ctx, public_key: public, kind: pin_kind, material: material)
+
+    assert {:error, :active_custody_key} =
+             create(ctx,
+               public_key: public,
+               kind: pin_kind,
+               previous: material,
+               previous_kind: @kind,
+               previous_retires_at: DateTime.add(DateTime.utc_now(), 60)
+             )
+
+    assert Ash.read!(ctx.source, tenant: 17, authorize?: false) == []
+    assert registry_rows(ctx) == []
+
+    assert {:ok, row, _} = create(ctx)
+
+    assert {:error, :active_custody_key} =
+             InboundSource.register_public_key(row, public, tenant: 17, kind: pin_kind)
+
+    assert reload(row).public_key == nil
+
+    assert {:ok, previous_only} =
+             create(ctx,
+               tenant: 18,
+               public_key: public,
+               kind: {:standard_webhooks, :v1a},
+               previous: material,
+               previous_kind: @kind,
+               previous_retires_at: DateTime.add(DateTime.utc_now(), 60)
+             )
+
+    assert previous_only.secret_ref == nil
+    assert is_binary(previous_only.previous_secret_ref)
+
+    assert {:error, :active_custody_key} =
+             InboundSource.register_public_key(previous_only, [public], tenant: 18, kind: pin_kind)
+
+    assert reload(previous_only).public_key_kind == {:standard_webhooks, :v1a}
+
+    expired = update!(previous_only, previous_secret_retired_at: DateTime.add(DateTime.utc_now(), -60))
+
+    assert {:ok, pinned} =
+             InboundSource.register_public_key(expired, [public], tenant: 18, kind: pin_kind)
+
+    assert pinned.public_key_kind == pin_kind
+    assert pinned.previous_secret_ref == expired.previous_secret_ref
+  end
+
+  defp endpoint_bound_pair do
+    {public, private} = :crypto.generate_key(:eddsa, :ed25519)
+    {"whpk_" <> Base.encode64(public), "whsk_" <> Base.encode64(private)}
+  end
+
+  defp endpoint_bound_request(secret, version, body \\ nil) do
+    body = body || Jason.encode!(%{"type" => "checked", "id" => Ash.UUID.generate()})
+    id = Signing.generate_msg_id()
+    ts = System.system_time(:second)
+
+    signature =
+      case version do
+        :v1a -> Signing.sign_ed25519(id, ts, body, secret)
+        endpoint -> Signing.sign_v2a(endpoint, id, ts, body, secret)
+      end
+
+    {body, %{"webhook-id" => id, "webhook-timestamp" => Integer.to_string(ts), "webhook-signature" => signature}}
+  end
+
+  defp endpoint_bound_ingest(ctx, body, headers, opts) do
+    Ingress.ingest(ctx.source_ledger, :checked, body, %{
+      headers: headers,
+      tenant: Keyword.get(opts, :tenant, 17),
+      scope: %{account_id: "account"},
+      host_context: opts[:host_context]
+    })
+  end
+
   def public_key_hmac_confusion(ctx) do
     {public, _} = :crypto.generate_key(:eddsa, :ed25519)
 
@@ -1923,7 +2088,8 @@ defmodule AshHooks.Test.InboundSourceCases do
           providers(
             first: SourceProvider,
             second: OtherSourceProvider,
-            signed_body: SignedBodyProvider
+            signed_body: SignedBodyProvider,
+            endpoint_bound: AshHooks.Test.EndpointBoundProvider
           )
 
           custodian(unquote(Keyword.get(opts, :custodian, AshHooks.Test.IssuingCustodian)))

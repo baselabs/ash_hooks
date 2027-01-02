@@ -16,8 +16,9 @@ defmodule AshHooks.HostExtensionSeamsTest do
   alias AshHooks.KeyRegistry.Transitions
   alias AshHooks.OutboundBinding
   alias AshHooks.PrimaryKey
+  alias AshHooks.Signing
   alias AshHooks.Provider.VerifiedFacts
-  alias AshHooks.Test.RegistryRepo
+  alias AshHooks.Test.{RealReceiver, RegistryRepo}
   alias AshHooks.Test.Repo, as: TestRepo
   alias Spark.Dsl.Extension
 
@@ -281,6 +282,73 @@ defmodule AshHooks.HostExtensionSeamsTest do
     end
   end
 
+  defmodule EndpointBoundSigner do
+    @behaviour AshHooks.V2aSigner
+    alias AshHooks.HostExtensionSeamsTest, as: Test
+
+    @impl true
+    def sign(digest, context) do
+      send(
+        Application.fetch_env!(:ash_hooks, :host_extension_owner),
+        {:v2a_signing, digest, context, Test.repo().in_transaction?()}
+      )
+
+      case context.endpoint.signer_behavior do
+        :skip -> :skip
+        :retry -> {:error, :retry}
+        :terminal -> {:error, :terminal}
+        :bad_result -> {:private, "callback-private-value"}
+        :too_many -> {:ok, List.duplicate(%{signature: <<0::512>>, key_ref: "public-ref"}, 5)}
+        :empty -> {:ok, []}
+        :bad_signature -> {:ok, [%{signature: <<0::8>>, key_ref: "public-ref"}]}
+        :bad_ref -> {:ok, [%{signature: <<0::512>>, key_ref: <<255>>}]}
+        :raise -> raise "callback-private-value"
+        :throw -> throw("callback-private-value")
+        :slow -> Process.sleep(:infinity)
+        :good ->
+          keys = Application.fetch_env!(:ash_hooks, __MODULE__)
+
+          {:ok,
+           Enum.map(keys, fn {ref, key} ->
+             %{signature: AshHooks.Signing.sign_digest(digest, key), key_ref: ref}
+           end)}
+      end
+    end
+  end
+
+  defmodule EndpointBound do
+    use AshHooks.Test.HostExtensionResource,
+      table: "host_seam_endpoint_bound",
+      extensions: [AshHooks.Endpoint]
+
+    attributes do
+      attribute :endpoint_name, :string,
+        public?: true,
+        allow_nil?: false,
+        constraints: [allow_empty?: true, trim?: false]
+
+      attribute :signer_behavior, :atom, default: :good, public?: true
+    end
+
+    identities do
+      identity :unique_endpoint_name, [:endpoint_name], all_tenants?: true
+    end
+
+    actions do
+      defaults [:read, create: [:url, :endpoint_name, :signer_behavior, :secret_ref, :legacy_secret_ref],
+        update: [:url]]
+    end
+
+    endpoint do
+      v2a_signer AshHooks.HostExtensionSeamsTest.EndpointBoundSigner
+      v2a_endpoint_id_attribute :endpoint_name
+      signer_attributes [:signer_behavior]
+      native_signing :optional
+      key_lifecycle :on
+      legacy_key_lifecycle :on
+    end
+  end
+
   defmodule PlainEndpoint do
     use AshHooks.Test.HostExtensionResource,
       table: "host_seam_plain_endpoints",
@@ -534,6 +602,7 @@ defmodule AshHooks.HostExtensionSeamsTest do
 
     resources do
       resource AshHooks.HostExtensionSeamsTest.PlainEndpoint
+      resource AshHooks.HostExtensionSeamsTest.EndpointBound
       resource AshHooks.HostExtensionSeamsTest.PlainAttempt
       resource AshHooks.HostExtensionSeamsTest.Endpoint
       resource AshHooks.HostExtensionSeamsTest.CustodyEndpoint
@@ -552,6 +621,7 @@ defmodule AshHooks.HostExtensionSeamsTest do
   @resources [
     PlainEndpoint,
     PlainAttempt,
+    EndpointBound,
     Endpoint,
     CustodyEndpoint,
     Registry,
@@ -1158,6 +1228,124 @@ defmodule AshHooks.HostExtensionSeamsTest do
              "attempt_timeout"
   end
 
+  @tag :real_receiver
+  test "v2a-only and dual signatures reach the real receiver with endpoint binding and rotation" do
+    receiver = RealReceiver.open!()
+    on_exit(fn -> RealReceiver.close!(receiver) end)
+    {current_public, current_seed} = ed25519_pair()
+    {previous_public, previous_seed} = ed25519_pair()
+    {native_public, native_seed} = ed25519_pair()
+    Application.put_env(:ash_hooks, EndpointBoundSigner, [{"current-v2a", current_seed}, {"previous-v2a", previous_seed}])
+    on_exit(fn -> Application.delete_env(:ash_hooks, EndpointBoundSigner) end)
+
+    for {mode, native_ref, legacy_ref, expected_refs} <- [
+          {:standard, nil, nil, ["current-v2a", "previous-v2a"]},
+          {:dual, "native-v1a", "native-legacy", ["native-v1a", "native-legacy", "current-v2a", "previous-v2a"]},
+          {:legacy, nil, "native-legacy", ["native-legacy"]}
+        ] do
+      endpoint = bound_endpoint!(%{url: RealReceiver.url(receiver), secret_ref: native_ref, legacy_secret_ref: legacy_ref})
+      endpoint_id = EndpointAPI.v2a_endpoint_id(endpoint)
+      assert endpoint_id == endpoint.endpoint_name
+      row = delivery!(endpoint, signing_mode: mode)
+
+      config = Keyword.put(config(EndpointBound), :secret_resolver, fn
+        "native-v1a" -> {:ok, native_seed}
+        "native-legacy" -> {:ok, "legacy"}
+      end)
+
+      assert :ok = Runtime.run(args(row, EndpointBound), config)
+      attempt = only_attempt(row)
+      assert attempt.signing_key_refs == expected_refs
+      assert attempt.signing_key_ref == hd(expected_refs)
+      live = Ash.get!(EndpointBound, endpoint.id, tenant: "tenant-a", authorize?: false)
+      assert is_nil(live.secret_first_used_at) == is_nil(native_ref)
+      assert is_nil(live.previous_secret_first_used_at)
+      assert is_nil(live.legacy_secret_first_used_at) == is_nil(legacy_ref)
+      assert is_nil(live.legacy_previous_secret_first_used_at)
+
+      {headers, body} = wire_delivery(receiver, row.event_uuid)
+
+      if mode == :legacy do
+        refute_receive {:v2a_signing, _, _, _}
+        refute Map.has_key?(headers, "webhook-signature")
+        assert Map.has_key?(headers, "x-webhook-signature")
+      else
+        assert_receive {:v2a_signing, <<_::256>>, %{endpoint_id: ^endpoint_id, attempt: 1, tenant: "tenant-a"}, false}
+        refute Map.has_key?(headers, "webhook-endpoint-id")
+        assert {:ok, _} = Signing.verify(body, headers, current_public, endpoint_id: endpoint_id)
+        assert {:ok, _} = Signing.verify(body, headers, previous_public, endpoint_id: endpoint_id)
+
+        other = bound_endpoint!(%{})
+        assert {:error, :invalid_signature} =
+                 Signing.verify(body, headers, current_public, endpoint_id: EndpointAPI.v2a_endpoint_id(other))
+
+        versions = Enum.map(String.split(headers["webhook-signature"]), &hd(String.split(&1, ",")))
+        assert versions == if(native_ref, do: ["v1a", "v2a", "v2a"], else: ["v2a", "v2a"])
+
+        if native_ref, do: assert(match?({:ok, _}, Signing.verify(body, headers, native_public)))
+      end
+    end
+  end
+
+  test "v2a refusal, failure and timeout prevent an HTTP send and leave provenance and stamps empty" do
+    for {behavior, reason, status} <- [
+          {:skip, "unsigned", :failed_retryable},
+          {:retry, "signer_failed", :failed_retryable},
+          {:terminal, "signer_failed", :dead_letter},
+          {:bad_result, "signer_failed", :failed_retryable},
+          {:too_many, "signer_failed", :failed_retryable},
+          {:empty, "signer_failed", :failed_retryable},
+          {:bad_signature, "signer_failed", :failed_retryable},
+          {:bad_ref, "signer_failed", :failed_retryable},
+          {:raise, "signer_failed", :failed_retryable},
+          {:throw, "signer_failed", :failed_retryable},
+          {:slow, "attempt_timeout", :failed_retryable}
+        ] do
+      {listener, url} = listener()
+      endpoint = bound_endpoint!(%{url: url, signer_behavior: behavior})
+      row = delivery!(endpoint)
+      Runtime.run(args(row, EndpointBound), Keyword.put(config(EndpointBound), :attempt_timeout, 1_000))
+
+      assert_receive {:v2a_signing, _, _, false}
+      assert {:error, :timeout} = :gen_tcp.accept(listener, 5)
+      attempt = only_attempt(row)
+      assert attempt.outcome == status
+      assert attempt.reason == reason
+      assert attempt.signing_key_refs == nil
+      assert attempt.signing_key_ref == nil
+      refute inspect(attempt) =~ "callback-private-value"
+      assert Ash.get!(EndpointBound, endpoint.id, tenant: "tenant-a", authorize?: false).secret_first_used_at == nil
+    end
+  end
+
+  test "invalid endpoint IDs are terminal before the v2a callback, even for skip" do
+    for invalid <- ["", "dotted.id"] do
+      {listener, url} = listener()
+      endpoint = bound_endpoint!(%{url: url, endpoint_name: invalid, signer_behavior: :skip, secret_ref: "standard-native"})
+      row = delivery!(endpoint)
+      assert :ok = Runtime.run(args(row, EndpointBound), config(EndpointBound))
+      refute_received {:v2a_signing, _, _, _}
+      assert {:error, :timeout} = :gen_tcp.accept(listener, 5)
+      attempt = only_attempt(row)
+      assert attempt.outcome == :dead_letter
+      assert attempt.reason == "invalid_endpoint_id"
+      assert attempt.signing_key_refs == nil
+      assert Ash.get!(EndpointBound, endpoint.id, tenant: "tenant-a", authorize?: false).secret_first_used_at == nil
+    end
+  end
+
+  test "v2a skip preserves native headers and signing provenance" do
+    {listener, url} = listener()
+    endpoint = bound_endpoint!(%{url: url, signer_behavior: :skip, secret_ref: "standard-native"})
+    receiver = receive_async(listener)
+    row = delivery!(endpoint)
+    assert :ok = Runtime.run(args(row, EndpointBound), config(EndpointBound))
+    wire = Task.await(receiver)
+    assert wire =~ "webhook-signature: v1,"
+    refute wire =~ "v2a,"
+    assert only_attempt(row).signing_key_refs == ["standard-native"]
+  end
+
   test "host key resolution cannot borrow an identically named reference from another tenant" do
     endpoint = endpoint!(CustodyEndpoint)
 
@@ -1659,6 +1847,32 @@ defmodule AshHooks.HostExtensionSeamsTest do
     )
   end
 
+  defp ed25519_pair do
+    {public, private} = :crypto.generate_key(:eddsa, :ed25519)
+    {"whpk_" <> Base.encode64(public), "whsk_" <> Base.encode64(private)}
+  end
+
+  defp bound_endpoint!(attributes) do
+    Ash.create!(
+      EndpointBound,
+      Map.merge(%{url: "http://localhost:9/bound", endpoint_name: unique()}, attributes),
+      tenant: "tenant-a",
+      authorize?: false
+    )
+  end
+
+  defp wire_delivery(receiver, event_id) do
+    request =
+      Enum.find(RealReceiver.requests!(receiver), fn request ->
+        Enum.any?(request["headers"], fn header ->
+          String.downcase(header["name"]) == "webhook-id" and header["value"] == event_id
+        end)
+      end)
+
+    {Map.new(request["headers"], &{String.downcase(&1["name"]), &1["value"]}),
+     Base.decode64!(request["request_payload_base64"])}
+  end
+
   defp delivery!(endpoint, opts \\ []) do
     AshHooks.TestPayload.seed_legacy_delivery!(
       Delivery,
@@ -1824,7 +2038,7 @@ defmodule AshHooks.HostExtensionSeamsTest do
     if optional?, do: allow_null_native_ref(resource, attributes)
 
     for identity <- ResourceInfo.identities(resource) do
-      fields = Enum.uniq([:tenant_id | identity.keys])
+      fields = if identity.all_tenants?, do: identity.keys, else: Enum.uniq([:tenant_id | identity.keys])
 
       repo().query!(
         "CREATE UNIQUE INDEX #{table(resource)}_#{identity.name}_index ON #{table(resource)} (#{Enum.join(fields, ", ")})"
