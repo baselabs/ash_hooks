@@ -94,6 +94,9 @@ AshHooks.Ingress.ingest(MyApp.WebhookLedger, :orders, Jason.encode!(conn.body_pa
 - Add `AshHooks` to the emitting resource and declare `outbound` with its
   subscription and delivery resources. Use `AshHooks.dispatch/4` for immediate
   fanout. Supply the generated worker's `enqueue/2` callback when using Oban.
+- Before creating a delivery or event-log row directly, encode its body with
+  `AshHooks.encode_event/4`. Store the returned bytes unchanged. Never build
+  the body by hand or in SQL.
 - To publish inside a producer action, use `AshHooks.Changes.Publish` with
   `:outbox`, `:declaration`, `:build`, and optional `:route`. Match a known
   refusal as `AshHooks.Errors.Invalid.Publication` inside the Ash invalid

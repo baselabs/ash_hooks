@@ -321,8 +321,10 @@ Ash's `{:atomic, value}` form in a query bulk update bypasses its type checks.
    stored bodies, such as a recovery job. A `:dispatch` or `:record` create needs
    a declared payload version and the canonical `{type, timestamp, data,
    version}` body, and refuses anything else with `:invalid_payload_data`.
-   Finish that work on 3.x, then publish through the outbox or
-   `AshHooks.dispatch/4`.
+   Finish work on stored 3.x bodies before the upgrade. For new events, publish
+   through the outbox or `AshHooks.dispatch/4`, or from 4.7 encode the body with
+   `AshHooks.encode_event/4` and
+   [create the row yourself](../../how-to/outbound-contracts.md#create-outbound-rows-yourself).
 
 New outbox rows use `format_version: 2`. Preserve version 1 on existing
 rows and preserve preexisting delivery bodies. Resend reuses those bodies.

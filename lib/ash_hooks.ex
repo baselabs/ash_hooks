@@ -508,6 +508,30 @@ defmodule AshHooks do
   defdelegate dispatch(resource, name, event, opts \\ []), to: AshHooks.Dispatcher
 
   @doc """
+  Encodes an event to the exact body that `dispatch/4` stores, without writing
+  or sending anything.
+
+  Use it in host code that creates delivery or event-log rows itself. The
+  returned `AshHooks.Outbound.Message` carries the wire `:id`, `:fact_id`,
+  `:type`, `:version` and `:payload` bytes. Store the bytes unchanged, with the
+  `dispatch_source` from `AshHooks.OutboundBinding.source/3`. See
+  [Create outbound rows yourself](../how-to/outbound-contracts.md#create-outbound-rows-yourself).
+
+  Options:
+
+    * `:version`: a declared payload version. The declared transform converts
+      the event's data, as an endpoint pin does. Defaults to the event's own
+      version, then the declaration's.
+    * `:tenant`: required when the declaration's resources are multitenant.
+
+  Refusals match dispatch, including `:invalid_payload_data`,
+  `:invalid_variant`, `:unknown_pinned_version` and `:tenant_required`.
+  """
+  @spec encode_event(module(), atom(), AshHooks.Event.t() | term(), keyword()) ::
+          {:ok, AshHooks.Outbound.Message.t()} | {:error, term()}
+  defdelegate encode_event(resource, name, event, opts \\ []), to: AshHooks.Dispatcher
+
+  @doc """
   Accepts an event with one outbox upsert. `declaration` is `{resource, name}`;
   `:route` names a configured delivery route. Inside a transaction acceptance
   is conditional on commit. Supply `:caller_resource` and `:dynamic_repo` when

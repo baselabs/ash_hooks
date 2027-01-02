@@ -232,6 +232,94 @@ for {module, namespace} <- [
       assert Cases.publication(f, committed.id).state == :done
     end
 
+    test "host code stores encoded events that match dispatched bytes", f do
+      endpoint = Cases.endpoint(f, pinned_payload_version: 1)
+      opts = [tenant: "tenant-a"]
+      dispatched = Cases.event()
+      assert {:ok, [_]} = AshHooks.dispatch(f.emitter, :changed, dispatched, opts)
+      assert [sent] = Cases.rows(f, :delivery)
+      assert [logged] = Cases.rows(f, :event_log)
+      Cases.clean(f)
+
+      assert {{:ok, base}, []} =
+               Cases.count_queries(f, fn ->
+                 AshHooks.encode_event(f.emitter, :changed, dispatched, opts)
+               end)
+
+      assert {:ok, pinned} =
+               AshHooks.encode_event(f.emitter, :changed, dispatched, [version: 1] ++ opts)
+
+      assert {base.version, base.payload} == {2, logged.payload}
+      assert {pinned.version, pinned.payload} == {1, sent.payload}
+      refute base.payload == pinned.payload
+
+      source = OutboundBinding.source(f.emitter, :changed, f.endpoint)
+      endpoint = Cases.endpoint(f, url: endpoint.url)
+
+      log = %{
+        event_uuid: base.id,
+        fact_id: base.fact_id,
+        event_type: base.type,
+        version: base.version,
+        dispatch_source: source,
+        payload: base.payload
+      }
+
+      delivery = %{
+        event_uuid: pinned.id,
+        fact_id: pinned.fact_id,
+        event_type: pinned.type,
+        payload_version: pinned.version,
+        dispatch_source: source,
+        payload: pinned.payload,
+        endpoint_id: endpoint.id
+      }
+
+      assert {:ok, %{payload: payload}} = direct_create(f, :event_log, :record, log)
+      assert payload == base.payload
+      assert {:ok, %{payload: payload}} = direct_create(f, :delivery, :dispatch, delivery)
+      assert payload == pinned.payload
+
+      assert {:error, %Ash.Error.Invalid{}} =
+               direct_create(f, :delivery, :dispatch, %{
+                 delivery
+                 | event_uuid: Ash.UUID.generate(),
+                   payload: pinned.payload <> " "
+               })
+    end
+
+    test "encoded events derive tenant wire IDs and refuse what dispatch refuses", f do
+      event = %{Cases.event() | type: "changed_v2"}
+      encode = &AshHooks.encode_event(f.emitter, &1, &2, &3)
+
+      assert {:ok, first} = encode.(:changed_v2, event, tenant: "tenant-a")
+      assert {:ok, second} = encode.(:changed_v2, event, tenant: "tenant-b")
+      assert first.fact_id == event.id and second.fact_id == event.id
+      refute first.id == event.id or first.id == second.id
+
+      assert {:error, :tenant_required} = encode.(:changed_v2, event, [])
+
+      assert {:error, :unknown_pinned_version} =
+               encode.(:changed_v2, event, tenant: "tenant-a", version: 99)
+
+      assert {:error, :invalid_payload_data} =
+               encode.(:changed_v2, %{event | data: %TestPayload{body: nil}}, tenant: "tenant-a")
+
+      failing = %{event | type: "changed", data: %TestPayload{body: "invalid variant"}}
+
+      assert {:error, :invalid_variant} =
+               encode.(:changed, failing, tenant: "tenant-a", version: 1)
+
+      assert {:error, _mismatch} = encode.(:changed, event, tenant: "tenant-a")
+      assert {:error, _unknown} = encode.(:missing, event, tenant: "tenant-a")
+    end
+
+    defp direct_create(f, resource, action, input) do
+      AshHooks.Phase.run(f[resource], "tenant-a", fn ->
+        Ash.create(f[resource], input, action: action, authorize?: false, tenant: "tenant-a")
+      end)
+    end
+
     test "A3 OS death during builders preserves the delivery already written", f do
       for _ <- 1..2, do: Cases.endpoint(f, pinned_payload_version: 1)
       event = Cases.event()

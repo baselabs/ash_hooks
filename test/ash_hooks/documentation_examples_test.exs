@@ -1127,6 +1127,11 @@ defmodule AshHooks.DocumentationContentTest do
     assert binding[:sweep_result] == {:ok, %{disabled: 0, warned: 0, unread: 0}}
     {_, binding} = Docs.eval("recovery-retention", namespace, binding)
     assert binding[:deleted_events] == 0
+    replacement = %{binding[:event] | id: "msg_contract-order-3"}
+    binding = Keyword.put(binding, :event, replacement)
+    {_, binding} = Docs.eval("contracts-encode", namespace, binding)
+    assert %{status: :pending, payload_version: 1} = binding[:direct_delivery]
+    assert binding[:direct_delivery].payload == binding[:message].payload
 
     Docs.completed!([
       "contracts-endpoint-options",

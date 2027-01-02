@@ -12,6 +12,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `AshHooks.encode_event/4` returns the exact body that dispatch stores for an
+  event, without writing anything. Host code that creates delivery or event-log
+  rows itself can use it. See
+  [Create outbound rows yourself](documentation/how-to/outbound-contracts.md#create-outbound-rows-yourself).
+
 ## [4.6.0] - 2026-12-31
 
 ### Changed

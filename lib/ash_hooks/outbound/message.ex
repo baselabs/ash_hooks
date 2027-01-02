@@ -20,6 +20,15 @@ defmodule AshHooks.Outbound.Message do
 
   defstruct [:id, :fact_id, :type, :version, :payload, metadata: %{}]
 
+  @type t :: %__MODULE__{
+          id: String.t(),
+          fact_id: String.t() | nil,
+          type: String.t(),
+          version: pos_integer() | nil,
+          payload: binary(),
+          metadata: map()
+        }
+
   @doc false
   def encode(%Event{} = event, contracts, version, wire_id) do
     with {:ok, contract} <- Payload.fetch(contracts, version),

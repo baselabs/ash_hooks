@@ -146,6 +146,32 @@ defmodule AshHooks.Dispatcher do
     do: dispatch_event(resource, name, event, opts, :fact, nil)
 
   @doc false
+  def encode_event(resource, name, event, opts) do
+    contracts = AshHooks.Payload.contracts(resource, name)
+
+    with {:ok, entity} <- fetch_outbound(resource, name),
+         {:ok, subs_mod} <- resolve_module(entity, :subscriptions),
+         {:ok, deliv_mod} <- resolve_module(entity, :deliveries),
+         {:ok, endpoint_mod} <- resolve_endpoint_resource(subs_mod),
+         {:ok, tenant} <- resolve_tenant(entity, subs_mod, endpoint_mod, deliv_mod, opts),
+         {:ok, message, decoded_base} <-
+           represent(:fact, event, entity, contracts, deliv_mod, tenant),
+         version = opts[:version] || message.version,
+         :ok <- validate_pin(1, version, contracts),
+         {:ok, payload} <-
+           Catalog.render(message, entity, contracts, version, tenant, decoded_base) do
+      {:ok, %{message | version: version, payload: payload}}
+    end
+  end
+
+  defp resolve_tenant(entity, subs_mod, endpoint_mod, deliv_mod, opts) do
+    Tenancy.resolve(
+      Enum.reject([subs_mod, endpoint_mod, deliv_mod, entity.events], &is_nil/1),
+      opts[:tenant]
+    )
+  end
+
+  @doc false
   def dispatch_publication(resource, name, message, decoded_base, opts, progress),
     do:
       dispatch_event(
@@ -165,11 +191,7 @@ defmodule AshHooks.Dispatcher do
          {:ok, deliv_mod} <- resolve_module(entity, :deliveries),
          {:ok, endpoint_mod} <- resolve_endpoint_resource(subs_mod),
          {:ok, route} <- OutboundBinding.route(opts[:enqueue], opts),
-         {:ok, tenant} <-
-           Tenancy.resolve(
-             Enum.reject([subs_mod, endpoint_mod, deliv_mod, entity.events], &is_nil/1),
-             opts[:tenant]
-           ),
+         {:ok, tenant} <- resolve_tenant(entity, subs_mod, endpoint_mod, deliv_mod, opts),
          {:ok, message, decoded_base} <-
            represent(identity, event, entity, contracts, deliv_mod, tenant),
          {:ok, scope} <- payload_scope(identity, deliv_mod, message, opts),

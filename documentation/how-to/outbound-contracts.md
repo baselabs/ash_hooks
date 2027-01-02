@@ -206,6 +206,49 @@ If the winning candidates disagree on version or signing mode, only that
 endpoint fails. Otherwise the lowest subscription ID wins the tie. Recovery uses the selected version and
 bytes after the delivery row exists.
 
+## Create outbound rows yourself
+
+Use `AshHooks.dispatch/4` or the outbox when they fit. Host code that creates
+delivery or event-log rows itself must store the body AshHooks would have
+written. A create refuses any other body with `:invalid_payload_data`.
+
+Call `AshHooks.encode_event/4` with the same event you would dispatch. It
+writes nothing. Pass `:version` to apply the declared transform, and `:tenant`
+when the resources are multitenant.
+
+<!-- tested: contracts-encode -->
+```elixir
+{:ok, message} = AshHooks.encode_event(MyApp.Order, :order_paid, event, version: 1)
+
+{:ok, direct_delivery} =
+  Ash.create(
+    MyApp.OutboundDelivery,
+    %{
+      endpoint_id: endpoint.id,
+      event_uuid: message.id,
+      fact_id: message.fact_id,
+      event_type: message.type,
+      payload_version: message.version,
+      payload: message.payload,
+      signing_mode: :standard,
+      dispatch_source:
+        AshHooks.OutboundBinding.source(MyApp.Order, :order_paid, MyApp.WebhookEndpoint)
+    },
+    action: :dispatch,
+    authorize?: false
+  )
+```
+
+`AshHooks.reconcile_pending/3` enqueues the new `:pending` row. An event-log
+`:record` create takes the same fields, except that its version field is
+`version` and it has no endpoint or signing mode. Log the event's own version
+there, without a `:version` option.
+
+A SQL writer receives `message.payload` as a parameter and stores it
+unchanged. Do not build the body in SQL. Field order, null members and the
+timestamp precision are part of the stored contract. A SQL insert skips the
+create check, so a wrong body is sent as stored, and event-log replay refuses it.
+
 ## Queue a catalog test
 
 Enable `test_tracking :on` on the delivery resource and migrate its `test`
