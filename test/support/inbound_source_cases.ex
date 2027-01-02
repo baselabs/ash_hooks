@@ -172,7 +172,8 @@ defmodule AshHooks.Test.InboundSourceCases do
     KeyRegistryCases,
     OtherSourceProvider,
     SignedBodyProvider,
-    SourceProvider
+    SourceProvider,
+    VendorKeyFormat
   }
 
   @kind {:standard_webhooks, :v1}
@@ -274,6 +275,7 @@ defmodule AshHooks.Test.InboundSourceCases do
 
   def cases do
     [
+      :vendor_source_keys,
       :key_lifecycle_hooks,
       :parsed_attach,
       :parsed_delivery,
@@ -341,6 +343,96 @@ defmodule AshHooks.Test.InboundSourceCases do
       |> Map.put(:endpoint_table, ctx.source_table)
 
     apply(KeyIssuingCases, name, [source_ctx])
+  end
+
+  def vendor_source_keys(ctx) do
+    source = Module.concat(ctx.source, VendorFormat)
+    compile_source(ctx, source, key_format: VendorKeyFormat)
+    ctx = %{ctx | source: source}
+
+    assert {:ok, generated, vendor} = create(ctx)
+    assert {:ok, :hmac_secret, material} = VendorKeyFormat.decode(vendor)
+    assert {:ok, signature} = ctx.custodian.sign(generated.secret_ref, "17", @kind, "{}")
+    assert signature == :crypto.mac(:hmac, :sha256, material, "{}")
+
+    for {kind, tenant} <- [
+          {@kind, 18},
+          {{:sender_hmac, :sha256}, 19},
+          {{:legacy_hmac, :sha256}, 20}
+        ] do
+      raw = :crypto.strong_rand_bytes(24) |> Base.encode64()
+      previous = :crypto.strong_rand_bytes(32)
+      assert byte_size(raw) == 32
+
+      assert {:ok, row} =
+               create(ctx,
+                 tenant: tenant,
+                 material: raw,
+                 kind: kind,
+                 previous: previous,
+                 previous_retires_at: DateTime.add(DateTime.utc_now(), 60)
+               )
+
+      for {ref, bytes} <- [{row.secret_ref, raw}, {row.previous_secret_ref, previous}] do
+        signature = :crypto.mac(:hmac, :sha256, bytes, "{}")
+        assert :ok = ctx.custodian.verify(ref, Integer.to_string(tenant), kind, "{}", signature)
+      end
+    end
+
+    assert {:ok, rolled, disclosure} =
+             InboundSource.roll_secret(generated, tenant: 17, generate: @kind)
+
+    assert {:ok, :hmac_secret, _} = VendorKeyFormat.decode(disclosure)
+    assert :ok = ctx.custodian.destroy(rolled.secret_ref, "17")
+    assert {:ok, _, replacement} = InboundSource.recover_secret(rolled, tenant: 17, kind: @kind)
+    assert {:ok, :hmac_secret, _} = VendorKeyFormat.decode(replacement)
+
+    attrs = %{attrs() | provider: :endpoint_bound}
+    {public, secret} = endpoint_bound_pair()
+    {other, _} = endpoint_bound_pair()
+    "whpk_" <> first = public
+    "whpk_" <> second = other
+    vendor_public = VendorKeyFormat.encode(:ed25519_public, Base.decode64!(first))
+    vendor_other = VendorKeyFormat.encode(:ed25519_public, Base.decode64!(second))
+    kind = {:standard_webhooks, :v2a, "endpoint-a"}
+
+    assert {:ok, pin} =
+             create(ctx, tenant: 21, attrs: attrs, public_key: [vendor_other, public], kind: kind)
+
+    assert pin.public_key == [other, public]
+
+    assert {:ok, updated} =
+             InboundSource.register_public_key(pin, [other, vendor_public],
+               tenant: 21,
+               kind: kind
+             )
+
+    assert updated.public_key == [other, public]
+    {body, headers} = endpoint_bound_request(secret, "endpoint-a")
+
+    assert {:ok, key} =
+             AshHooks.Custody.PublicKey.new(updated.public_key, updated.public_key_kind)
+
+    assert :ok =
+             AshHooks.Test.EndpointBoundProvider.verify_signature(body, %{headers: headers}, key)
+
+    assert {:error, %AshHooks.Errors.Invalid.KeyKindMismatch{}} =
+             InboundSource.register_public_key(
+               pin,
+               VendorKeyFormat.invalid_checksum(vendor_public),
+               tenant: 21,
+               kind: kind
+             )
+
+    assert {:ok, v1a} =
+             create(ctx,
+               tenant: 22,
+               attrs: attrs,
+               public_key: vendor_public,
+               kind: {:standard_webhooks, :v1a}
+             )
+
+    assert v1a.public_key == public
   end
 
   def creation(ctx) do
@@ -2108,7 +2200,8 @@ defmodule AshHooks.Test.InboundSourceCases do
         do: quote(do: attribute(:tenant_id, :integer, allow_nil?: false, public?: true))
 
     overlap_options =
-      for {option, value} <- Keyword.take(opts, [:max_overlap_seconds, :default_overlap_seconds]),
+      for {option, value} <-
+            Keyword.take(opts, [:max_overlap_seconds, :default_overlap_seconds, :key_format]),
           do: {option, [], [value]}
 
     quote do

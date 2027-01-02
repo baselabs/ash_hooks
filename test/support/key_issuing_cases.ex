@@ -16,8 +16,11 @@ defmodule AshHooks.Test.KeyIssuingCases do
     InboundSourceCases,
     KeyLifecycleHookCases,
     KeyRegistryCases,
-    RealReceiver
+    RealReceiver,
+    VendorKeyFormat
   }
+
+  @compile {:no_warn_undefined, Signing}
 
   @kind {:standard_webhooks, :v1}
   @clock ~U[2026-11-14 12:00:00.000000Z]
@@ -50,6 +53,9 @@ defmodule AshHooks.Test.KeyIssuingCases do
 
   def cases do
     [
+      :vendor_reference_guard,
+      :vendor_disclosures,
+      :vendor_delivery,
       :key_lifecycle_hooks,
       :invalid_key_lifecycle_hooks,
       :outer_transaction,
@@ -93,6 +99,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
 
   def receiver_cases,
     do: [
+      :vendor_delivery,
       :create_generated_and_imported,
       :roll_allowed_kinds,
       :roll_material,
@@ -101,6 +108,162 @@ defmodule AshHooks.Test.KeyIssuingCases do
       :adoption,
       :partial_adoption
     ]
+
+  def vendor_reference_guard(ctx) do
+    attributes =
+      quote do
+        attribute :tenant_id, :integer, allow_nil?: false, public?: true
+        attribute :secret_ref, :string, allow_nil?: false, public?: true
+      end
+
+    configured =
+      ctx
+      |> Map.put(:endpoint_attributes, attributes)
+      |> KeyLifecycleHookCases.configure(:endpoint_table)
+
+    resource = Module.concat(ctx.endpoint, VendorGuard)
+    compile_vendor(configured, resource)
+    options = [tenant: 17, authorize?: false]
+    attrs = %{url: url(), tenant_id: 17, secret_ref: "byte-current"}
+    owner = Ash.create!(resource, attrs, options)
+    vendor = VendorKeyFormat.encode(:hmac_secret, :crypto.strong_rand_bytes(32))
+
+    for key <- [vendor, "whsec_" <> Base.encode64(:crypto.strong_rand_bytes(32))] do
+      assert {:error, error} = Ash.create(resource, %{attrs | secret_ref: key}, options)
+      assert Exception.message(error) =~ "secret REFERENCE"
+      refute inspect(error) =~ key
+
+      assert {:error, error} = Ash.update(owner, %{secret_ref: key}, options)
+      assert Exception.message(error) =~ "secret REFERENCE"
+      refute inspect(error) =~ key
+
+      params = %{
+        old_ref: owner.secret_ref,
+        new_secret_ref: "byte-next",
+        retired_at: @clock,
+        rolled_at: @clock
+      }
+
+      for arg <- [:old_ref, :new_secret_ref] do
+        assert {:error, error} =
+                 Ash.update(owner, Map.put(params, arg, key), options ++ [action: :roll_secret])
+
+        assert Exception.message(error) =~ "secret REFERENCE"
+        refute inspect(error) =~ key
+      end
+
+      # A hook invoked by mistake would try to use the deliberately absent host
+      # context. The closed refusal must occur before entering either hook.
+      assert {:error, :invalid_secret_reference} =
+               Endpoint.roll_secret(owner, options ++ [new_secret_ref: key])
+
+      assert {:error, :invalid_secret_reference} =
+               Endpoint.roll_secret(
+                 owner,
+                 options ++ [new_secret_ref: "byte-next", expected_ref: key]
+               )
+
+      assert {:error, :invalid_secret_reference} =
+               Endpoint.create_with_key(
+                 resource,
+                 %{attrs | secret_ref: key},
+                 options ++ [generate: @kind]
+               )
+
+      refute_received {:lifecycle, _, _, _, _, _, _, _}
+    end
+
+    assert Ash.get!(resource, owner.id, options).secret_ref == owner.secret_ref
+  end
+
+  def vendor_disclosures(ctx) do
+    resource = Module.concat(ctx.endpoint, VendorDisclosure)
+    compile_vendor(ctx, resource)
+    ctx = %{ctx | endpoint: resource}
+
+    for {kind, type} <- [{@kind, :hmac_secret}, {{:standard_webhooks, :v1a}, :ed25519_public}] do
+      assert {:ok, owner, disclosure} = create(ctx, generate: kind)
+      assert_vendor_disclosure(ctx, owner, disclosure, type)
+      assert {:ok, rolled, next} = Endpoint.roll_secret(owner, tenant: 17, generate: kind)
+      assert_vendor_disclosure(ctx, rolled, next, type)
+      assert next != disclosure
+      assert :ok = ctx.custodian.destroy(rolled.secret_ref, "17")
+
+      assert {:ok, recovered, replacement} =
+               Endpoint.recover_secret(rolled, tenant: 17, kind: kind)
+
+      assert_vendor_disclosure(ctx, recovered, replacement, type)
+      assert replacement != next
+
+      assert {:ok, reissued, latest} = Endpoint.reissue_secret(recovered, tenant: 17)
+      assert_vendor_disclosure(ctx, reissued, latest, type)
+    end
+
+    bytes = :crypto.strong_rand_bytes(32)
+    vendor = VendorKeyFormat.encode(:hmac_secret, bytes)
+    standard = "whsec_" <> Base.encode64(bytes)
+
+    for material <- [vendor, standard, Base.encode64(bytes, padding: false)] do
+      assert {:ok, owner} = create(ctx, material: material)
+      assert_vendor_disclosure(ctx, owner, vendor, :hmac_secret)
+    end
+
+    {private, public} = Signing.generate_signing_keypair(key_format: VendorKeyFormat)
+    assert {:ok, owner} = create(ctx, material: private)
+    assert_vendor_disclosure(ctx, owner, public, :ed25519_public)
+    assert {:error, :invalid_material} = create(ctx, material: public)
+
+    assert {:error, :invalid_material} =
+             create(ctx, material: VendorKeyFormat.invalid_checksum(vendor))
+
+    failing = Module.concat(ctx.endpoint, FailingDisclosure)
+    compile_owner(ctx, failing, key_format: AshHooks.Test.FailingKeyFormat)
+    Process.put(AshHooks.Test.FailingKeyFormat, :raise)
+    assert {:error, :invalid_key_format} = create(%{ctx | endpoint: failing}, generate: @kind)
+  end
+
+  def vendor_delivery(ctx) do
+    resource = Module.concat(ctx.endpoint, VendorDelivery)
+    compile_vendor(ctx, resource)
+    ctx = %{ctx | endpoint: resource}
+
+    bytes = :crypto.strong_rand_bytes(32)
+    standard = "whsec_" <> Base.encode64(bytes)
+    vendor = VendorKeyFormat.encode(:hmac_secret, bytes)
+    {private, public} = Signing.generate_signing_keypair(key_format: VendorKeyFormat)
+
+    for {stored, verifying_key} <- [
+          {vendor, standard},
+          {standard, standard},
+          {Base.encode64(bytes, padding: false), standard},
+          {private, public}
+        ] do
+      Application.put_env(:ash_hooks, :issuing_bytes, %{"byte-current" => stored})
+      receiver_check(ctx, byte_owner!(ctx), verifying_key, :standard, key_format: VendorKeyFormat)
+    end
+
+    Application.put_env(:ash_hooks, :issuing_bytes, %{"byte-current" => vendor})
+    owner = byte_owner!(ctx)
+    assert {:ok, adopted} = Endpoint.adopt_keys(owner, tenant: 17)
+    assert_vendor_disclosure(ctx, adopted, vendor, :hmac_secret)
+  end
+
+  defp compile_vendor(ctx, resource) do
+    compile_owner(ctx, resource,
+      custodian: AshHooks.Test.IssuingCustodian,
+      secret_resolver: {__MODULE__, :resolve},
+      key_format: VendorKeyFormat
+    )
+  end
+
+  defp assert_vendor_disclosure(ctx, owner, disclosure, type) do
+    assert {:ok, ^type, _} = VendorKeyFormat.decode(disclosure)
+    refute inspect(owner) =~ disclosure
+    refute inspect(rows(ctx)) =~ disclosure
+    key = custody_key(ctx, owner, :secret_ref, :secret_kind)
+    headers = Signing.headers("message", System.system_time(:second), @body, key)
+    assert {:ok, _} = Signing.verify(@body, headers, disclosure, key_format: VendorKeyFormat)
+  end
 
   def key_lifecycle_hooks(ctx) do
     resource = Module.concat(ctx.endpoint, KeyLifecycleHooks)
@@ -1280,7 +1443,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
     receiver_check(ctx, owner, disclosure, slot)
   end
 
-  defp receiver_check(ctx, owner, disclosure, slot \\ :standard) do
+  defp receiver_check(ctx, owner, disclosure, slot \\ :standard, opts \\ []) do
     session = RealReceiver.open!()
     on_exit(fn -> RealReceiver.close!(session) end)
     owner = update!(owner, url: RealReceiver.url(session))
@@ -1309,7 +1472,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
     assert bytes == TestPayload.wire(:checked, @body)
 
     if slot == :standard,
-      do: assert({:ok, _} = Signing.verify(bytes, headers, disclosure)),
+      do: assert({:ok, _} = Signing.verify(bytes, headers, disclosure, opts)),
       else:
         assert(
           {:ok, _} =
