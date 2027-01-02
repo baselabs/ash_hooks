@@ -38,7 +38,7 @@ defmodule AshHooks.Endpoint do
   `previous_secret_ref` / `legacy_secret_ref` / `legacy_previous_secret_ref`
   for rotation and the legacy envelope). All four are
   `AshHooks.Endpoint.SecretRef`. To issue keys with a vendor prefix, configure
-  `key_format` as described in [Declare a vendor key format](declare-a-vendor-key-format.md).
+  `key_format` as described in [Declare a vendor key format](../how-to/declare-a-vendor-key-format.md).
 
   The type rejects secret-shaped literals
   (`whsec_` / `whsk_` / `whpk_` prefixed material) at cast, on every write
