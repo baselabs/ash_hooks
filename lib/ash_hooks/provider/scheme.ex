@@ -172,7 +172,6 @@ defmodule AshHooks.Provider.Scheme do
 
       %__MODULE__{
         algorithm: :standard_webhooks,
-        signed_input: :body,
         timestamp: {:header, "webhook-timestamp"},
         tolerance_seconds: opts[:tolerance_seconds]
       }

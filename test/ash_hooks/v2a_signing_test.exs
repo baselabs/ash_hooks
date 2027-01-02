@@ -154,6 +154,10 @@ defmodule AshHooks.V2aSigningTest do
   test "Standard Webhooks declares its own fields and refuses incompatible options" do
     assert StandardProvider.timestamp_header() == "webhook-timestamp"
 
+    # The signature also spans the ID and timestamp, so tenant routing from the
+    # body stays refused, as it is for the equivalent explicit scheme.
+    refute Scheme.covers_body?(StandardProvider.__ash_hooks_scheme__())
+
     for option <- [
           signature: {:header, "x-custom"},
           signed_input: :body,
