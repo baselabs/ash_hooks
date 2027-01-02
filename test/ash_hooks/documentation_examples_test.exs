@@ -614,7 +614,7 @@ defmodule AshHooks.DocumentationContentTest do
 
     format = Module.concat([namespace, MyApp, WebhookKeyFormat])
     endpoint = Module.concat([namespace, MyApp, WebhookEndpoint])
-    assert Spark.Dsl.Extension.get_opt(endpoint, [:endpoint], :key_format) == format
+    assert Extension.get_opt(endpoint, [:endpoint], :key_format) == format
 
     issued_key = Signing.generate_secret(32, key_format: format)
     {_, binding} = Docs.eval("vendor-key-format-convert", namespace, issued_key: issued_key)

@@ -255,8 +255,8 @@ defmodule AshHooks.KeyFormatTest do
       module,
       quote do
         def prefixes, do: unquote(Macro.escape(prefixes))
-        def encode(type, key), do: AshHooks.Test.VendorKeyFormat.encode(type, key)
-        def decode(key), do: AshHooks.Test.VendorKeyFormat.decode(key)
+        def encode(type, key), do: VendorKeyFormat.encode(type, key)
+        def decode(key), do: VendorKeyFormat.decode(key)
       end,
       Macro.Env.location(__ENV__)
     )
