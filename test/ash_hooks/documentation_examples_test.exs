@@ -453,6 +453,7 @@ defmodule AshHooks.DocumentationContentTest do
   alias AshHooks.Test.Documentation, as: Docs
   alias AshHooks.Test.HttpReceiver
   alias AshHooks.Test.RowSecurityCases
+  alias Spark.Dsl.Extension
 
   setup context do
     Docs.track_test(context)
@@ -619,7 +620,7 @@ defmodule AshHooks.DocumentationContentTest do
     keyring = Module.concat([namespace, MyApp, WebhookKeyring])
     endpoint = Module.concat([namespace, MyApp, WebhookEndpoint])
     signer = Module.concat([namespace, MyApp, Webhooks, EndpointSigner])
-    assert Spark.Dsl.Extension.get_opt(endpoint, [:endpoint], :v2a_signer) == signer
+    assert Extension.get_opt(endpoint, [:endpoint], :v2a_signer) == signer
 
     Process.put(keyring, [{"current", current_seed}, {"previous", previous_seed}])
     endpoint_id = AshHooks.Endpoint.v2a_endpoint_id(struct(endpoint, id: Ash.UUID.generate()))

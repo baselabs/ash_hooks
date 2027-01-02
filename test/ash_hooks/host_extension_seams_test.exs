@@ -16,8 +16,8 @@ defmodule AshHooks.HostExtensionSeamsTest do
   alias AshHooks.KeyRegistry.Transitions
   alias AshHooks.OutboundBinding
   alias AshHooks.PrimaryKey
-  alias AshHooks.Signing
   alias AshHooks.Provider.VerifiedFacts
+  alias AshHooks.Signing
   alias AshHooks.Test.{RealReceiver, RegistryRepo}
   alias AshHooks.Test.Repo, as: TestRepo
   alias Spark.Dsl.Extension
@@ -293,48 +293,34 @@ defmodule AshHooks.HostExtensionSeamsTest do
         {:v2a_signing, digest, context, Test.repo().in_transaction?()}
       )
 
-      case context.endpoint.signer_behavior do
-        :skip ->
-          :skip
+      respond(context.endpoint.signer_behavior, digest)
+    end
 
-        :retry ->
-          {:error, :retry}
+    defp respond(:skip, _), do: :skip
+    defp respond(:retry, _), do: {:error, :retry}
+    defp respond(:terminal, _), do: {:error, :terminal}
+    defp respond(:bad_result, _), do: {:private, "callback-private-value"}
+    defp respond(:empty, _), do: {:ok, []}
+    defp respond(:raise, _), do: raise("callback-private-value")
+    defp respond(:throw, _), do: throw("callback-private-value")
+    defp respond(:slow, _), do: Process.sleep(:infinity)
 
-        :terminal ->
-          {:error, :terminal}
+    defp respond(:too_many, _),
+      do: {:ok, List.duplicate(%{signature: <<0::512>>, key_ref: "public-ref"}, 5)}
 
-        :bad_result ->
-          {:private, "callback-private-value"}
+    defp respond(:bad_signature, _),
+      do: {:ok, [%{signature: <<0::8>>, key_ref: "public-ref"}]}
 
-        :too_many ->
-          {:ok, List.duplicate(%{signature: <<0::512>>, key_ref: "public-ref"}, 5)}
+    defp respond(:bad_ref, _),
+      do: {:ok, [%{signature: <<0::512>>, key_ref: <<255>>}]}
 
-        :empty ->
-          {:ok, []}
+    defp respond(:good, digest) do
+      keys = Application.fetch_env!(:ash_hooks, __MODULE__)
 
-        :bad_signature ->
-          {:ok, [%{signature: <<0::8>>, key_ref: "public-ref"}]}
-
-        :bad_ref ->
-          {:ok, [%{signature: <<0::512>>, key_ref: <<255>>}]}
-
-        :raise ->
-          raise "callback-private-value"
-
-        :throw ->
-          throw("callback-private-value")
-
-        :slow ->
-          Process.sleep(:infinity)
-
-        :good ->
-          keys = Application.fetch_env!(:ash_hooks, __MODULE__)
-
-          {:ok,
-           Enum.map(keys, fn {ref, key} ->
-             %{signature: AshHooks.Signing.sign_digest(digest, key), key_ref: ref}
-           end)}
-      end
+      {:ok,
+       Enum.map(keys, fn {ref, key} ->
+         %{signature: AshHooks.Signing.sign_digest(digest, key), key_ref: ref}
+       end)}
     end
   end
 

@@ -15,22 +15,28 @@ defmodule AshHooks.Endpoint.Verifiers.Signer do
     v2a_id = Extension.get_opt(state, [:endpoint], :v2a_endpoint_id_attribute)
     attributes = Extension.get_opt(state, [:endpoint], :signer_attributes, [])
 
-    cond do
-      is_nil(signer) and is_nil(v2a_signer) and
-          Extension.get_opt(state, [:endpoint], :native_signing, :required) == :optional ->
-        error(state, "native_signing :optional requires signer or v2a_signer")
-
-      not is_nil(signer) and not signer?(signer, AshHooks.Signer) ->
-        error(state, "signer must implement AshHooks.Signer")
-
-      not is_nil(v2a_signer) and not signer?(v2a_signer, AshHooks.V2aSigner) ->
-        error(state, "v2a_signer must implement AshHooks.V2aSigner", :v2a_signer)
-
-      true ->
-        with :ok <- verify_attributes(state, attributes) do
-          if v2a_signer || v2a_id, do: verify_v2a_id(state, v2a_id), else: :ok
-        end
+    with :ok <- verify_native_signing(state, signer || v2a_signer),
+         :ok <- verify_callback(state, :signer, signer, AshHooks.Signer),
+         :ok <- verify_callback(state, :v2a_signer, v2a_signer, AshHooks.V2aSigner),
+         :ok <- verify_attributes(state, attributes) do
+      if v2a_signer || v2a_id, do: verify_v2a_id(state, v2a_id), else: :ok
     end
+  end
+
+  defp verify_native_signing(state, nil) do
+    if Extension.get_opt(state, [:endpoint], :native_signing, :required) == :optional,
+      do: error(state, "native_signing :optional requires signer or v2a_signer"),
+      else: :ok
+  end
+
+  defp verify_native_signing(_state, _signer), do: :ok
+
+  defp verify_callback(_state, _option, nil, _behaviour), do: :ok
+
+  defp verify_callback(state, option, module, behaviour) do
+    if signer?(module, behaviour),
+      do: :ok,
+      else: error(state, "#{option} must implement #{inspect(behaviour)}", option)
   end
 
   defp verify_attributes(state, attributes) do
@@ -57,29 +63,31 @@ defmodule AshHooks.Endpoint.Verifiers.Signer do
 
     cond do
       is_nil(attribute) ->
-        id_error(
-          state,
-          "v2a_endpoint_id_attribute must name a resource attribute or default to a sole primary key"
-        )
+        id_error(state, "must name a resource attribute or default to a sole primary key")
 
-      attribute.allow_nil? or
-          attribute.type not in [Ash.Type.UUID, Ash.Type.UUIDv7, Ash.Type.String] ->
-        id_error(state, "v2a_endpoint_id_attribute must be a non-nullable UUID, UUIDv7 or string")
+      not endpoint_id_type?(attribute) ->
+        id_error(state, "must be a non-nullable UUID, UUIDv7 or string")
 
       primary_key != [name] and not unique_endpoint_id?(state, name) ->
-        id_error(
-          state,
-          "v2a_endpoint_id_attribute needs an unfiltered identity unique across tenants"
-        )
+        id_error(state, "needs an unfiltered identity unique across tenants")
 
-      Enum.any?(Verifier.get_entities(state, [:actions]), fn action ->
-        action.type == :update and name in action.accept
-      end) ->
-        id_error(state, "v2a_endpoint_id_attribute must not be accepted by any update action")
+      updatable?(state, name) ->
+        id_error(state, "must not be accepted by any update action")
 
       true ->
         :ok
     end
+  end
+
+  defp endpoint_id_type?(attribute),
+    do:
+      not attribute.allow_nil? and
+        attribute.type in [Ash.Type.UUID, Ash.Type.UUIDv7, Ash.Type.String]
+
+  defp updatable?(state, name) do
+    state
+    |> Verifier.get_entities([:actions])
+    |> Enum.any?(&(&1.type == :update and name in &1.accept))
   end
 
   defp sole_key([name]), do: name
@@ -94,7 +102,8 @@ defmodule AshHooks.Endpoint.Verifiers.Signer do
     end)
   end
 
-  defp id_error(state, message), do: error(state, message, :v2a_endpoint_id_attribute)
+  defp id_error(state, rule),
+    do: error(state, "v2a_endpoint_id_attribute " <> rule, :v2a_endpoint_id_attribute)
 
   defp verify_attribute(state, name) do
     attribute = Enum.find(Verifier.get_entities(state, [:attributes]), &(&1.name == name))
