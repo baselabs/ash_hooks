@@ -11,6 +11,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
   alias AshHooks.KeyRegistry.{Storage, Transitions}
 
   alias AshHooks.Test.{
+    CustodyEndpointBoundSigner,
     CustodySigningCases,
     Dsl,
     FailingKeyFormat,
@@ -53,6 +54,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
 
   def cases do
     [
+      :custody_endpoint_bound_delivery,
       :vendor_reference_guard,
       :vendor_disclosures,
       :vendor_delivery,
@@ -99,6 +101,7 @@ defmodule AshHooks.Test.KeyIssuingCases do
 
   def receiver_cases,
     do: [
+      :custody_endpoint_bound_delivery,
       :vendor_delivery,
       :create_generated_and_imported,
       :roll_allowed_kinds,
@@ -248,6 +251,32 @@ defmodule AshHooks.Test.KeyIssuingCases do
              )
 
     assert Exception.message(error) =~ "secret REFERENCE"
+  end
+
+  def custody_endpoint_bound_delivery(ctx) do
+    resource = Module.concat(ctx.endpoint, CustodyEndpointBound)
+
+    compile_owner(ctx, resource,
+      custodian: IssuingCustodian,
+      secret_resolver: {__MODULE__, :resolve},
+      v2a_signer: CustodyEndpointBoundSigner
+    )
+
+    ctx = %{ctx | endpoint: resource}
+    assert {:ok, owner, public} = create(ctx, generate: {:standard_webhooks, :v1a})
+    endpoint_id = Endpoint.v2a_endpoint_id(owner)
+    receiver_check(ctx, owner, public, :standard, endpoint_id: endpoint_id)
+
+    assert {:ok, rolled, next} =
+             Endpoint.roll_secret(owner, tenant: 17, generate: {:standard_webhooks, :v1a})
+
+    assert next != public
+    receiver_check(ctx, rolled, next, :standard, endpoint_id: endpoint_id)
+    receiver_check(ctx, rolled, public, :standard, endpoint_id: endpoint_id)
+
+    # An endpoint whose custody key is HMAC keeps its native signature alone.
+    assert {:ok, hmac_owner, secret} = create(ctx, generate: @kind)
+    receiver_check(ctx, hmac_owner, secret)
   end
 
   def vendor_delivery(ctx) do
@@ -1578,6 +1607,33 @@ defmodule AshHooks.Test.KeyIssuingCases do
     results = Enum.map(tasks, &Task.await(&1, 15_000))
     assert Enum.count(results, &match?({:ok, _, _}, &1)) == 1
     assert Enum.count(results, &match?({:error, %RolledUnderneath{}}, &1)) == 1
+  end
+end
+
+defmodule AshHooks.Test.CustodyEndpointBoundSigner do
+  @moduledoc false
+  @behaviour AshHooks.V2aSigner
+
+  alias AshHooks.Test.IssuingCustodian
+
+  @kind {:standard_webhooks, :v1a}
+
+  @impl true
+  def sign(digest, %{endpoint: endpoint, custody_tenant: tenant}) do
+    keys = [
+      {endpoint.secret_kind, endpoint.secret_ref},
+      {endpoint.previous_secret_kind, endpoint.previous_secret_ref}
+    ]
+
+    case for({@kind, ref} <- keys, do: entry(ref, tenant, digest)) do
+      [] -> :skip
+      entries -> {:ok, entries}
+    end
+  end
+
+  defp entry(ref, tenant, digest) do
+    {:ok, signature} = IssuingCustodian.sign(ref, tenant, @kind, digest)
+    %{signature: signature, key_ref: ref}
   end
 end
 

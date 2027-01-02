@@ -683,6 +683,61 @@ defmodule AshHooks.DocumentationContentTest do
     Docs.completed!([name, "enable-endpoint-bound-signing"])
   end
 
+  test "the custody v2a signer example signs the digest without key material" do
+    name = "sign-endpoint-bound-custody"
+    namespace = Docs.namespace(name)
+
+    quote do
+      defmodule unquote(namespace) do
+        defmodule MyApp.WebhookCustodian do
+          def sign("offline", "17", _kind, _input), do: {:error, :unavailable}
+
+          def sign(ref, "17", {:standard_webhooks, :v1a}, input) do
+            case Process.get(__MODULE__) do
+              %{^ref => seed} -> {:ok, :crypto.sign(:eddsa, :none, input, [seed, :ed25519])}
+              _ -> {:error, :unknown_ref}
+            end
+          end
+        end
+
+        unquote(Docs.ast(name))
+      end
+    end
+    |> Docs.lexical()
+    |> Code.compile_quoted()
+
+    {current, current_seed} = :crypto.generate_key(:eddsa, :ed25519)
+    {previous, previous_seed} = :crypto.generate_key(:eddsa, :ed25519)
+    held = %{"current" => current_seed, "previous" => previous_seed}
+    Process.put(Module.concat([namespace, MyApp, WebhookCustodian]), held)
+    signer = Module.concat([namespace, MyApp, Webhooks, CustodySigner])
+    digest = Signing.v2a_digest("endpoint", "message", 1_800_000_000, "{}")
+
+    ed25519 = {:standard_webhooks, :v1a}
+
+    sign = fn ref, kind, overlap_seconds ->
+      endpoint = %{
+        secret_ref: ref,
+        secret_kind: kind,
+        previous_secret_ref: "previous",
+        previous_secret_kind: kind,
+        previous_secret_retired_at: DateTime.add(DateTime.utc_now(), overlap_seconds)
+      }
+
+      signer.sign(digest, %{endpoint: endpoint, custody_tenant: "17"})
+    end
+
+    assert {:ok, [first, second]} = sign.("current", ed25519, 60)
+    assert {first.key_ref, second.key_ref} == {"current", "previous"}
+    assert :crypto.verify(:eddsa, :none, digest, first.signature, [current, :ed25519])
+    assert :crypto.verify(:eddsa, :none, digest, second.signature, [previous, :ed25519])
+    assert {:ok, [%{key_ref: "current"}]} = sign.("current", ed25519, -60)
+    assert {:error, :retry} = sign.("offline", ed25519, 60)
+    assert {:error, :terminal} = sign.("missing", ed25519, 60)
+    assert :skip = sign.("current", {:standard_webhooks, :v1}, 60)
+    Docs.completed!([name])
+  end
+
   test "RSA and JWS recipe fragments verify actual public-key signatures" do
     for {name, jws?} <- [
           {"verify-rsa-provider-in-application", false},

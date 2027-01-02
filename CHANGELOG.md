@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Standard Webhooks v2a binds Ed25519 signatures to an endpoint ID. A host
   signer can use an external key and send v1a and v2a during migration.
+  A custodian can sign with its Ed25519 endpoint keys.
   Receivers can pin an endpoint ID and rotate trusted public keys without
   changing the generated provider. See
   [Sign endpoint-bound webhooks](documentation/how-to/sign-with-a-host.md#sign-endpoint-bound-standard-webhooks-with-v2a)

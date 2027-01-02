@@ -143,13 +143,11 @@ defmodule AshHooks.KeyLifecycle.Hooks do
       end
 
     Enum.reduce(reference_fields, record, fn field, row ->
-      ref = Map.get(row, field)
-
-      if is_nil(ref) or ReferenceGuard.valid_ref?(record.__struct__, ref),
-        do: row,
-        else: Map.put(row, field, nil)
+      Map.replace_lazy(row, field, &valid_ref(record.__struct__, &1))
     end)
   end
+
+  defp valid_ref(resource, ref), do: if(ReferenceGuard.valid_ref?(resource, ref), do: ref)
 
   defp run(resource, hook, owner, operation, opts, extra) do
     case action(resource, hook) do

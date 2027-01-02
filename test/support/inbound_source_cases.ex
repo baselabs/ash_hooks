@@ -1796,16 +1796,18 @@ defmodule AshHooks.Test.InboundSourceCases do
      }}
   end
 
-  # Lanes without optional packages have no Plug, so ingest stands in there.
+  # Direct ingest and the Plug agree. Lanes without optional packages have no Plug.
   defp endpoint_bound_status(ctx, body, headers) do
-    if Code.ensure_loaded?(Plug.Test) do
-      plug(ctx, body, headers: Enum.to_list(headers)).status
-    else
+    status =
       case endpoint_bound_ingest(ctx, body, headers, []) do
         {:ok, _, _} -> 200
         {:error, _} -> 400
       end
-    end
+
+    if Code.ensure_loaded?(Plug.Test),
+      do: assert(plug(ctx, body, headers: Enum.to_list(headers)).status == status)
+
+    status
   end
 
   defp endpoint_bound_ingest(ctx, body, headers, opts) do

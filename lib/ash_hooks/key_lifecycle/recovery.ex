@@ -58,21 +58,19 @@ defmodule AshHooks.KeyLifecycle.Recovery do
   end
 
   defp usable?(owner, ref, kind, opts) do
-    if ReferenceGuard.valid_ref?(owner.__struct__, ref),
-      do: usable_ref?(owner, ref, kind, opts),
-      else: {:ok, false}
+    case {ReferenceGuard.valid_ref?(owner.__struct__, ref), kind, ref} do
+      {true, nil, _} -> {:ok, resolves?(owner, ref, opts)}
+      {true, _, "ahk_" <> uuid} -> managed_ref_usable?(owner, ref, uuid, kind, opts)
+      _ -> {:ok, false}
+    end
   end
 
-  defp usable_ref?(owner, ref, nil, opts), do: {:ok, resolves?(owner, ref, opts)}
-
-  defp usable_ref?(owner, "ahk_" <> uuid = ref, kind, opts) do
+  defp managed_ref_usable?(owner, ref, uuid, kind, opts) do
     case UUIDv7.cast_input(uuid, []) do
       {:ok, _} -> managed_usable?(owner, ref, kind, opts)
       _ -> {:ok, false}
     end
   end
-
-  defp usable_ref?(_owner, _ref, _kind, _opts), do: {:ok, false}
 
   defp resolves?(owner, ref, opts) do
     case Extension.get_opt(owner.__struct__, [:endpoint], :secret_resolver) do

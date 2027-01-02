@@ -62,6 +62,64 @@ endpoint ID header. The same Ed25519 key can sign for multiple endpoints.
 Register each receiver's own endpoint ID when
 [pinning the public keys](configure-inbound-sources.md#pin-an-endpoint-bound-public-key).
 
+### Sign with a key held in custody or an HSM
+
+The callback gets the digest and no key material, so the private key can stay
+where it is held. With a [key custodian](key-custody.md), ask it to sign the
+digest. This signer uses an endpoint's Ed25519 custody keys: the current key and,
+during a roll, the previous key until it expires. It skips v2a for endpoints
+with no Ed25519 custody key.
+
+<!-- tested: sign-endpoint-bound-custody -->
+```elixir
+defmodule MyApp.Webhooks.CustodySigner do
+  @behaviour AshHooks.V2aSigner
+
+  @kind {:standard_webhooks, :v1a}
+
+  @impl true
+  def sign(digest, %{endpoint: endpoint, custody_tenant: tenant}) do
+    keys = [{endpoint.secret_kind, endpoint.secret_ref} | previous_key(endpoint)]
+
+    case for({@kind, ref} <- keys, do: ref) do
+      [] -> :skip
+      refs -> sign_each(refs, tenant, digest, [])
+    end
+  end
+
+  defp previous_key(endpoint) do
+    expires_at = endpoint.previous_secret_retired_at
+
+    if expires_at && DateTime.compare(expires_at, DateTime.utc_now()) != :gt,
+      do: [],
+      else: [{endpoint.previous_secret_kind, endpoint.previous_secret_ref}]
+  end
+
+  defp sign_each([], _tenant, _digest, entries), do: {:ok, Enum.reverse(entries)}
+
+  defp sign_each([ref | refs], tenant, digest, entries) do
+    case MyApp.WebhookCustodian.sign(ref, tenant, @kind, digest) do
+      {:ok, signature} ->
+        sign_each(refs, tenant, digest, [%{signature: signature, key_ref: ref} | entries])
+
+      {:error, :unavailable} ->
+        {:error, :retry}
+
+      {:error, _} ->
+        {:error, :terminal}
+    end
+  end
+end
+```
+
+The custody kind stays `{:standard_webhooks, :v1a}` because both versions use
+the same Ed25519 key. These endpoints also send a v1a signature. To use one key
+for every endpoint, or a key generated inside an HSM that cannot be exported,
+call the HSM from the callback and return its 64-byte Ed25519 signature with
+your own key reference.
+
+### Deliver and rotate
+
 Use `:standard` or `:dual` delivery mode. The sender appends v2a entries to
 `webhook-signature` after any v1 and v1a entries, so you can keep v1a active
 until the receiver changes its pin. To rotate v2a keys, return up to four

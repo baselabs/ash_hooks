@@ -14,6 +14,10 @@ defmodule AshHooks.V2aSigningTest do
     use AshHooks.Provider, verify: [algorithm: :standard_webhooks]
   end
 
+  defmodule StructContext do
+    defstruct [:headers]
+  end
+
   @endpoint "ep_2fVZdC8Kx9TR4ZoCqHWt3NnLgRb"
   @id "msg_2KWPBgLlAfxdpx2AI54pPJ85f4W"
   @ts 1_674_087_231
@@ -175,6 +179,26 @@ defmodule AshHooks.V2aSigningTest do
     end
 
     assert_raise Spark.Options.ValidationError, fn -> Scheme.new!(algorithm: :ed25519) end
+  end
+
+  test "a pin never matches a stored key of another kind" do
+    {public, _} = pair()
+    {:ok, pin} = PublicKey.new(public, {:standard_webhooks, :v1a})
+
+    assert PublicKey.matches?(pin, {:standard_webhooks, :v1a}, public)
+    refute PublicKey.matches?(pin, {:standard_webhooks, :v2a, @endpoint}, public)
+  end
+
+  test "a context that cannot be read is refused instead of raising" do
+    public = "whpk_" <> "uWKK13PfwqyOgrqT0OrWKcS2uVD7e89+oUKnkoPjx7w="
+    {:ok, pin} = PublicKey.new(public, {:standard_webhooks, :v2a, @endpoint})
+    headers = headers(@signature)
+    opts = [algorithm: :standard_webhooks]
+
+    assert :ok = Scheme.verify(@payload, %{headers: headers, now_ms: @ts * 1000}, pin, opts)
+
+    assert {:error, :invalid_signature} =
+             Scheme.verify(@payload, %StructContext{headers: headers}, pin, opts)
   end
 
   test "a v2a pin requires one to eight valid public keys and an undotted endpoint ID" do
